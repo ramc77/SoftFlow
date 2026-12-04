@@ -1,7 +1,8 @@
 #include "lubrication.h"
 #include "capsule_system.h"
-#include "cell_list.h"
 #include <cmath>
+#include <vector>
+#include <algorithm>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -13,8 +14,19 @@ LubricationCorrection::LubricationCorrection(const LubricationParams& params,
                                                Real kinematic_viscosity)
     : h_threshold_(params.h_threshold),
       h_min_(params.h_min),
-      mu_(kinematic_viscosity)  // rho=1 in lattice units, so mu = nu
+      mu_(kinematic_viscosity),  // rho=1 in lattice units, so mu = nu
+      xi_max_(params.xi_max)
 {}
+
+// Unresolved part of the 2D (cylinder) squeeze-film friction coefficient F/V.
+Real LubricationCorrection::friction(Real a_eff, Real h) const {
+    if (h >= h_threshold_ || a_eff <= 0.0) return 0.0;
+    const Real hh = std::max(h, h_min_);
+    const Real c = 3.0 * std::sqrt(2.0) * PI * mu_;
+    Real xi = c * (std::pow(a_eff / hh, 1.5) - std::pow(a_eff / h_threshold_, 1.5));
+    if (xi < 0.0) xi = 0.0;
+    return std::min(xi, xi_max_);
+}
 
 void LubricationCorrection::computeAll(CapsuleSystem& capsules, int ny,
                                         int periodic_nx) {
@@ -28,92 +40,57 @@ void LubricationCorrection::computeCapsulePairLubrication(
     if (ncaps < 2) return;
 
     const Real Lx = (periodic_nx > 0) ? static_cast<Real>(periodic_nx) : 0.0;
+    auto minImage = [Lx](Vec2d d) {
+        if (Lx > 0.0) {
+            if (d.x >  0.5 * Lx) d.x -= Lx;
+            if (d.x < -0.5 * Lx) d.x += Lx;
+        }
+        return d;
+    };
 
-    // ── Use CellList for O(N) neighbor finding ──────────────
-    // Build cell list with h_threshold as cutoff
-    Real y_min = 0.0, y_max = 1000.0; // conservative bounds
-    // Find actual y range from capsule positions
+    // Centroid and bounding radius of every capsule (pair pre-filter)
+    std::vector<Vec2d> cen(ncaps);
+    std::vector<Real> rb(ncaps, 0.0);
     for (int c = 0; c < ncaps; ++c) {
-        const auto& pos = capsules[c].positions();
-        for (const auto& p : pos) {
-            if (p.y < y_min) y_min = p.y;
-            if (p.y > y_max) y_max = p.y;
+        cen[c] = capsules[c].centroid();
+        for (const auto& p : capsules[c].positions()) {
+            rb[c] = std::max(rb[c], minImage(p - cen[c]).norm());
         }
     }
-    y_min -= h_threshold_;
-    y_max += h_threshold_;
 
-    CellList cell_list;
-    cell_list.build(capsules, h_threshold_, Lx, y_min, y_max);
-
-    // For each capsule, find closest interacting node from other capsules
-    // using the cell list for O(N) neighbor search.
-    // One-sided force accumulation: each thread owns its target capsule ci.
-#ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic)
-#endif
+    // One force per capsule pair, at the closest pair of membrane nodes.
     for (int ci = 0; ci < ncaps; ++ci) {
         auto& capI = capsules[ci];
-        Real rI = capI.effectiveRadius();
+        for (int cj = ci + 1; cj < ncaps; ++cj) {
+            auto& capJ = capsules[cj];
+            if (minImage(cen[cj] - cen[ci]).norm() > rb[ci] + rb[cj] + h_threshold_)
+                continue;
 
-        for (int ni = 0; ni < capI.numNodes(); ++ni) {
-            Vec2d pi = capI.nodePosition(ni);
-
-            // Look up cell for this node
-            int ci_cell = cell_list.cellIndex(pi);
-            int cx = ci_cell % cell_list.ncx();
-            int cy = ci_cell / cell_list.ncx();
-
-            // Query neighbor cells
-            int nbr_cells[9];
-            int n_nbr = cell_list.neighborCells(cx, cy, nbr_cells);
-
-            // Find closest node from a different capsule
-            Real min_gap = h_threshold_;
-            int best_cj = -1, best_nj = -1;
-            Vec2d best_normal{0, 0};
-
-            for (int nc = 0; nc < n_nbr; ++nc) {
-                const auto& nodes = cell_list.cell(nbr_cells[nc] % cell_list.ncx(),
-                                                    nbr_cells[nc] / cell_list.ncx());
-                for (const auto& ref : nodes) {
-                    if (ref.capsule == ci) continue; // skip self-capsule
-
-                    Vec2d pj = capsules[ref.capsule].nodePosition(ref.node);
-                    Vec2d d = pj - pi;
-                    if (Lx > 0.0) {
-                        if (d.x >  0.5 * Lx) d.x -= Lx;
-                        if (d.x < -0.5 * Lx) d.x += Lx;
-                    }
+            Real h = h_threshold_;
+            int bi = -1, bj = -1;
+            Vec2d n{0.0, 0.0};
+            const auto& pI = capI.positions();
+            const auto& pJ = capJ.positions();
+            for (int a = 0; a < capI.numNodes(); ++a) {
+                for (int b = 0; b < capJ.numNodes(); ++b) {
+                    Vec2d d = minImage(pJ[b] - pI[a]);
                     Real dist = d.norm();
-                    if (dist < min_gap && dist > 1e-15) {
-                        min_gap = dist;
-                        best_cj = ref.capsule;
-                        best_nj = ref.node;
-                        best_normal = d / dist;
+                    if (dist < h && dist > 1e-12) {
+                        h = dist; bi = a; bj = b; n = d / dist;   // I -> J
                     }
                 }
             }
+            if (bi < 0) continue;
 
-            if (best_cj < 0 || min_gap >= h_threshold_) continue;
+            const Real rI = capI.effectiveRadius(), rJ = capJ.effectiveRadius();
+            const Real xi = friction(rI * rJ / (rI + rJ), h);
+            if (xi <= 0.0) continue;
 
-            // Regularize gap
-            Real h = std::max(min_gap, h_min_);
-            Real rJ = capsules[best_cj].effectiveRadius();
-            Real a_eff = rI * rJ / (rI + rJ);
-
-            // Relative velocity in normal direction
-            Vec2d vI = capI.nodeVelocity(ni);
-            Vec2d vJ = capsules[best_cj].nodeVelocity(best_nj);
-            Vec2d v_rel = vJ - vI;
-            Real v_n = v_rel.dot(best_normal);
-
-            // 2D lubrication force
-            Real F_mag = -6.0 * PI * mu_ * a_eff * v_n / h;
-            Vec2d F_lub = best_normal * F_mag;
-
-            // One-sided: only write to capI (owned by this thread)
-            capI.forces()[ni] -= F_lub;
+            // Normal relative velocity (< 0 when approaching)
+            const Real v_n = (capJ.nodeVelocity(bj) - capI.nodeVelocity(bi)).dot(n);
+            const Vec2d F = n * (xi * v_n);     // force on I; -F on J
+            capI.forces()[bi] += F;
+            capJ.forces()[bj] -= F;
         }
     }
 }
@@ -121,37 +98,30 @@ void LubricationCorrection::computeCapsulePairLubrication(
 void LubricationCorrection::computeWallLubrication(CapsuleSystem& capsules,
                                                      int ny) {
     const int ncaps = capsules.numCapsules();
-    const Real y_bottom = 0.5;  // wall position (half-way bounce-back)
-    const Real y_top = static_cast<Real>(ny) - 0.5;
+    // Half-way bounce-back walls
+    const Real y_bottom = 0.5;
+    const Real y_top = static_cast<Real>(ny) - 1.5;
 
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic)
 #endif
     for (int ci = 0; ci < ncaps; ++ci) {
         auto& cap = capsules[ci];
-        Real a = cap.effectiveRadius();
+        const Real a = cap.effectiveRadius();
 
-        for (int ni = 0; ni < cap.numNodes(); ++ni) {
-            Vec2d pos = cap.nodePosition(ni);
-            Vec2d vel = cap.nodeVelocity(ni);
-
-            // The wall is at rest, so the lubrication force opposes the
-            // node's wall-normal velocity at either wall:
-            //   F_y = -6 pi mu a v_y / h
-            // (away from the wall on approach, towards it on separation).
-            // An earlier version had the opposite sign, which accelerated
-            // nodes into the wall.
-            Real h_bot = pos.y - y_bottom;
-            if (h_bot < h_threshold_ && h_bot > 0) {
-                Real h = std::max(h_bot, h_min_);
-                cap.forces()[ni].y += -6.0 * PI * mu_ * a * vel.y / h;
-            }
-
-            Real h_top = y_top - pos.y;
-            if (h_top < h_threshold_ && h_top > 0) {
-                Real h = std::max(h_top, h_min_);
-                cap.forces()[ni].y += -6.0 * PI * mu_ * a * vel.y / h;
-            }
+        // Closest node to each wall
+        int kb = -1, kt = -1;
+        Real hb = h_threshold_, ht = h_threshold_;
+        for (int k = 0; k < cap.numNodes(); ++k) {
+            const Real y = cap.nodePosition(k).y;
+            if (y - y_bottom < hb) { hb = y - y_bottom; kb = k; }
+            if (y_top - y < ht)    { ht = y_top - y;    kt = k; }
+        }
+        if (kb >= 0 && hb > 0.0) {
+            cap.forces()[kb].y -= friction(a, hb) * cap.nodeVelocity(kb).y;
+        }
+        if (kt >= 0 && ht > 0.0) {
+            cap.forces()[kt].y -= friction(a, ht) * cap.nodeVelocity(kt).y;
         }
     }
 }

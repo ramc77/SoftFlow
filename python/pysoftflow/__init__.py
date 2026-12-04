@@ -19,7 +19,7 @@ Modules are imported separately so you only load what you need:
     from pysoftflow import presets
 """
 
-__version__ = "0.3.0"
+__version__ = "1.1.0"
 
 # ── Lightweight submodules (no C++ dependency) ──────────────
 # These can be imported without the simulation engine:

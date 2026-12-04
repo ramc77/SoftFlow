@@ -107,6 +107,8 @@ PYBIND11_MODULE(softflow_core, m) {
         .value("ELLIPSE",   CapsuleShape::ELLIPSE)
         .value("BICONCAVE", CapsuleShape::BICONCAVE)
         .value("FIBER",     CapsuleShape::FIBER)
+        .value("CUSTOM",    CapsuleShape::CUSTOM)
+        .value("RBC",       CapsuleShape::RBC)
         .export_values();
 
     py::enum_<CollisionModel>(m, "CollisionModel")
@@ -184,6 +186,7 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("shape", &MembraneParams::shape)
         .def_readwrite("aspect_ratio", &MembraneParams::aspect_ratio)
         .def_readwrite("indent_depth", &MembraneParams::indent_depth)
+        .def_readwrite("custom_outline", &MembraneParams::custom_outline)
         .def_readwrite("is_rigid", &MembraneParams::is_rigid);
 
     py::class_<RepulsionParams>(m, "RepulsionParams")
@@ -199,7 +202,8 @@ PYBIND11_MODULE(softflow_core, m) {
         .def(py::init<>())
         .def_readwrite("enabled", &LubricationParams::enabled)
         .def_readwrite("h_threshold", &LubricationParams::h_threshold)
-        .def_readwrite("h_min", &LubricationParams::h_min);
+        .def_readwrite("h_min", &LubricationParams::h_min)
+        .def_readwrite("xi_max", &LubricationParams::xi_max);
 
     py::class_<AdhesionParams>(m, "AdhesionParams")
         .def(py::init<>())
@@ -216,6 +220,7 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("wall_k_bond", &AdhesionParams::wall_k_bond)
         .def_readwrite("wall_receptor_spacing", &AdhesionParams::wall_receptor_spacing)
         .def_readwrite("adhesion_matrix", &AdhesionParams::adhesion_matrix)
+        .def_readwrite("wall_types", &AdhesionParams::wall_types)
         .def_readwrite("use_catch_slip", &AdhesionParams::use_catch_slip)
         .def_readwrite("k_off_catch", &AdhesionParams::k_off_catch)
         .def_readwrite("F_catch", &AdhesionParams::F_catch)
@@ -388,13 +393,13 @@ PYBIND11_MODULE(softflow_core, m) {
 
     py::class_<BGKCollision>(m, "BGKCollision")
         .def(py::init<Real>(), py::arg("tau"))
-        .def("collide", &BGKCollision::collide, py::arg("field"))
+        .def("collide", [](BGKCollision& c, LatticeField& f) { c.collide(f); }, py::arg("field"))
         .def("setTau", &BGKCollision::setTau, py::arg("tau"))
         .def("getTau", &BGKCollision::getTau);
 
     py::class_<RegularizedBGK>(m, "RegularizedBGK")
         .def(py::init<Real>(), py::arg("tau"))
-        .def("collide", &RegularizedBGK::collide, py::arg("field"));
+        .def("collide", [](RegularizedBGK& c, LatticeField& f) { c.collide(f); }, py::arg("field"));
 
     py::class_<ZouHeBoundary>(m, "ZouHeBoundary")
         .def(py::init<Real, Real>(), py::arg("inlet_velocity"), py::arg("outlet_density"))
@@ -450,8 +455,11 @@ PYBIND11_MODULE(softflow_core, m) {
         .def("getNodeGamma", &AdvectionDiffusion::getNodeGamma,
              py::arg("capsule_id"), py::arg("node_k"),
              "Surface coverage Γ at node k of capsule (Langmuir adsorption state)")
-        .def("setNodeGamma", &AdvectionDiffusion::setNodeGamma,
-             py::arg("capsule_id"), py::arg("node_k"), py::arg("gamma"));
+        .def("getNodeAdsorbed", &AdvectionDiffusion::getNodeAdsorbed,
+             py::arg("capsule_id"), py::arg("node_k"),
+             "Adsorbed mass carried by node k (Γ·ds)")
+        .def("getCapsuleAdsorbed", &AdvectionDiffusion::getCapsuleAdsorbed,
+             py::arg("capsule_id"), "Total adsorbed mass on the capsule");
 
     py::class_<LBMSolver>(m, "LBMSolver")
         .def(py::init<const SimulationParams&>(), py::arg("params"))

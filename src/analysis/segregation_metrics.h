@@ -49,6 +49,9 @@ class SegregationMetrics {
 public:
     SegregationMetrics(int ny, int n_bins = 20);
 
+    /// Channel length and x-periodicity (needed for the pair distribution g(r)).
+    void setDomainLength(int nx, bool periodic_x) { nx_ = nx; periodic_x_ = periodic_x; }
+
     /// Compute all metrics
     SegregationResults compute(const CapsuleSystem& capsules,
                                const AdhesionModel* adhesion = nullptr);
@@ -60,6 +63,8 @@ public:
 
 private:
     int ny_;
+    int nx_ = 0;            // 0 = unknown (estimated from capsule positions)
+    bool periodic_x_ = false;
     int n_bins_;
     Real cfl_threshold_; // fraction of H for CFL measurement
 

@@ -35,11 +35,14 @@ The contact is active only for `r < r_cut`. The force on node `a` is
 
 with
 
-    F_rep = epsilon * (sigma / r)^power            (conservative repulsion)
+    F_rep = epsilon * [(sigma / r)^power - (sigma / r_cut)^power]
     v_n   = (v_a - v_b) . n                         (>0 separating, <0 approaching)
     F_n   = max(0,  F_rep - gamma_n * v_n)          (normal: spring + dashpot)
     v_t   = (v_a - v_b) - v_n * n                   (tangential relative velocity)
     F_t   = -mu * F_n * v_t / |v_t|     (|v_t| > 0)  (Coulomb friction)
+
+Since v1.1 `F_rep` vanishes continuously at `r_cut`, and `r` is bounded below
+by `sigma / 4`, so the force stays finite at contact.
 
 By Newton's third law `F` acts as `-F` on `b`; the implementation satisfies
 `pairForce(a,b) = -pairForce(b,a)`, so the two-sided, one-sided, and
@@ -57,9 +60,7 @@ surfaces (`v_b = 0`) with `n` the surface normal.
 | `gamma_n` | `damping_normal` | normal dashpot coefficient (**0 = off**) |
 | `mu`      | `friction_coeff` | Coulomb friction coefficient (**0 = off**) |
 
-`damping_normal = friction_coeff = 0` recovers the legacy conservative
-repulsion exactly, so existing simulations are unaffected unless the DEM terms
-are explicitly switched on.
+With `damping_normal = friction_coeff = 0` the contact is purely conservative.
 
 ## Physical behaviour
 

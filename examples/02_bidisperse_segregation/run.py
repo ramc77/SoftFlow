@@ -47,42 +47,15 @@ from pysoftflow import SoftFlowSimulation
 # =================================================================
 #
 # Dimensionless numbers (with values below):
-#   ū_empty ≈ G·H² / (12·ν) ≈ 2e-4 · 58² / 0.8 ≈ 0.84  (Mach unsafe alone)
-#   ū_dense ≈ ū_empty / ~10×  ≈ 0.085  (suspension braking measured at φ≈0.18)
-#   Re  = ū·H/ν             ≈ 74        (strong inertial migration)
-#   Ca  = μ·ū / G_s_small   ≈ 0.094     (visible deformation)
-#   φ   = Σ π r²  / box     ≈ 0.18      (~18 % packing — DENSE, frequent collisions)
-#   Ma  = ū / cs            ≈ 0.15      (< 0.3, LBM safe given the dense braking)
+#   φ   = Σ π r²  / box     ≈ 0.18      (~18 % packing, frequent collisions)
 #
-# Improvements over the previous BGK-tau-0.7 configuration that lifted
-# ū from 0.03 to 0.085 *without* reducing particle count:
-#
-#   1. MRT collision (Lallemand-Luo) instead of BGK. MRT is stable at
-#      effectively any τ > 0.5 — BGK gets noisy below τ ≈ 0.6 and
-#      definitely unstable at τ ≈ 0.55. With MRT we can push the
-#      body force much harder before hitting LBM instability.
-#   2. BODY_FX = 2e-4 (was 8e-5 → 16× the original baseline of 5e-6).
-#      The empty-channel ū exceeds Ma=0.3 — but we *rely* on the
-#      dense suspension braking the flow to ~ ū_dense = 0.085, which
-#      sits comfortably under the Mach limit.
-#   3. max_lattice_force = 0.10 (was 0.04). Membrane forces during
-#      head-on collisions can spike well above 0.04 in this regime;
-#      the larger cap absorbs them without silent truncation.
-#   4. Particle count RESTORED to 140 small + 30 large (was 110+24)
-#      — the user's hard requirement was "don't drop the count".
-#
-# Particle counts and density are chosen so capsules collide frequently
-# but the suspension is NOT jammed (φ < 0.4). At Re ≈ 41 you see:
-#   - Capsules visibly elongate when they squeeze through the gaps on
-#     either side of the obstacle.
-#   - Frequent inter-capsule collisions (lubrication + repulsion).
-#   - Size-driven margination: small capsules drift toward the walls,
-#     large stiffer capsules stay nearer the centre.
+# BODY_FX is chosen so that the peak velocity stays below 0.1 (Ma < 0.2)
+# even in the empty channel: u_max = BODY_FX * H² / (8 ν) ≈ 0.08. (The v1.0
+# example used a larger force and relied on a spurious drag on the capsules,
+# which v1.1 removes.)
 #
 # A warmup ramp brings the body force from 0 to BODY_FX over the first
-# 3000 steps so the IBM-LBM coupling doesn't blow up from a sudden
-# load. After that, particles complete one box-traversal every ~4 300
-# steps — N_STEPS = 100 000 gives ~23 traversals, plenty of time.
+# 3000 steps so the IBM-LBM coupling doesn't blow up from a sudden load.
 #
 # Output cadence is chosen so each frame represents ~1.4 lattice cells
 # of advection (≈ 70 % of small-capsule radius) — smooth animation
@@ -91,7 +64,7 @@ from pysoftflow import SoftFlowSimulation
 NX, NY      = 300, 60         # channel length × diameter
 N_STEPS     = 100000          # raise to 500 000 for fully developed segregation
 TAU         = 0.7             # ν = 0.0667
-BODY_FX     = 1.5e-4          # 30× original; Ma stays ~ 0.25 with dense braking
+BODY_FX     = 1.2e-5          # empty-channel u_max ≈ 0.08
 MAX_LATTICE_FORCE = 0.10      # raised again — collision spikes need headroom
 COLLISION   = "mrt"           # MRT (Lallemand-Luo) — stable at low τ + high Re
 

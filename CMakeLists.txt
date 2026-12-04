@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(SoftFlow VERSION 0.1.0 LANGUAGES CXX)
+project(SoftFlow VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -98,6 +98,14 @@ if(BUILD_TESTS)
     else()
         message(WARNING "BUILD_TESTS=ON but tests/CMakeLists.txt is missing; skipping.")
     endif()
+endif()
+
+# Physics validation suite (Python, runs against the built module):
+#   ctest            or    python tests/validate_physics.py <build-dir>
+if(BUILD_TESTS AND BUILD_PYTHON AND EXISTS "${CMAKE_SOURCE_DIR}/tests/validate_physics.py")
+    enable_testing()
+    add_test(NAME validate_physics
+             COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/validate_physics.py ${CMAKE_BINARY_DIR})
 endif()
 
 message(STATUS "SoftFlow v${PROJECT_VERSION}")

@@ -109,11 +109,10 @@ void GlobalStatsWriter::writeTimestep(const LatticeField& field,
             Real mp = ad->getCapsuleMp(c);
             if (mp >= 0.0) total_particle_mass += mp;
         }
-        // Total adsorbed mass: sum Γ over all capsule nodes
+        // Total adsorbed mass (sum of Γ ds over all capsule nodes)
         Real total_adsorbed = 0.0;
         for (int c = 0; c < ncaps; ++c)
-            for (int k = 0; k < capsules[c].numNodes(); ++k)
-                total_adsorbed += ad->getNodeGamma(c, k);
+            total_adsorbed += ad->getCapsuleAdsorbed(c);
 
         fprintf(fp_, ",%.6e,%.6e,%.6e", total_dissolved, total_particle_mass, total_adsorbed);
     }

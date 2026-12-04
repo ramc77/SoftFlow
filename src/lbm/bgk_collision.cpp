@@ -12,7 +12,7 @@ BGKCollision::BGKCollision(Real tau)
 {
 }
 
-void BGKCollision::collide(LatticeField& field) {
+void BGKCollision::collide(LatticeField& field, const Real* tau_local) {
     const int N  = field.size();
 
     // SoA: gather pointers to each q-plane
@@ -28,9 +28,6 @@ void BGKCollision::collide(LatticeField& field) {
     const Real* __restrict__ FyPtr  = field.FyData();
     const CellType* __restrict__ flags = field.cellTypeData();
 
-    const Real om  = omega_;
-    const Real om1 = 1.0 - om;          // 1 - 1/tau
-    const Real guo_prefactor = 1.0 - 0.5 * om;  // (1 - 1/(2*tau))
 
     // Precompute inverse cs2/cs4 to avoid divisions in inner loop
     constexpr Real inv_cs2 = 3.0;       // 1/cs2 = 3
@@ -41,6 +38,11 @@ void BGKCollision::collide(LatticeField& field) {
 #endif
     for (int n = 0; n < N; ++n) {
         if (flags[n] != CellType::FLUID) continue;
+
+        // Relaxation rate: constant, or local (viscosity contrast / non-Newtonian)
+        const Real om  = tau_local ? 1.0 / tau_local[n] : omega_;
+        const Real om1 = 1.0 - om;                  // 1 - 1/tau
+        const Real guo_prefactor = 1.0 - 0.5 * om;  // (1 - 1/(2*tau))
 
         const Real r  = rhoPtr[n];
         const Real vx = uxPtr[n];

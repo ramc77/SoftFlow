@@ -1,5 +1,6 @@
 #include "repulsion.h"
 #include <cmath>
+#include <algorithm>
 
 namespace softflow {
 
@@ -11,8 +12,12 @@ Vec2d RepulsionForce::pairForce(const Vec2d& pos_a, const Vec2d& vel_a,
     if (r < 1e-15 || r >= params_.r_cut) return Vec2d{0.0, 0.0};
 
     Vec2d n = diff / r;             // unit normal pointing from b toward a
-    // Conservative power-law repulsion (the contact "spring").
-    Real F_rep = params_.epsilon * std::pow(params_.sigma / r, params_.power);
+    // Conservative power-law repulsion (the contact "spring"), shifted so
+    // that it vanishes continuously at r_cut and bounded for r < sigma/4:
+    //   F = epsilon * [ (sigma/r)^p - (sigma/r_cut)^p ].
+    const Real ratio = params_.sigma / std::max(r, 0.25 * params_.sigma);
+    Real F_rep = params_.epsilon * (std::pow(ratio, params_.power)
+                                    - std::pow(params_.sigma / params_.r_cut, params_.power));
     Real F_n = F_rep;
     Vec2d F_t{0.0, 0.0};
 
@@ -201,11 +206,15 @@ void RepulsionForce::computeObstacleRepulsion(CapsuleSystem& system, const Obsta
             // sd < 0: INSIDE obstacle (pure emergency push-out)
             if (sd >= r_cut) continue;  // too far away
 
-            Real r = std::abs(sd);
-            if (r < 1e-15) r = 1e-15;  // avoid division by zero
+            // Outside: distance to the surface. Inside (sd < 0): use a fixed
+            // short distance so the push-out stays strong and outward.
+            Real r = (sd > 0.0) ? sd : 0.25 * sigma;
+            if (r < 0.05 * sigma) r = 0.05 * sigma;  // bound the force
 
             Vec2d normal = obs.normalAt(pos[i].x, pos[i].y);
-            Real F_rep = epsilon * std::pow(sigma / r, power);
+            // Shifted, bounded power law: vanishes continuously at r_cut.
+            Real F_rep = epsilon * (std::pow(sigma / std::max(r, 0.25 * sigma), power)
+                                    - std::pow(sigma / r_cut, power));
 
             if (sd < 0.0) {
                 // Inside the obstacle: strong emergency push-out, no damping.

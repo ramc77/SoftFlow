@@ -16,7 +16,9 @@ class MRTCollision {
 public:
     MRTCollision(Real tau, Real se = 1.4, Real s_eps = 1.4, Real sq = 1.4);
 
-    void collide(LatticeField& field);
+    // tau_local (optional): per-node relaxation time, size N. When given it
+    // overrides the constant tau (viscosity contrast / non-Newtonian fluids).
+    void collide(LatticeField& field, const Real* tau_local = nullptr);
 
     Real getTau() const { return tau_; }
     void setTau(Real tau) { tau_ = tau; s_nu_ = 1.0 / tau; }

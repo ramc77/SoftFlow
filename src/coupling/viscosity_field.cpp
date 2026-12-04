@@ -1,6 +1,7 @@
 #include "viscosity_field.h"
 #include "../membrane/capsule_system.h"
 #include <cmath>
+#include <algorithm>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -48,38 +49,51 @@ bool ViscosityField::isInsideCapsule(Real x, Real y,
 void ViscosityField::update(const CapsuleSystem& capsules) {
     int ncaps = capsules.numCapsules();
 
-    // Reset to default tau
+    // Reset to the suspending-fluid relaxation time
     std::fill(tau_local_.begin(), tau_local_.end(), tau_out_);
 
     if (ncaps == 0) return;
 
-    Real nu_out = (tau_out_ - 0.5) / 3.0;
+    const Real nu_out = (tau_out_ - 0.5) / 3.0;
 
+    // One pass per capsule over the lattice nodes of its bounding box
+    // (cost ~ sum of capsule areas, independent of the domain size).
 #ifdef _OPENMP
-    #pragma omp parallel for collapse(2) schedule(dynamic)
+    #pragma omp parallel for schedule(dynamic)
 #endif
-    for (int y = 1; y < ny_ - 1; ++y) {
-        for (int x = 0; x < nx_; ++x) {
-            Real px = static_cast<Real>(x);
-            Real py = static_cast<Real>(y);
+    for (int c = 0; c < ncaps; ++c) {
+        const auto& cap = capsules[c];
+        const Real lambda = cap.getViscosityRatio();
+        if (lambda == 1.0) continue;
+        const Real tau_in = 3.0 * lambda * nu_out + 0.5;
 
-            for (int c = 0; c < ncaps; ++c) {
-                const auto& cap = capsules[c];
+        const int pnx = cap.getPeriodicX();
+        const Real Lx = static_cast<Real>(pnx);
+        const auto& nodes = cap.positions();
+        const Vec2d ctr = cap.centroid();
 
-                // Quick bounding check
-                Vec2d cen = cap.centroid();
-                Real r = cap.effectiveRadius();
-                Real dx = px - cen.x;
-                Real dy = py - cen.y;
-                if (dx * dx + dy * dy > (r + 2.0) * (r + 2.0)) continue;
+        // Bounding box of the (periodically unwrapped) outline
+        Real xlo = 1e30, xhi = -1e30, ylo = 1e30, yhi = -1e30;
+        for (const auto& p : nodes) {
+            Real dx = p.x - ctr.x;
+            if (pnx > 0) {
+                if (dx >  0.5 * Lx) dx -= Lx;
+                if (dx < -0.5 * Lx) dx += Lx;
+            }
+            xlo = std::min(xlo, ctr.x + dx); xhi = std::max(xhi, ctr.x + dx);
+            ylo = std::min(ylo, p.y);        yhi = std::max(yhi, p.y);
+        }
+        const int ix0 = static_cast<int>(std::floor(xlo)), ix1 = static_cast<int>(std::ceil(xhi));
+        const int iy0 = std::max(1, static_cast<int>(std::floor(ylo)));
+        const int iy1 = std::min(ny_ - 2, static_cast<int>(std::ceil(yhi)));
 
-                if (isInsideCapsule(px, py, cap.positions(),
-                                     cap.getPeriodicX())) {
-                    Real lambda = cap.getViscosityRatio();
-                    Real nu_in = lambda * nu_out;
-                    Real tau_in = 3.0 * nu_in + 0.5;
+        for (int y = iy0; y <= iy1; ++y) {
+            for (int ix = ix0; ix <= ix1; ++ix) {
+                int x = ix;
+                if (pnx > 0) x = ((ix % nx_) + nx_) % nx_;
+                else if (x < 0 || x >= nx_) continue;
+                if (isInsideCapsule(static_cast<Real>(x), static_cast<Real>(y), nodes, pnx)) {
                     tau_local_[y * nx_ + x] = tau_in;
-                    break; // node can only be inside one capsule
                 }
             }
         }

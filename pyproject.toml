@@ -14,7 +14,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "pysoftflow"
-version = "0.3.0"
+version = "1.1.0"
 description = "Lattice Boltzmann + immersed-boundary solver for soft particles in microchannels"
 readme = "README.md"
 license = { file = "LICENSE" }

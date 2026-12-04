@@ -12,9 +12,8 @@ RegularizedBGK::RegularizedBGK(Real tau)
     : tau_(tau), omega_(1.0 / tau)
 {}
 
-void RegularizedBGK::collide(LatticeField& field) {
+void RegularizedBGK::collide(LatticeField& field, const Real* tau_local) {
     const int N = field.size();
-    const Real omega = omega_;
 
     // SoA: gather pointers to each q-plane
     Real* fp[D2Q9::Q];
@@ -34,6 +33,8 @@ void RegularizedBGK::collide(LatticeField& field) {
 #endif
     for (int n = 0; n < N; ++n) {
         if (flags[n] != CellType::FLUID) continue;
+
+        const Real omega = tau_local ? 1.0 / tau_local[n] : omega_;
 
         Real rho = rhoPtr[n];
         Real ux  = uxPtr[n];
@@ -75,9 +76,13 @@ void RegularizedBGK::collide(LatticeField& field) {
             Real Qxy = D2Q9::cx[q] * D2Q9::cy[q];
             Real Qyy = D2Q9::cy[q] * D2Q9::cy[q] - cs2;
 
-            Real fneq_reg = D2Q9::w[q] *
-                ((D2Q9::cx[q] * jx_neq + D2Q9::cy[q] * jy_neq) / cs2 +
-                 (Qxx * Pi_xx + 2.0 * Qxy * Pi_xy + Qyy * Pi_yy) / cs4_2);
+            // Regularized non-equilibrium: second-order (stress) part plus the
+            // first-order part. With Guo forcing the populations carry
+            // sum_i c_i (f_i - f_i^eq) = -F/2, which must be kept; dropping it
+            // loses a fraction (1 - omega)/2 of every applied force.
+            Real fneq_reg = (D2Q9::w[q] / cs4_2) *
+                            (Qxx * Pi_xx + 2.0 * Qxy * Pi_xy + Qyy * Pi_yy)
+                          - D2Q9::w[q] * (D2Q9::cx[q] * Fx + D2Q9::cy[q] * Fy) / (2.0 * cs2);
 
             // Guo forcing term
             Real eu = D2Q9::cx[q] * ux + D2Q9::cy[q] * uy;

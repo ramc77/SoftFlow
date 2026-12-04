@@ -1,28 +1,26 @@
-// V&V: lubrication correction — Brenner-style 1/h scaling.
+// V&V: lubrication correction — 2D (cylinder) squeeze-film law.
 //
-// SoftFlow applies a sub-grid hydrodynamic correction when the gap h
-// between two close-approaching surfaces drops below h_threshold:
+// Since v1.1, SoftFlow applies the unresolved part of the 2D squeeze-film
+// friction between two cylinders of reduced radius a (or a cylinder and a
+// wall, a = capsule radius) when the gap h drops below h_threshold:
 //
-//   F_lub = -6 * pi * mu * a_eff * v_n / max(h, h_min)
+//   xi(h) = 3*sqrt(2)*pi*mu * [ (a/max(h,h_min))^1.5 - (a/h_threshold)^1.5 ],
+//   F     = -xi(h) * v_n,            xi capped at xi_max,
 //
-// (`src/membrane/lubrication.cpp:112` for capsule-capsule,
-//  `:143-152` for capsule-wall, with a_eff = R for the wall case).
+// (src/membrane/lubrication.cpp, LubricationCorrection::friction). The
+// subtraction makes the correction vanish continuously at h_threshold,
+// where the lattice resolves the film. v1.0 used the 3D sphere law
+// 6*pi*mu*a/h, which over-estimates the friction of a 2D capsule.
 //
 // This test pins:
-//   (a) The bare 1/h scaling away from h_min — fitting F · h vs h
-//       across h ∈ [0.5, 1.8] lu must give a flat ratio within 3 %.
-//   (b) Regularization — the force saturates exactly at the h_min
-//       clamp; F(h ≤ h_min) = F(h_min) within 1e-12.
-//   (c) Cutoff — F(h > h_threshold) = 0 exactly.
-//   (d) Wall variant matches the same 1/h form with a_eff = R.
+//   (a) the wall force on the closest node equals xi(h)*V to 1e-12
+//       (xi_max disabled);
+//   (b) regularisation: F(h <= h_min) = F(h_min);
+//   (c) cut-off: F = 0 for h >= h_threshold;
+//   (d) the xi_max cap;
+//   (e) capsule-capsule force grows monotonically as h decreases.
 //
-// We drive the test by setting a single capsule's nodes at known
-// positions with a known relative normal velocity and reading back
-// the spread forces from Capsule::forces() after one
-// LubricationCorrection::computeAll(...) call.
-//
-// Reference: Brenner 1961, Aidun & Clausen, Annu. Rev. Fluid Mech.
-// 2010, equation set replicated in docs/theory/lubrication.md.
+// Reference: docs/theory/lubrication.md.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
@@ -66,7 +64,12 @@ static Real lowestNodeFy(const CapsuleSystem& caps) {
     return Fy_at_min;          // signed: must point away from the wall
 }
 
-TEST_CASE("Lubrication: capsule-wall single-node force matches -6π μ R v_n / h") {
+static Real xi2d(Real mu, Real a, Real h, Real hmin, Real hth) {
+    const Real hh = std::max(h, hmin);
+    return 3.0 * std::sqrt(2.0) * M_PI * mu * (std::pow(a / hh, 1.5) - std::pow(a / hth, 1.5));
+}
+
+TEST_CASE("Lubrication: capsule-wall single-node force matches the 2D squeeze-film law") {
     LubricationParams lp;
     lp.enabled     = true;
     // h_threshold chosen so only the lowest node of the 12-gon contributes
@@ -77,6 +80,7 @@ TEST_CASE("Lubrication: capsule-wall single-node force matches -6π μ R v_n / h
     // h_lowest + 0.804 > h_threshold, only the single lowest node fires.
     lp.h_threshold = 1.6;
     lp.h_min       = 0.1;
+    lp.xi_max      = 1e30;    // disable the stability cap for this check
     const Real nu  = 0.1;     // kinematic viscosity (= dynamic viscosity since rho0 = 1)
 
     const Real R  = 6.0;
@@ -101,13 +105,12 @@ TEST_CASE("Lubrication: capsule-wall single-node force matches -6π μ R v_n / h
         lub.computeAll(caps, ny, /*periodic_nx=*/64);
 
         Real F_meas = lowestNodeFy(caps);
-        Real h_clamped = std::max(h, lp.h_min);
         // The code uses Capsule::effectiveRadius() = sqrt(rest_area/π),
         // not the constructor radius. For a regular Nn-gon of circumradius
         // R, area = ½·Nn·R²·sin(2π/Nn), so the effective radius is
         // slightly smaller than R (≈ 5.86 for Nn = 12, R = 6).
         Real a_eff     = caps[0].effectiveRadius();
-        Real F_analytic = 6.0 * M_PI * nu * a_eff * V / h_clamped;
+        Real F_analytic = xi2d(nu, a_eff, h, lp.h_min, lp.h_threshold) * V;
         // The node approaches the bottom wall (v_y = -V), so the force on it
         // must be +y, away from the wall.
         CHECK(F_meas > 0.0);
@@ -129,6 +132,7 @@ TEST_CASE("Lubrication: regularization at h_min clamps the force") {
     lp.enabled     = true;
     lp.h_threshold = 2.0;
     lp.h_min       = 0.5;     // make the clamp easy to hit
+    lp.xi_max      = 1e30;
     const Real nu  = 0.1;
     const Real R   = 6.0;
     const int  Nn  = 48;
@@ -201,6 +205,7 @@ TEST_CASE("Lubrication: capsule-capsule pair-wise 1/h scaling") {
     lp.enabled     = true;
     lp.h_threshold = 2.0;
     lp.h_min       = 0.1;
+    lp.xi_max      = 1e30;
     const Real nu  = 0.1;
     const Real R   = 6.0;
     const int  Nn  = 48;
@@ -245,4 +250,27 @@ TEST_CASE("Lubrication: capsule-capsule pair-wise 1/h scaling") {
     for (size_t i = 1; i < F_pair.size(); ++i) {
         CHECK(F_pair[i] > F_pair[i - 1]);
     }
+}
+
+TEST_CASE("Lubrication: friction coefficient is capped at xi_max") {
+    LubricationParams lp;
+    lp.enabled     = true;
+    lp.h_threshold = 1.6;
+    lp.h_min       = 0.1;
+    lp.xi_max      = 0.05;     // well below xi(h = 0.15) for these values
+    const Real nu  = 0.1;
+    const Real R   = 6.0;
+    const int  Nn  = 12;
+    const Real V   = 0.001;
+    const Real h   = 0.15;
+    CapsuleSystem caps = oneCapsule(Vec2d{32.0, 0.5 + h + R}, R, Nn);
+    for (int k = 0; k < caps[0].numNodes(); ++k) {
+        caps[0].forces()[k] = Vec2d{0.0, 0.0};
+        caps[0].setNodeVelocity(k, Vec2d{0.0, -V});
+    }
+    LubricationCorrection lub(lp, nu);
+    lub.computeAll(caps, 64, /*periodic_nx=*/64);
+    const Real a = caps[0].effectiveRadius();
+    REQUIRE(xi2d(nu, a, h, lp.h_min, lp.h_threshold) > lp.xi_max);
+    CHECK(std::abs(lowestNodeFy(caps) - lp.xi_max * V) < 1e-15);
 }

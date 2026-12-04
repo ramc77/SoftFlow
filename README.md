@@ -35,12 +35,43 @@ Poiseuille channel.
 
 ---
 
+## What's new in v1.1
+
+v1.1 corrects the physics of the first release. **Results will differ
+from v1.0**, so state the version you used.
+
+- **Fluid–membrane coupling:** membrane forces reach the fluid in full;
+  v1.0 also multiplied them by the node spacing.
+- **No false drag:** velocity-correction forcing now acts on rigid
+  capsules only, and membrane damping no longer slows the whole capsule.
+- **No hidden force cap:** the per-cell force limit is off by default.
+- **Membrane:** strongly compressed Skalak membranes no longer lose stiffness.
+- **Contact:** repulsion is continuous at the cutoff and finite at contact.
+- **Lubrication:** 2-D cylinder law instead of the 3-D sphere law.
+
+See [`CHANGELOG.md`](CHANGELOG.md) for the full list.
+
+### Choose a version
+
+| Version | Get it |
+|---|---|
+| **v1.1** (recommended) | `git checkout v1.1` |
+| v1.0 (first release) | `git checkout v1.0` |
+
+To upgrade an existing copy from v1.0:
+
+```bash
+git fetch --tags && git checkout v1.1 && pip install -e ".[dev]"
+```
+
+---
+
 ## Why SoftFlow?
 
 | Feature | What you get |
 |---|---|
 | **D2Q9 LBM** | BGK / MRT / **regularized** collision; built-in stability monitoring |
-| **IBM coupling** | Multi-direct forcing (Luo 2007), Peskin 4-pt delta |
+| **IBM coupling** | Peskin 4-pt delta; constraint forcing for rigid bodies (Luo 2007) |
 | **Membrane mechanics** | Hookean, Neo-Hookean, **Skalak** (RBCs), **WLC** (cytoskeleton); Helfrich bending |
 | **Adhesion** | Reversible **Bell** and **catch-slip** bonds (Thomas-Vogel-Sokurenko 2008) |
 | **Chemistry** | Advection-diffusion + Fick leaching + Langmuir adsorption |
@@ -168,18 +199,19 @@ models** — that language is required wherever they're reported.
 If you use SoftFlow in published work, please cite:
 
 ```bibtex
-@software{softflow_2026,
-  author       = {Chand, Ram},
-  title        = {{SoftFlow: A 2D LBM-IBM simulator for soft particles
-                   in microfluidic channels}},
-  year         = 2026,
-  publisher    = {Zenodo},
-  version      = {0.3.0},
-  url          = {https://github.com/ramc77/SoftFlow},
+@article{softflow_2026,
+  author  = {Chand, Ram and Bukhari, Saqia},
+  title   = {{SoftFlow}: a two-dimensional lattice {Boltzmann}--immersed
+             boundary code for suspensions of deformable particles in
+             microchannel flows},
+  journal = {Computer Physics Communications},
+  year    = {2026},
+  note    = {Article 110544},
+  doi     = {10.1016/j.cpc.2026.110544}
 }
 ```
 
-A short methods paper is in preparation.
+Please also state the SoftFlow version you used.
 
 ---
 

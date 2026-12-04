@@ -27,7 +27,8 @@ void ZouHeBoundary::apply(LatticeField& field,
         if (x != 0) continue; // Zou-He inlet only on left wall
 
         // Parabolic velocity profile at inlet
-        Real y_center = static_cast<Real>(ny) * 0.5;
+        // Half-way bounce-back walls sit at y = 0.5 and y = ny - 1.5
+        Real y_center = static_cast<Real>(ny - 1) * 0.5;
         Real H = static_cast<Real>(ny - 2);
         Real y_norm = (static_cast<Real>(y) - y_center) / (H * 0.5);
         Real ux = inlet_ux_ * (1.0 - y_norm * y_norm);
@@ -87,7 +88,8 @@ void ZouHeBoundary::applyInletLeft(LatticeField& field) {
     for (int y = 1; y < ny - 1; ++y) {
         if (field.cellType(x, y) == CellType::SOLID) continue;
 
-        Real y_center = static_cast<Real>(ny) * 0.5;
+        // Half-way bounce-back walls sit at y = 0.5 and y = ny - 1.5
+        Real y_center = static_cast<Real>(ny - 1) * 0.5;
         Real H = static_cast<Real>(ny - 2);
         Real y_norm = (static_cast<Real>(y) - y_center) / (H * 0.5);
         Real ux = inlet_ux_ * (1.0 - y_norm * y_norm);

@@ -32,13 +32,17 @@ public:
 
     /// Apply source/sink terms at capsule locations (constant-rate, backward-compatible)
     void applySourceSink(const CapsuleSystem& capsules,
+                         const LatticeField& fluid_field,
                          const std::vector<Real>& release_rates,
                          const std::vector<Real>& absorption_rates);
 
-    /// Physics-based chemistry: concentration-dependent leaching (Fick), Langmuir
-    /// adsorption/desorption, particle mass M_p tracking, Peskin-spread fluxes.
+    /// Physics-based chemistry: first-order mass-transfer leaching, Langmuir
+    /// adsorption/desorption, particle reservoir M_p tracking, Peskin-spread
+    /// fluxes. Exchange is restricted to fluid nodes and every transfer is
+    /// mass-conserving (fluid + adsorbed + reservoir).
     /// Falls back to constant-rate logic per type when physics params are absent.
     void applyChemistry(const CapsuleSystem& capsules,
+                        const LatticeField& fluid_field,
                         const std::vector<Real>& release_rates,
                         const std::vector<Real>& absorption_rates,
                         const ScalarParams& sp);
@@ -95,18 +99,26 @@ public:
         capsule_Mp_.assign(n, -1.0); return capsule_Mp_.data();
     }
 
-    /// Surface coverage Γ per capsule node (Langmuir adsorption state)
-    Real getNodeGamma(int capsule_id, int node_k) const {
+    /// Adsorbed mass carried by membrane node k (Γ_k · ds_k). Stored as an
+    /// amount, so stretching the membrane dilutes Γ but conserves mass.
+    Real getNodeAdsorbed(int capsule_id, int node_k) const {
         if (capsule_id < 0 || capsule_id >= static_cast<int>(gamma_nodes_.size())) return 0.0;
         const auto& g = gamma_nodes_[capsule_id];
         return (node_k >= 0 && node_k < static_cast<int>(g.size())) ? g[node_k] : 0.0;
     }
-    void setNodeGamma(int capsule_id, int node_k, Real gamma) {
-        if (capsule_id >= 0 && capsule_id < static_cast<int>(gamma_nodes_.size())) {
-            auto& g = gamma_nodes_[capsule_id];
-            if (node_k >= 0 && node_k < static_cast<int>(g.size()))
-                g[node_k] = gamma;
-        }
+    /// Surface coverage Γ = adsorbed mass / ds (ds from the last chemistry step)
+    Real getNodeGamma(int capsule_id, int node_k) const {
+        if (capsule_id < 0 || capsule_id >= static_cast<int>(node_ds_.size())) return 0.0;
+        const auto& d = node_ds_[capsule_id];
+        if (node_k < 0 || node_k >= static_cast<int>(d.size()) || d[node_k] <= 0.0) return 0.0;
+        return getNodeAdsorbed(capsule_id, node_k) / d[node_k];
+    }
+    /// Total adsorbed mass on capsule c
+    Real getCapsuleAdsorbed(int capsule_id) const {
+        if (capsule_id < 0 || capsule_id >= static_cast<int>(gamma_nodes_.size())) return 0.0;
+        Real s = 0.0;
+        for (Real a : gamma_nodes_[capsule_id]) s += a;
+        return s;
     }
 
     /// Flat Γ array for checkpoint I/O
@@ -141,26 +153,13 @@ private:
 
     // Physics-based chemistry state (Gap B + C)
     std::vector<Real>              capsule_Mp_;      // particle chemical reservoir (−1=infinite)
-    std::vector<std::vector<Real>> gamma_nodes_;     // surface coverage Γ[capsule][node]
+    std::vector<std::vector<Real>> gamma_nodes_;     // adsorbed mass per node [capsule][node]
+    std::vector<std::vector<Real>> node_ds_;         // node arc length at the last chemistry step
     mutable std::vector<Real>      gamma_flat_;      // flat copy for checkpoint I/O (mutable cache)
 
     int idx(int x, int y) const { return y * nx_ + x; }
 
-    // Three-pass D2Q9 BGK for the scalar:
-    //   1. collide()         — read g_, write post-collision into g_tmp_
-    //   2. streamWithBC()    — pull from g_tmp_ into g_, with halfway
-    //                          bounce-back for SOLID upstream cells and
-    //                          periodic wrap in x (and optional y).
-    //   3. computeConcentration() — accumulate C_ from streamed g_.
-    //
-    // The pre-Phase-1 implementation fused collide+stream into one pass
-    // and applied SOLID bounce-back by writing into g_ from inside an
-    // OpenMP parallel region that read g_ via a `src` pointer — a real
-    // race. The split below removes the race entirely (all writers and
-    // readers are disjoint within each pass) and matches the textbook
-    // D2Q9-ADR scheme (Krüger 2017 Ch.8).
-    void collide(int species, const LatticeField& fluid_field);
-    void streamWithBC(int species, const LatticeField& fluid_field);
+    void collideAndStream(int species, const LatticeField& fluid_field);
     void computeConcentration(int species);
 };
 

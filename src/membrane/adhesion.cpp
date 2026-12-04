@@ -53,10 +53,23 @@ void AdhesionModel::update(CapsuleSystem& capsules, Real dt, int ny,
             bonds_per_node_[b.capsule_j][b.node_j]++;
     }
 
+    y_wall_bottom_ = 0.5;
+    y_wall_top_ = static_cast<Real>(ny) - 1.5;
+
     tryBreakBonds(dt);
+    // Recount after breaking so freed sites can re-bind this step
+    for (int c = 0; c < ncaps; ++c) {
+        bonds_per_node_[c].assign(capsules[c].numNodes(), 0);
+    }
+    for (const auto& b : bonds_) {
+        if (b.capsule_i >= 0 && b.capsule_i < ncaps)
+            bonds_per_node_[b.capsule_i][b.node_i]++;
+        if (b.capsule_j >= 0 && b.capsule_j < ncaps)
+            bonds_per_node_[b.capsule_j][b.node_j]++;
+    }
     tryFormBonds(capsules, dt, periodic_nx);
     if (params_.wall_adhesion) {
-        tryFormWallBonds(capsules, dt, ny);
+        tryFormWallBonds(capsules, dt, periodic_nx);
     }
     computeBondForces(capsules, periodic_nx);
     detectClusters(ncaps);
@@ -66,7 +79,8 @@ void AdhesionModel::tryFormBonds(CapsuleSystem& capsules, Real dt,
                                   int periodic_nx) {
     int ncaps = capsules.numCapsules();
     std::uniform_real_distribution<Real> dist(0.0, 1.0);
-    Real p_on = params_.k_on * dt;
+    // Probability of a first-order event in dt: P = 1 - exp(-k dt)
+    Real p_on = 1.0 - std::exp(-params_.k_on * dt);
 
     for (int ci = 0; ci < ncaps; ++ci) {
         auto& capI = capsules[ci];
@@ -124,28 +138,53 @@ void AdhesionModel::tryFormBonds(CapsuleSystem& capsules, Real dt,
     }
 }
 
-void AdhesionModel::tryFormWallBonds(CapsuleSystem& capsules, Real dt, int ny) {
+Vec2d AdhesionModel::wallAnchor(int wall_id, int index) const {
+    const Real spacing = std::max(params_.wall_receptor_spacing, 1e-6);
+    return Vec2d{static_cast<Real>(index) * spacing,
+                 (wall_id == -1) ? y_wall_bottom_ : y_wall_top_};
+}
+
+void AdhesionModel::tryFormWallBonds(CapsuleSystem& capsules, Real dt,
+                                      int periodic_nx) {
+    // Wall bonds attach a membrane node to a FIXED receptor site on the wall
+    // (sites spaced by wall_receptor_spacing). The anchor does not move with
+    // the cell, so the bond resists both normal and tangential motion —
+    // required for tethering, rolling and firm arrest under shear.
     int ncaps = capsules.numCapsules();
     std::uniform_real_distribution<Real> dist(0.0, 1.0);
-    Real p_on = params_.wall_k_on * dt;
-    Real y_bot = 0.5;
-    Real y_top = static_cast<Real>(ny) - 0.5;
+    const Real p_on = 1.0 - std::exp(-params_.wall_k_on * dt);
+    const Real spacing = std::max(params_.wall_receptor_spacing, 1e-6);
+    const Real Lx = static_cast<Real>(periodic_nx);
 
     for (int ci = 0; ci < ncaps; ++ci) {
         auto& cap = capsules[ci];
+        if (!params_.wall_types.empty() &&
+            std::find(params_.wall_types.begin(), params_.wall_types.end(),
+                      cap.getType()) == params_.wall_types.end()) continue;
         for (int ni = 0; ni < cap.numNodes(); ++ni) {
-            if (bonds_per_node_[ci][ni] >= params_.max_bonds_per_node) continue;
-
             Vec2d pos = cap.nodePosition(ni);
-            Real h_bot = pos.y - y_bot;
-            Real h_top = y_top - pos.y;
+            for (int wall_id = -1; wall_id >= -2; --wall_id) {
+                if (bonds_per_node_[ci][ni] >= params_.max_bonds_per_node) break;
 
-            if (h_bot < params_.d_bond && h_bot > 0 && dist(rng_) < p_on) {
-                bonds_.push_back({ci, ni, -1, 0, h_bot, 0.0}); // -1 = wall
-                bonds_per_node_[ci][ni]++;
-            }
-            if (h_top < params_.d_bond && h_top > 0 && dist(rng_) < p_on) {
-                bonds_.push_back({ci, ni, -2, 0, h_top, 0.0}); // -2 = top wall
+                const int site = static_cast<int>(std::floor(pos.x / spacing + 0.5));
+                Vec2d d = wallAnchor(wall_id, site) - pos;
+                if (Lx > 0.0) {
+                    if (d.x >  0.5 * Lx) d.x -= Lx;
+                    if (d.x < -0.5 * Lx) d.x += Lx;
+                }
+                const Real gap = d.norm();
+                if (gap >= params_.d_bond || dist(rng_) >= p_on) continue;
+
+                bool exists = false;
+                for (const auto& b : bonds_) {
+                    if (b.capsule_i == ci && b.node_i == ni &&
+                        b.capsule_j == wall_id && b.node_j == site) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (exists) continue;
+                bonds_.push_back({ci, ni, wall_id, site, gap, 0.0});
                 bonds_per_node_[ci][ni]++;
             }
         }
@@ -181,11 +220,11 @@ void AdhesionModel::tryBreakBonds(Real dt) {
 
                     Real rate = k_catch * std::exp(-F / F_c) +
                                 k_slip  * std::exp( F / F_s);
-                    p_off = rate * dt;
+                    p_off = 1.0 - std::exp(-rate * dt);
                 } else {
                     // Standard Bell model: k_off(F) = k_off * exp(F/F_crit)
                     Real k_off = (b.capsule_j >= 0) ? params_.k_off : params_.wall_k_off;
-                    p_off = k_off * std::exp(F / params_.F_crit) * dt;
+                    p_off = 1.0 - std::exp(-k_off * std::exp(F / params_.F_crit) * dt);
                 }
 
                 return dist(rng_) < p_off;
@@ -204,13 +243,9 @@ void AdhesionModel::computeBondForces(CapsuleSystem& capsules,
         if (bond.capsule_j >= 0) {
             // Cell-cell bond
             pj = capsules[bond.capsule_j].nodePosition(bond.node_j);
-        } else if (bond.capsule_j == -1) {
-            // Bottom wall bond
-            pj = Vec2d{pi.x, 0.5};
         } else {
-            // Top wall bond (capsule_j == -2)
-            // ny not available here, use rest_length to approximate
-            pj = Vec2d{pi.x, pi.y + bond.rest_length};
+            // Wall bond: fixed receptor site on the bottom (-1) or top (-2) wall
+            pj = wallAnchor(bond.capsule_j, bond.node_j);
         }
 
         Vec2d d = pj - pi;

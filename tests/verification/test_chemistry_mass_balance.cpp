@@ -177,7 +177,7 @@ TEST_CASE("Chemistry: leaching-only mass conservation (M_p + sum C constant)") {
         // Run the ADR step (diffusion only — u = 0).
         ad->step(sim.lbmSolver().field());
         // Apply chemistry source: this is the path under test.
-        ad->applyChemistry(caps, rel, absn, p.scalar);
+        ad->applyChemistry(caps, sim.lbmSolver().field(), rel, absn, p.scalar);
 
         Real Mp_now  = sumReservoir(*ad, caps.numCapsules());
         Real sumC    = sumLatticeC(*ad);
@@ -237,7 +237,7 @@ TEST_CASE("Chemistry: leaching + Langmuir mass conservation") {
     Real worst_rel = 0.0;
     for (int step = 0; step < n_steps; ++step) {
         ad->step(sim.lbmSolver().field());
-        ad->applyChemistry(sim.capsules(), rel, absn, p.scalar);
+        ad->applyChemistry(sim.capsules(), sim.lbmSolver().field(), rel, absn, p.scalar);
 
         Real Mp_now  = sumReservoir(*ad, sim.capsules().numCapsules());
         Real sumC    = sumLatticeC(*ad);

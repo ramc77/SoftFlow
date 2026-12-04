@@ -27,7 +27,8 @@ Let `λ = L / L₀` for an edge with current length `L` and rest length
 | ------------- | ------------------------------------------------ | -------------------------------- |
 | `HOOKEAN`     | `F = k_stretch (L/L₀ − 1)`                       | linear, default                   |
 | `NEO_HOOKEAN` | `F = G_s (λ − 1/λ³)`                             | Barthes-Biesel 2016              |
-| `SKALAK`      | `F = G_s λ (λ² − 1) (1 + C_skalak)`              | Skalak, Tozeren, Zarda, Chien 1973 |
+| `SKALAK`, λ ≥ 1 | `F = G_s λ (λ² − 1) (1 + C_skalak)`            | Skalak, Tozeren, Zarda, Chien 1973 |
+| `SKALAK`, λ < 1 | `F = ½ G_s (1 + C_skalak) (λ − λ⁻³)`           | since v1.1, see below |
 | `WLC`         | `F = (k_BT/p) [ 1/(4(1−x)²) − ¼ + x ] − k_pow / L`, `x = L/L_max` | Fedosov, Caswell, Karniadakis 2010 |
 
 (`capsule.cpp:286, 312–313, 350, 396–400`.) For biological capsules
@@ -37,19 +38,16 @@ membrane response observed in single-cell stretch experiments. WLC
 auto-tunes its parameters to match Skalak shear modulus at rest
 (`capsule.cpp:84–99`).
 
+The reduced Skalak law loses stiffness below `λ = 1/√3`, so a strongly
+compressed edge could collapse. The compression branch has the same
+value and slope at `λ = 1` and diverges as `λ → 0`.
+
 ## Bending
 
-Two options:
-
-- **Discrete Laplacian (default):** `F_i = k_bend (d_{i−1} + d_{i+1})`
-  with `d_j = X_j − X_i`. Cheap, isotropic for closed loops with
-  uniform spacing.
-  (`capsule.cpp:430–431`.)
-- **Helfrich curvature:** discrete turning-angle `θ` per node gives
-  `κ = θ / ds`; the force is `F_i = k_b (κ − κ₀) n̂ ds` where `κ₀` is
-  spontaneous curvature. Sign convention uses `atan2(cross, dot)` to
-  stay continuous through `±π`.
-  (`capsule.cpp:478–479`.)
+`E_b = (k_bend / 2) Σ_i (θ_i − θ0_i)² / Δs0_i`, with `θ_i` the turning angle
+at node `i`. The nodal forces are the exact gradient, so they exert no net
+force or torque. The initial shape is stress-free, unless `use_helfrich`
+is set with a spontaneous curvature `κ₀ ≠ 0`; then `θ0_i = κ₀ Δs0_i`.
 
 ## Area & perimeter conservation
 
@@ -73,6 +71,12 @@ F_visc = η_membrane (L − L_prev) / L₀.
 
 `L_prev` is initialized on the first call (no impulse on init).
 (`capsule.cpp:583–600`.)
+
+## Deformation damping
+
+`gamma_visc` damps only the deformation part of the node velocities
+(translation and rotation are removed first), so it exerts no net force
+or torque. In v1.0 it damped the full velocity and slowed the capsule.
 
 ## Time integration
 

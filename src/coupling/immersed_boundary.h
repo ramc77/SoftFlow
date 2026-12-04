@@ -15,7 +15,7 @@ class Capsule;
 class ImmersedBoundary {
 public:
     // Spread forces from all capsule membrane nodes onto the LBM lattice
-    // F_fluid(x) = sum_k f_k * delta(x - X_k) * ds_k
+    // F_fluid(x) = sum_k F_k * delta(x - X_k), F_k = nodal force (no ds weight)
     // Uses thread-local buffers for OpenMP parallelism.
     void spreadForces(const CapsuleSystem& capsules, LatticeField& field);
 
@@ -24,19 +24,20 @@ public:
     // OpenMP parallel over capsules (each writes its own velocities).
     void interpolateVelocity(const LatticeField& field, CapsuleSystem& capsules);
 
-    // Multi-direct forcing IBM (Luo et al., Phys. Rev. E 2007)
-    // Iteratively corrects forces to better enforce no-slip at membrane.
-    // iterations=1 is equivalent to standard IBM.
+    // Spread all nodal forces, then enforce rigid-body motion on capsules
+    // flagged is_rigid by multi-direct forcing (Luo et al., PRE 2007).
+    // `iterations` = number of constraint passes (>= 1). Deformable capsules
+    // only receive the standard force spreading.
     void multiDirectForcing(CapsuleSystem& capsules, LatticeField& field,
                             int iterations);
 
 private:
     // Spread force from a single node onto the lattice (direct write)
-    void spreadNodeForce(const Vec2d& node_pos, const Vec2d& force, Real ds,
+    void spreadNodeForce(const Vec2d& node_pos, const Vec2d& force, Real weight,
                          LatticeField& field);
 
     // Spread force from a single node into thread-local buffers
-    void spreadNodeForceLocal(const Vec2d& node_pos, const Vec2d& force, Real ds,
+    void spreadNodeForceLocal(const Vec2d& node_pos, const Vec2d& force, Real weight,
                               int nx, int ny,
                               Real* local_Fx, Real* local_Fy);
 

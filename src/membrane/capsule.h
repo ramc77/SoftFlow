@@ -16,6 +16,30 @@ public:
         return std::max(n, 12);
     }
 
+    /// Point t in [0, 2 pi) on the unit red-cell outline (Evans & Fung 1972).
+    static Vec2d rbcProfile(Real t) {
+        const Real c = std::cos(t), c2 = c * c;
+        return Vec2d{c, 0.5 * std::sin(t) * (0.207161 + 2.002558 * c2 - 1.122762 * c2 * c2)};
+    }
+    static constexpr Real RBC_PERIMETER = 4.929;   // perimeter / half-length
+    static constexpr Real RBC_AREA = 0.8916;       // area / half-length^2
+
+    /// Number of membrane nodes used when num_nodes <= 0 (spacing ~0.75 dx).
+    static int defaultNodes(const MembraneParams& params, Real radius, int num_nodes) {
+        if (params.shape == CapsuleShape::CUSTOM && params.custom_outline.size() >= 3)
+            return static_cast<int>(params.custom_outline.size());
+        if (num_nodes > 0) return num_nodes;
+        if (params.shape == CapsuleShape::RBC)
+            return std::max(static_cast<int>(std::ceil(RBC_PERIMETER * radius / 0.75)), 16);
+        if (params.shape == CapsuleShape::ELLIPSE || params.shape == CapsuleShape::FIBER) {
+            // Ramanujan's perimeter of an ellipse with semi-axes R and R*aspect
+            const Real a = radius, b2 = radius * params.aspect_ratio;
+            const Real P = PI * (3.0 * (a + b2) - std::sqrt((3.0 * a + b2) * (a + 3.0 * b2)));
+            return std::max(static_cast<int>(std::ceil(P / 0.75)), 12);
+        }
+        return computeOptimalNodes(radius);
+    }
+
     /// If num_nodes <= 0, automatically computed from radius.
     Capsule(int id, Vec2d center, Real radius, int num_nodes,
             const MembraneParams& params, int type = 0);
@@ -50,6 +74,17 @@ public:
         return std::sqrt(rest_area_ / PI);
     }
 
+    bool isRigid() const { return is_rigid_; }
+
+    // Largest distance of a membrane node from the centroid (overlap tests
+    // for non-circular shapes; effectiveRadius() would under-estimate it).
+    Real boundingRadius() const {
+        Vec2d c = centroid();
+        Real r2 = 0.0;
+        for (const auto& p : nodes_) r2 = std::max(r2, minImageDiff(p, c).norm2());
+        return std::sqrt(r2);
+    }
+
     // Membrane model accessor
     MembraneModel getMembraneModel() const { return model_; }
 
@@ -81,8 +116,8 @@ private:
     Real rest_area_;
     Real rest_perimeter_;
     std::vector<Real> rest_lengths_;
-    std::vector<Real> rest_angles_;     // discrete-elastica rest turning angles
-    std::vector<Real> rest_ds_;         // rest length associated with each node
+    std::vector<Real> rest_angles_;     // rest turning angle at each node (bending reference)
+    std::vector<Real> rest_ds_;         // rest arc length attributed to each node
 
     // Membrane model
     MembraneModel model_;
@@ -148,8 +183,6 @@ private:
     void computeStretchingForcesSkalak();
     void computeStretchingForcesWLC();
     void computeBendingForces();
-    void computeBendingForcesLaplacian();
-    void computeBendingForcesHelfrich();
     void computeAreaForces();
     void computePerimeterForces();
     void computeViscousDamping();

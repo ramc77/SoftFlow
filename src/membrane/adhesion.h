@@ -51,6 +51,14 @@ private:
     std::vector<int> cluster_sizes_;
     int num_clusters_ = 0;
 
+    // Wall positions (half-way bounce-back): set in update()
+    Real y_wall_bottom_ = 0.5;
+    Real y_wall_top_ = 0.5;
+
+    /// Fixed anchor of a wall bond: receptor site `index` on wall `capsule_j`
+    /// (-1 bottom, -2 top), receptors spaced by wall_receptor_spacing.
+    Vec2d wallAnchor(int wall_id, int index) const;
+
     // Count bonds per node to enforce max_bonds_per_node
     std::vector<std::vector<int>> bonds_per_node_; // [capsule][node] = count
 
@@ -61,7 +69,7 @@ private:
     void tryFormBonds(CapsuleSystem& capsules, Real dt, int periodic_nx);
 
     /// Try forming bonds with walls
-    void tryFormWallBonds(CapsuleSystem& capsules, Real dt, int ny);
+    void tryFormWallBonds(CapsuleSystem& capsules, Real dt, int periodic_nx);
 
     /// Break bonds based on force-dependent dissociation
     void tryBreakBonds(Real dt);

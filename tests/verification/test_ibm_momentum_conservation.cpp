@@ -5,22 +5,21 @@
 //   Sum_{x in lattice} phi(x - X_k) = 1   exactly,
 //
 // for every Lagrangian node X_k whose 4x4 stencil fits inside the lattice.
-// Therefore the spread step
+// Since v1.1 the nodal forces f_k are derived from discrete energies,
+// f_k = -dE/dX_k, and are therefore already integrated over the membrane
+// element of node k; they are spread with unit weight,
 //
-//   F(x) = Sum_k f_k * delta(x - X_k) * ds_k
+//   F(x) = Sum_k f_k * delta(x - X_k),
 //
-// integrates exactly:
+// (v1.0 multiplied by the arc length ds_k, which double-counted the
+// element length.) The spread therefore integrates exactly to
 //
-//   Sum_{x in lattice} F(x) * dx^2  =  Sum_k f_k * ds_k    (dx = 1 in lattice units).
+//   Sum_{x in lattice} F(x) * dx^2  =  Sum_k f_k    (dx = 1 in lattice units).
 //
-// The accompanying manuscript reports Sum-residual < 1e-12 in Table 1;
-// this test pins that claim. We construct a CapsuleSystem with a single
-// circular capsule far from the walls, set every nodal force to a known
-// uniform value, call ImmersedBoundary::spreadForces, and compare the
-// summed lattice force to the analytical Sum_k f_k * ds_k = f * perimeter.
-//
-// Tolerance: 1e-12 relative, matching the manuscript claim. This is purely
-// floating-point cancellation noise, not a discretization error.
+// We construct a CapsuleSystem with a single circular capsule, set every
+// nodal force to a known uniform value, call
+// ImmersedBoundary::spreadForces, and compare the summed lattice force to
+// Sum_k f_k = Nn * f. Tolerance 1e-12 relative (round-off only).
 //
 // A node-spacing scan (Nn in {32, 64, 128, 256}) confirms the residual
 // stays at machine precision and does not grow with N, demonstrating
@@ -65,36 +64,15 @@ Vec2d sumLatticeForce(const LatticeField& field) {
     return {sFx, sFy};
 }
 
-// Analytical total = Sum_k f * ds_k = f * Sum_k ds_k. The Capsule constructor
-// stores rest segment lengths; for a uniformly sampled ring of N nodes on a
-// circle of radius R, Sum_k ds_k = N * (2 sin(pi/N) * R) which approaches
-// 2*pi*R. We compute it from the actual node positions for an exact match.
-Vec2d expectedTotal(const CapsuleSystem& caps, Vec2d f_per_node, int periodic_nx) {
-    const Capsule& c = caps[0];
-    int Nn = c.numNodes();
-    Real total_ds = 0.0;
-    Real Lx = static_cast<Real>(periodic_nx);
-    for (int k = 0; k < Nn; ++k) {
-        int kprev = (k - 1 + Nn) % Nn;
-        int knext = (k + 1) % Nn;
-        auto ds_periodic = [&](Vec2d a, Vec2d b) {
-            Vec2d d = a - b;
-            if (Lx > 0.0) {
-                if (d.x >  0.5 * Lx) d.x -= Lx;
-                if (d.x < -0.5 * Lx) d.x += Lx;
-            }
-            return d.norm();
-        };
-        Real ds_prev = ds_periodic(c.nodePosition(k),     c.nodePosition(kprev));
-        Real ds_next = ds_periodic(c.nodePosition(knext), c.nodePosition(k));
-        total_ds += 0.5 * (ds_prev + ds_next);
-    }
-    return {f_per_node.x * total_ds, f_per_node.y * total_ds};
+// Analytical total = Sum_k f_k = Nn * f (unit-weight spreading, v1.1).
+Vec2d expectedTotal(const CapsuleSystem& caps, Vec2d f_per_node, int /*periodic_nx*/) {
+    const Real Nn = static_cast<Real>(caps[0].numNodes());
+    return {f_per_node.x * Nn, f_per_node.y * Nn};
 }
 
 } // anonymous namespace
 
-TEST_CASE("IBM spread: total lattice force matches Sum_k f_k*ds_k to 1e-12") {
+TEST_CASE("IBM spread: total lattice force matches Sum_k f_k to 1e-12") {
     const int nx = 128, ny = 64;
     const Vec2d center{nx / 2.0, ny / 2.0};
     const Real  R = 12.0;

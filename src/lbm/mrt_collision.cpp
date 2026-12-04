@@ -28,7 +28,7 @@ MRTCollision::MRTCollision(Real tau, Real se, Real s_eps, Real sq)
 //
 // Relaxation rates: S = diag(0, se, s_eps, 0, sq, 0, sq, s_nu, s_nu)
 //
-void MRTCollision::collide(LatticeField& field) {
+void MRTCollision::collide(LatticeField& field, const Real* tau_local) {
     const int N  = field.size();
 
     // SoA: gather pointers to each q-plane
@@ -44,7 +44,6 @@ void MRTCollision::collide(LatticeField& field) {
     const Real* __restrict__ FyPtr  = field.FyData();
     const CellType* __restrict__ flags = field.cellTypeData();
 
-    const Real sn = s_nu_;   // stress relaxation = 1/tau
     const Real s1 = se_;
     const Real s2 = s_eps_;
     const Real s4 = sq_;
@@ -55,6 +54,9 @@ void MRTCollision::collide(LatticeField& field) {
 #endif
     for (int n = 0; n < N; ++n) {
         if (flags[n] != CellType::FLUID) continue;
+
+        // stress relaxation rate = 1/tau (constant or local)
+        const Real sn = tau_local ? 1.0 / tau_local[n] : s_nu_;
 
         const Real r  = rhoPtr[n];
         const Real vx = uxPtr[n];

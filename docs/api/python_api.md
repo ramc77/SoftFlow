@@ -199,7 +199,7 @@ Configure the LBM fluid solver. **Either** `tau` **or** `viscosity`
 | `inlet_velocity` | float | None | Inlet u for `inlet_outlet` BC. |
 | `outlet_density` | float | None | Outlet ρ for `inlet_outlet` BC. |
 | `collision` | str | `"bgk"` | `"bgk"`, `"mrt"`, or `"regularized"`. |
-| `max_lattice_force` | float | 0.01 | Per-cell force cap (raise to 0.02–0.05 for dense / high-Re runs). |
+| `max_lattice_force` | float | 0 (off) | Optional per-cell force cap. A cap that is reached changes the physics. |
 
 ```python
 sim.fluid(tau=0.8)
@@ -342,9 +342,8 @@ Configure how the fluid talks to the particles.
 sim.ibm(iterations: int = 2) -> SoftFlowSimulation
 ```
 
-Multi-direct-forcing IBM (Luo et al. 2007). `iterations=1` is plain
-IBM; `2-3` reduces velocity slip at the membrane dramatically. For
-dense suspensions, use `2`.
+Number of constraint-forcing passes for **rigid** capsules (Luo et al.
+2007). It has no effect on deformable capsules.
 
 ```python
 sim.ibm(iterations=2)
@@ -405,7 +404,7 @@ when generating particles or attaching scalar sources.
 | `k_bend` | all | Bending stiffness. |
 | `k_area` | all | Area conservation. |
 | `k_perimeter` | all | Perimeter conservation. |
-| `gamma_visc` | all | Translational viscous damping. |
+| `gamma_visc` | all | Damping of the deformation velocity (no net drag). |
 | `eta_membrane` | all | Kelvin-Voigt strain-rate damping. |
 | `density` | all | Capsule density (1.0 = neutrally buoyant). |
 

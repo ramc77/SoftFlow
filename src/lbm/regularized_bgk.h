@@ -14,7 +14,9 @@ public:
 
     /// Perform regularized collision on the entire lattice field.
     /// Includes Guo forcing term for external forces.
-    void collide(LatticeField& field);
+    // tau_local (optional): per-node relaxation time, size N. When given it
+    // overrides the constant tau (viscosity contrast / non-Newtonian fluids).
+    void collide(LatticeField& field, const Real* tau_local = nullptr);
 
 private:
     Real tau_;

@@ -11,10 +11,15 @@
 //
 //   Hookean      T = k_s (lambda - 1)
 //   Neo-Hookean  T = G_s (lambda - lambda^-3)
-//   Skalak       T = G_s lambda (lambda^2 - 1) (1 + C)
+//   Skalak       T = G_s lambda (lambda^2 - 1) (1 + C)        lambda >= 1
+//                T = 1/2 G_s (1 + C) (lambda - lambda^-3)     lambda <  1  (v1.1)
 //
 // over compression and extension, 0.8 <= lambda <= 1.6.  Small-strain
 // moduli: 4 G_s (Neo-Hookean) and 2 G_s (1 + C) (Skalak), equal for C = 1.
+// Since v1.1 the reduced Skalak law uses a neo-Hookean-type compression
+// branch with the same value and slope at lambda = 1: the reduced form
+// lambda (lambda^2 - 1) is not monotonic below 1/sqrt(3) and would let an
+// over-compressed edge collapse.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
@@ -47,6 +52,12 @@ Real measuredTension(MembraneParams mp, Real lambda, int N = 128, Real R = 10.0)
     return (fsum / N) / (2.0 * std::sin(PI / N));
 }
 
+// Reduced Skalak tension with the v1.1 compression branch.
+Real skalak(Real Gs, Real C, Real l) {
+    return l >= 1.0 ? Gs * (1.0 + C) * l * (l * l - 1.0)
+                    : 0.5 * Gs * (1.0 + C) * (l - 1.0 / (l * l * l));
+}
+
 } // namespace
 
 TEST_CASE("membrane tension laws match the plane-strain references") {
@@ -63,8 +74,8 @@ TEST_CASE("membrane tension laws match the plane-strain references") {
     const Law laws[] = {
         {"hookean",     hk,  [&](Real l) { return ks * (l - 1.0); }},
         {"neo_hookean", nh,  [&](Real l) { return Gs * (l - 1.0 / (l * l * l)); }},
-        {"skalak_C1",   s1,  [&](Real l) { return Gs * l * (l * l - 1.0) * 2.0; }},
-        {"skalak_C10",  s10, [&](Real l) { return Gs * l * (l * l - 1.0) * 11.0; }},
+        {"skalak_C1",   s1,  [&](Real l) { return skalak(Gs, 1.0, l); }},
+        {"skalak_C10",  s10, [&](Real l) { return skalak(Gs, 10.0, l); }},
     };
 
     FILE* out = vv::open("membrane_tension", "law,lambda,T_measured,T_reference");

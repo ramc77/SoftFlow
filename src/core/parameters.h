@@ -18,7 +18,12 @@ enum class CapsuleShape : int {
     CIRCLE    = 0,   // default: x=R*cos, y=R*sin
     ELLIPSE   = 1,   // x=R*cos, y=R*aspect_ratio*sin  (aspect_ratio = b/a)
     BICONCAVE = 2,   // r(θ)=R*(1-indent_depth*sin²θ)  (RBC cross-section)
-    FIBER     = 3    // alias for ELLIPSE with high aspect_ratio
+    FIBER     = 3,   // alias for ELLIPSE with high aspect_ratio
+    CUSTOM    = 4,   // outline supplied by the user (MembraneParams::custom_outline)
+    RBC       = 5    // red-blood-cell profile (Evans & Fung, Microvasc. Res. 1972):
+                     //   x = R cos t,  y = (R/2) sin t (C0 + C1 cos^2 t + C2 cos^4 t)
+                     // R = half-length; thickness 0.66 R (max) and 0.21 R (centre);
+                     // area 0.892 R^2, perimeter 4.93 R, reduced area 0.46
 };
 
 // ── Collision operator model enum ────────────────────────────────────
@@ -112,14 +117,18 @@ struct MembraneParams {
                                   // If 0, auto-computed to balance WLC at rest
 
     // Bending
-    Real k_bend = 0.005;     // bending stiffness
-    bool use_helfrich_bending = false; // true = Helfrich curvature-based bending
-    Real kappa_0 = 0.0;      // spontaneous curvature (for non-circular rest shapes)
+    // Bending energy E = (k_bend/2) * sum_i (theta_i - theta0_i)^2 / ds0_i
+    //   (discrete form of (k_bend/2) * int (kappa - kappa0)^2 ds; forces are its exact gradient)
+    Real k_bend = 0.005;     // bending modulus
+    bool use_helfrich_bending = false; // false: reference = initial (rest) shape
+                                       // true : uniform spontaneous curvature kappa_0
+    Real kappa_0 = 0.0;      // spontaneous curvature (Helfrich); 0 -> 1/radius
 
     // Conservation penalties
     Real k_area = 0.5;       // area conservation stiffness
     Real k_perimeter = 0.1;  // perimeter conservation stiffness
-    Real gamma_visc = 0.01;  // translational viscous damping
+    Real gamma_visc = 0.01;  // damping of the DEFORMATION velocity of the nodes
+                             // (rigid translation + rotation removed: no net force/torque)
     Real eta_membrane = 0.05; // Kelvin-Voigt membrane viscosity (strain-rate damping)
                               // Resists rapid deformation while allowing slow deformation
 
@@ -135,11 +144,19 @@ struct MembraneParams {
     CapsuleShape shape        = CapsuleShape::CIRCLE;
     Real         aspect_ratio = 1.0;   // b/a for ELLIPSE/FIBER; a = radius
     Real         indent_depth = 0.4;   // BICONCAVE: r(θ)=R*(1-d*sin²θ), d∈[0,1]
+    // CUSTOM: closed outline relative to the centre, in units of the capsule
+    // radius (node k sits at centre + radius * custom_outline[k]). The number
+    // of membrane nodes equals the number of outline points.
+    std::vector<Vec2d> custom_outline;
 
     // Rigid body: no membrane deformation; IBM velocities projected to translation + rotation
     bool is_rigid = false;
 };
 
+// Contact repulsion between membrane nodes (and node-wall):
+//   F(r) = epsilon * [ (sigma/r)^power - (sigma/r_cut)^power ]   for r < r_cut
+// continuous at r_cut and bounded for r < sigma/4. Keep r_cut ~ 1 lattice unit
+// so that the cell-free layer is set by hydrodynamics, not by this potential.
 struct RepulsionParams {
     Real epsilon = 0.05;     // repulsion strength (prevents capsule overlap)
     Real sigma = 1.0;        // repulsion range parameter
@@ -166,6 +183,9 @@ struct LubricationParams {
     bool enabled = false;    // must be explicitly enabled (O(N²) — slow with many capsules)
     Real h_threshold = 2.0;  // apply when gap < threshold (lattice units)
     Real h_min = 0.1;        // regularization cutoff (avoid singularity)
+    Real xi_max = 1.0;       // cap on the friction coefficient F/V (lattice units).
+                             // The force is integrated explicitly, so F/V must stay
+                             // below ~2 for stability; this is a numerical limit.
 };
 
 struct AdhesionParams {
@@ -196,6 +216,9 @@ struct AdhesionParams {
     Real wall_k_off = 0.01;
     Real wall_k_bond = 0.05;
     Real wall_receptor_spacing = 2.0; // spacing between virtual wall receptors
+
+    // Capsule types allowed to bind to the wall (empty = all types)
+    std::vector<int> wall_types;
 
     // Type-dependent: adhesion_matrix[i][j] = true means types i,j can bond
     // Empty = all types can bond with all types
@@ -287,7 +310,7 @@ struct SimulationParams {
     int output_interval = 100;
 
     // IBM coupling
-    int ibm_iterations = 1;  // multi-direct forcing iterations (1 = standard, 3 = recommended)
+    int ibm_iterations = 1;  // rigid-body constraint passes per step (rigid capsules only)
 
     // Sub-components
     FluidParams fluid;
@@ -328,13 +351,11 @@ struct SimulationParams {
     // the manifest will record a one-time entropy-derived seed instead.
     uint64_t rng_seed = 0;
 
-    // IBM-LBM stability: hard cap on |F_lattice| applied just before
-    // the LBM collision step (simulation.cpp). The historical default
-    // 0.01 was hard-coded; it is exposed here so users can tune it (or
-    // disable with a large value) and so its value is captured in the
-    // run manifest. checkStability() reports the per-step number of
-    // capped nodes when params.enable_stability_checks is true.
-    Real max_lattice_force = 0.01;
+    // Optional cap on |F_lattice| applied just before the LBM collision
+    // (simulation.cpp). 0 = OFF (default since v1.1; v1.0 used 0.01).
+    // Clipping breaks momentum conservation, so use it only for debugging;
+    // checkStability() reports the number of clipped nodes.
+    Real max_lattice_force = 0.0;
 
     Real kinematicViscosity() const {
         return (fluid.tau - 0.5) / 3.0;

@@ -96,6 +96,7 @@ _CAPSULE_SHAPES = {
     "ellipse":   _sc.CapsuleShape.ELLIPSE,
     "biconcave": _sc.CapsuleShape.BICONCAVE,
     "fiber":     _sc.CapsuleShape.FIBER,
+    "rbc":       _sc.CapsuleShape.RBC,
 }
 
 # Collision model name → enum mapping
@@ -468,8 +469,15 @@ class SoftFlowSimulation:
         aspect_ratio: float = 1.0,
         indent_depth: float = 0.4,
         is_rigid: bool = False,
+        outline=None,
     ) -> "SoftFlowSimulation":
         """Define a named particle (capsule) type with membrane properties.
+
+        ``outline`` (optional): closed rest outline as an (N, 2) array of
+        points relative to the cell centre, in units of the particle radius
+        (the radius given to ``generate``/``particle`` scales it). Use it to
+        supply any rest shape from Python, e.g. a red-cell profile; N is the
+        number of membrane nodes, so space the points ~0.75/radius apart.
 
         Parameters
         ----------
@@ -492,26 +500,26 @@ class SoftFlowSimulation:
         C_skalak : float
             Skalak area dilatation parameter C (only for ``"skalak"`` model).
         k_bend : float
-            Bending stiffness.
+            Bending modulus of E_b = (k_bend/2) * integral (kappa-kappa_ref)^2 ds.
+            Forces are the exact gradient of the discrete energy. The
+            reference is the initial (rest) shape unless ``use_helfrich``.
         k_area : float
             Area conservation stiffness.
         k_perimeter : float
             Perimeter conservation stiffness.
         gamma_visc : float
-            Lab-frame nodal damping, F = -gamma_visc * v_node.  This is a
-            numerical stabiliser, not a physical membrane property: it is
-            not Galilean invariant and removes momentum from the fluid
-            through the IBM spread, which slows a driven suspension.  Set
-            it to 0 for quantitative flow studies; use eta_membrane for
-            physical (strain-rate) membrane viscosity.
+            Damping of the deformation velocity of the membrane nodes
+            (rigid translation and rotation are removed, so it exerts no
+            net force or torque and does not slow the capsule down).
         eta_membrane : float
             Kelvin-Voigt membrane viscosity (strain-rate damping).
             Resists rapid deformation while allowing slow deformation.
             Higher values = more viscous response. Default 0.05.
         use_helfrich : bool
-            Use Helfrich curvature-based bending.
+            Use a uniform spontaneous curvature ``kappa_0`` as bending
+            reference instead of the rest shape.
         kappa_0 : float
-            Spontaneous curvature for Helfrich bending.
+            Spontaneous curvature for Helfrich bending (0 -> 1/radius).
         viscosity_ratio : float
             Interior/exterior viscosity ratio (RBCs: ~5).
         wlc_L_max_ratio : float
@@ -589,6 +597,12 @@ class SoftFlowSimulation:
                 "model='hookean' with large k_stretch and use_helfrich=True).",
                 stacklevel=2)
         mp.is_rigid = is_rigid
+        if outline is not None:
+            pts = [(float(x), float(y)) for x, y in outline]
+            if len(pts) < 3:
+                raise ValueError("outline needs at least 3 points")
+            mp.shape = _sc.CapsuleShape.CUSTOM
+            mp.custom_outline = [_sc.Vec2d(x, y) for x, y in pts]
 
         self._particle_types[name] = mp
         if name not in self._particle_type_ids:
@@ -676,19 +690,20 @@ class SoftFlowSimulation:
         }
         return self
 
-    def ibm(self, iterations: int = 1) -> "SoftFlowSimulation":
-        """Configure the IBM coupling.
+    def ibm(self, iterations: int = 2) -> "SoftFlowSimulation":
+        """Configure the rigid-body constraint forcing (Luo et al. 2007).
+
+        Deformable capsules are always coupled by standard force spreading
+        (nodal elastic forces, no velocity correction). Capsule types with
+        ``is_rigid=True`` additionally receive a multi-direct-forcing
+        constraint that makes the fluid at their boundary move as a rigid
+        body (force- and torque-free).
 
         Parameters
         ----------
         iterations : int
-            1 (default) = standard Peskin spread/interpolate coupling, the
-            correct choice for deformable membranes, whose nodes move with
-            the interpolated fluid velocity.  Values > 1 enable the
-            multi-direct-forcing correction of Luo et al. (2007), whose
-            target velocity is the node velocity of the previous step; in a
-            driven flow this damps the fluid around deformable capsules and
-            reduces the flow rate, so it is not recommended for them.
+            Number of constraint passes per step for rigid capsules (>= 1).
+            1 already gives ~1-2 % slip; 2-3 tightens it further.
         """
         if iterations > 1:
             warnings.warn(
@@ -747,8 +762,11 @@ class SoftFlowSimulation:
     ) -> "SoftFlowSimulation":
         """Enable lubrication corrections for close capsule interactions.
 
-        Prevents capsule overlap in dense suspensions by adding sub-grid
-        lubrication forces when gap h < h_threshold.
+        Adds the unresolved part of the 2D squeeze-film force between close
+        capsules (and capsule-wall),
+        ``F = 3*sqrt(2)*pi*mu*V_n*[(a/h)^1.5 - (a/h_threshold)^1.5]``,
+        once per pair at the closest membrane nodes. The friction coefficient
+        is capped (``LubricationParams.xi_max``) for explicit stability.
 
         Parameters
         ----------
@@ -786,8 +804,17 @@ class SoftFlowSimulation:
         F_slip: float = 0.01,
         wall_receptor_spacing: float = 2.0,
         adhesion_matrix=None,
+        pairs: Optional[list] = None,
+        wall_types: Optional[list] = None,
     ) -> "SoftFlowSimulation":
         """Enable cell adhesion model.
+
+        ``pairs`` restricts cell-cell bonds to the listed type-name pairs,
+        e.g. ``pairs=[("ctc", "ctc"), ("ctc", "platelet")]`` (default: every
+        type bonds with every type). ``wall_types`` lists the type names
+        that may bind to wall receptors (default: all types). Wall bonds are
+        anchored to fixed receptor sites spaced ``wall_receptor_spacing``
+        apart, so they resist tangential as well as normal motion.
 
         Supports two bond dissociation models:
 
@@ -856,6 +883,8 @@ class SoftFlowSimulation:
             # an all-pairs True matrix sized to the registered particle
             # types. Pass an explicit matrix to restrict.
             "adhesion_matrix": adhesion_matrix,
+            "pairs": pairs,
+            "wall_types": wall_types,
         }
         return self
 
@@ -924,18 +953,24 @@ class SoftFlowSimulation:
         absorption_rate : float
             Constant scalar absorption rate per node per step (backward-compatible).
         k_leach : float
-            Mass transfer coefficient for Fick-type leaching.
-            J = k_leach * (C_eq - C_surface).  Activates physics-based mode.
+            Mass transfer coefficient h (first-order, film-type leaching):
+            J = k_leach * (C_in - C_surface) per unit membrane length.
+            Activates physics-based mode.
         C_eq : float
-            Equilibrium / saturation concentration for leaching.
+            Interior concentration C_in of a freshly loaded particle. With a
+            finite reservoir the carrier is well mixed, C_in = C_eq * M_p/M_p0,
+            so release is first order: M_p ~ exp(-k_leach P C_eq t / M_p0).
         M_p_initial : float
-            Initial chemical mass in each particle of this type (0 = infinite).
+            Initial chemical mass M_p0 in each particle of this type
+            (0 = infinite reservoir, C_in = C_eq constant).
         k_adsorb : float
             Langmuir adsorption rate k_a:  dΓ/dt += k_a * C_surface * (1 - Γ/Γ_max).
         k_desorb : float
             Langmuir desorption rate k_d:  dΓ/dt -= k_d * Γ.
         Gamma_max : float
-            Maximum surface coverage Γ_max (default 1.0).
+            Maximum surface coverage Γ_max (default 1.0). The adsorbed amount
+            Γ·ds is stored per node, so membrane stretching dilutes Γ while
+            conserving mass. Exchange takes place with fluid nodes only.
 
         Notes
         -----
@@ -2661,6 +2696,19 @@ class SoftFlowSimulation:
             ap.wall_k_off = self._adhesion_config.get("wall_k_off", 0.01)
             ap.wall_k_bond = self._adhesion_config.get("wall_k_bond", 0.05)
             ap.wall_receptor_spacing = self._adhesion_config.get("wall_receptor_spacing", 2.0)
+            # Type selectivity
+            ids = self._particle_type_ids
+            pairs = self._adhesion_config.get("pairs")
+            if pairs is not None:
+                n = max(ids.values()) + 1 if ids else 0
+                mat = [[False] * n for _ in range(n)]
+                for a_name, b_name in pairs:
+                    i, j = ids[a_name], ids[b_name]
+                    mat[i][j] = mat[j][i] = True
+                ap.adhesion_matrix = mat
+            wall_types = self._adhesion_config.get("wall_types")
+            if wall_types is not None:
+                ap.wall_types = [ids[t] for t in wall_types]
             # Catch-slip bond model
             if self._adhesion_config.get("bond_model") == "catch_slip":
                 ap.use_catch_slip = True
@@ -2674,7 +2722,9 @@ class SoftFlowSimulation:
             # sized to the number of registered particle types when no
             # explicit matrix is provided.
             user_matrix = self._adhesion_config.get("adhesion_matrix")
-            if user_matrix is None:
+            if pairs is not None:
+                pass                      # matrix already built from `pairs`
+            elif user_matrix is None:
                 T = max(1, len(self._particle_types))
                 ap.adhesion_matrix = [[True] * T for _ in range(T)]
             else:

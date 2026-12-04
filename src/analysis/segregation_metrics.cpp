@@ -61,7 +61,7 @@ void SegregationMetrics::computeLateralDistribution(
     for (int c = 0; c < ncaps; ++c) {
         Vec2d cen = capsules[c].centroid();
         int type = capsules[c].getType();
-        Real y_norm = (cen.y - 1.0) / H; // normalize to [0, 1]
+        Real y_norm = (cen.y - 0.5) / H; // normalize to [0, 1]
         int bin = static_cast<int>(y_norm * n_bins_);
         bin = std::max(0, std::min(n_bins_ - 1, bin));
         results.lateral_distribution[type][bin] += 1.0;
@@ -102,7 +102,7 @@ void SegregationMetrics::computeMargination(
     for (int c = 0; c < ncaps; ++c) {
         int type = capsules[c].getType();
         Vec2d cen = capsules[c].centroid();
-        Real y_rel = cen.y - 1.0; // distance from bottom wall
+        Real y_rel = cen.y - 0.5; // distance from bottom wall (wall at y = 0.5)
         total[type]++;
 
         if (y_rel < wall_region || y_rel > H - wall_region) {
@@ -150,16 +150,21 @@ void SegregationMetrics::computeCFL(
     int ncaps = capsules.numCapsules();
     if (ncaps == 0) return;
 
+    // Cell-free layer: distance from each wall to the nearest MEMBRANE point
+    // (not the centroid), walls at y = 0.5 and y = ny - 1.5, normalised by H.
+    // Instantaneous, over all capsule types; average in time (and restrict to
+    // RBCs in post-processing) for a publication-quality CFL.
     Real min_y = 1e10, max_y = -1e10;
     for (int c = 0; c < ncaps; ++c) {
-        Vec2d cen = capsules[c].centroid();
-        min_y = std::min(min_y, cen.y);
-        max_y = std::max(max_y, cen.y);
+        for (const auto& p : capsules[c].positions()) {
+            min_y = std::min(min_y, p.y);
+            max_y = std::max(max_y, p.y);
+        }
     }
 
     Real H = static_cast<Real>(ny_ - 2);
-    results.cfl_bottom = (min_y - 1.0) / H;
-    results.cfl_top = (static_cast<Real>(ny_ - 1) - max_y) / H;
+    results.cfl_bottom = (min_y - 0.5) / H;
+    results.cfl_top = (static_cast<Real>(ny_) - 1.5 - max_y) / H;
 }
 
 void SegregationMetrics::computeDeformationStats(
@@ -212,7 +217,7 @@ void SegregationMetrics::computeVelocityProfiles(
     for (int c = 0; c < ncaps; ++c) {
         Vec2d cen = capsules[c].centroid();
         int type = capsules[c].getType();
-        Real y_norm = (cen.y - 1.0) / H;
+        Real y_norm = (cen.y - 0.5) / H;
         int bin = static_cast<int>(y_norm * n_bins_);
         bin = std::max(0, std::min(n_bins_ - 1, bin));
 
@@ -245,6 +250,17 @@ void SegregationMetrics::computeRDF(
     Real r_max = static_cast<Real>(ny_) * 0.5;
     Real dr = r_max / n_rdf_bins;
 
+    // Channel length: given, or estimated from the extent of the suspension
+    Real Lx = static_cast<Real>(nx_);
+    if (Lx <= 0.0) {
+        Real xmin = 1e30, xmax = -1e30;
+        for (int c = 0; c < ncaps; ++c) {
+            Real x = capsules[c].centroid().x;
+            xmin = std::min(xmin, x); xmax = std::max(xmax, x);
+        }
+        Lx = std::max(xmax - xmin, 1.0);
+    }
+
     results.rdf_r.resize(n_rdf_bins, 0.0);
     results.rdf_g.resize(n_rdf_bins, 0.0);
     std::vector<int> counts(n_rdf_bins, 0);
@@ -257,7 +273,12 @@ void SegregationMetrics::computeRDF(
         Vec2d cI = capsules[ci].centroid();
         for (int cj = ci + 1; cj < ncaps; ++cj) {
             Vec2d cJ = capsules[cj].centroid();
-            Real r = (cJ - cI).norm();
+            Vec2d d = cJ - cI;
+            if (periodic_x_ && Lx > 0.0) {
+                if (d.x >  0.5 * Lx) d.x -= Lx;
+                if (d.x < -0.5 * Lx) d.x += Lx;
+            }
+            Real r = d.norm();
             int bin = static_cast<int>(r / dr);
             if (bin >= 0 && bin < n_rdf_bins) {
                 counts[bin]++;
@@ -265,8 +286,10 @@ void SegregationMetrics::computeRDF(
         }
     }
 
-    // Normalize: g(r) = counts / (N * rho * 2*pi*r*dr)
-    Real rho_avg = static_cast<Real>(ncaps) / (static_cast<Real>(ny_ - 2) * 100.0);
+    // Normalize: g(r) = counts / (N/2 * rho * 2*pi*r*dr), rho = N / (H * Lx).
+    // Uses the unbounded-plane shell area; in a channel g(r) therefore decays
+    // for r comparable to H (wall confinement), which is expected.
+    Real rho_avg = static_cast<Real>(ncaps) / (static_cast<Real>(ny_ - 2) * Lx);
     for (int b = 0; b < n_rdf_bins; ++b) {
         Real r = results.rdf_r[b];
         Real shell_area = 2.0 * PI * r * dr;

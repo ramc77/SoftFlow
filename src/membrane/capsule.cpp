@@ -1,12 +1,13 @@
 #include "capsule.h"
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace softflow {
 
 Capsule::Capsule(int id, Vec2d center, Real radius, int num_nodes,
                  const MembraneParams& params, int type)
-    : num_nodes_(num_nodes > 0 ? num_nodes : computeOptimalNodes(radius)),
+    : num_nodes_(defaultNodes(params, radius, num_nodes)),
       model_(params.model),
       k_stretch_(params.k_stretch),
       G_s_(params.G_s),
@@ -35,42 +36,46 @@ Capsule::Capsule(int id, Vec2d center, Real radius, int num_nodes,
     forces_.resize(num_nodes_, Vec2d{0.0, 0.0});
     rest_lengths_.resize(num_nodes_);
 
-    // Place nodes around the rest shape at equal arc length.  (Equal
-    // polar-angle spacing would give a biconcave or elongated shape rest
-    // edges that differ by a factor of 3 or more; the short edges are then
-    // much stiffer under the explicit update, and tank-treading forces large
-    // edge strains as material moves between the dimple and the rim.)
-    auto shapePoint = [&](Real theta) -> Vec2d {
+    // Place nodes around the rest shape
+    const bool custom = (shape_ == CapsuleShape::CUSTOM && params.custom_outline.size() >= 3);
+    if (custom) {
+        // User-supplied outline; stored counter-clockwise.
+        Real signed_area = 0.0;
+        for (int i = 0; i < num_nodes_; ++i) {
+            signed_area += params.custom_outline[i].cross(params.custom_outline[(i + 1) % num_nodes_]);
+        }
+        for (int i = 0; i < num_nodes_; ++i) {
+            const int k = (signed_area >= 0.0) ? i : num_nodes_ - 1 - i;
+            nodes_[i] = center + params.custom_outline[k] * radius;
+        }
+    }
+    // Analytic shapes: point on the unit outline for parameter t in [0, 2 pi).
+    auto unitOutline = [&](Real t) -> Vec2d {
+        if (shape_ == CapsuleShape::RBC) return rbcProfile(t);
         if (shape_ == CapsuleShape::ELLIPSE || shape_ == CapsuleShape::FIBER)
-            return {radius * std::cos(theta), radius * aspect_ratio_ * std::sin(theta)};
+            return Vec2d{std::cos(t), aspect_ratio_ * std::sin(t)};
         if (shape_ == CapsuleShape::BICONCAVE) {
-            Real r = radius * (1.0 - indent_depth_ * std::sin(theta) * std::sin(theta));
-            return {r * std::cos(theta), r * std::sin(theta)};
+            Real r = 1.0 - indent_depth_ * std::sin(t) * std::sin(t);
+            return Vec2d{r * std::cos(t), r * std::sin(t)};
         }
-        return {radius * std::cos(theta), radius * std::sin(theta)};
+        return Vec2d{std::cos(t), std::sin(t)};          // CIRCLE
     };
-    if (shape_ == CapsuleShape::CIRCLE) {
-        for (int i = 0; i < num_nodes_; ++i) {
-            Vec2d r = shapePoint(2.0 * PI * i / num_nodes_);
-            nodes_[i] = Vec2d{center.x + r.x, center.y + r.y};
+    if (!custom) {
+        // Nodes equally spaced in ARC LENGTH (uniform Lagrangian spacing is
+        // what the immersed-boundary kernel and the bending stencil assume).
+        const int M = 4000;
+        std::vector<Vec2d> fine(M + 1);
+        std::vector<Real> s(M + 1, 0.0);
+        for (int k = 0; k <= M; ++k) {
+            fine[k] = unitOutline(2.0 * PI * k / M);
+            if (k > 0) s[k] = s[k - 1] + (fine[k] - fine[k - 1]).norm();
         }
-    } else {
-        const int M = 256 * num_nodes_;           // fine sampling of the curve
-        std::vector<Vec2d> pts(M + 1);
-        std::vector<Real> cum(M + 1, 0.0);
-        for (int m = 0; m <= M; ++m) {
-            pts[m] = shapePoint(2.0 * PI * m / M);
-            if (m > 0) cum[m] = cum[m - 1] + (pts[m] - pts[m - 1]).norm();
-        }
-        const Real total = cum[M];
-        int m = 0;
+        int k = 0;
         for (int i = 0; i < num_nodes_; ++i) {
-            const Real target = total * i / num_nodes_;
-            while (m < M - 1 && cum[m + 1] < target) ++m;
-            const Real seg = cum[m + 1] - cum[m];
-            const Real w = (seg > 1e-15) ? (target - cum[m]) / seg : 0.0;
-            Vec2d r = pts[m] + (pts[m + 1] - pts[m]) * w;
-            nodes_[i] = Vec2d{center.x + r.x, center.y + r.y};
+            const Real target = s[M] * i / num_nodes_;
+            while (k < M - 1 && s[k + 1] < target) ++k;
+            const Real w = (s[k + 1] > s[k]) ? (target - s[k]) / (s[k + 1] - s[k]) : 0.0;
+            nodes_[i] = center + (fine[k] * (1.0 - w) + fine[k + 1] * w) * radius;
         }
     }
 
@@ -122,22 +127,19 @@ Capsule::Capsule(int id, Vec2d center, Real radius, int num_nodes,
         }
     }
 
-    // Rest turning angles for the discrete-elastica bending energy.  The
-    // rest shape is stress-free: theta0_i is the turning angle of the
-    // initial configuration, unless a uniform spontaneous curvature kappa_0
-    // is given, in which case theta0_i = kappa_0 * l0_i.
-    if (use_helfrich_) {
-        rest_angles_.resize(num_nodes_);
-        rest_ds_.resize(num_nodes_);
-        for (int i = 0; i < num_nodes_; ++i) {
-            Vec2d e_prev = minImageDiff(nodes_[i], nodes_[prev(i)]);
-            Vec2d e_next = minImageDiff(nodes_[next(i)], nodes_[i]);
-            rest_ds_[i] = 0.5 * (e_prev.norm() + e_next.norm());
-            rest_angles_[i] = (kappa_0_ != 0.0)
-                ? kappa_0_ * rest_ds_[i]
-                : std::atan2(e_prev.cross(e_next), e_prev.dot(e_next));
-        }
+    // Bending reference state: turning angle and arc length at each node of
+    // the initial (stress-free) shape.
+    rest_angles_.resize(num_nodes_);
+    rest_ds_.resize(num_nodes_);
+    for (int i = 0; i < num_nodes_; ++i) {
+        Vec2d a = nodes_[i] - nodes_[prev(i)];
+        Vec2d b = nodes_[next(i)] - nodes_[i];
+        rest_angles_[i] = std::atan2(a.cross(b), a.dot(b));
+        rest_ds_[i] = 0.5 * (a.norm() + b.norm());
     }
+    // The rest shape is stress-free (theta0_i = rest turning angle) unless a
+    // uniform spontaneous curvature kappa_0 != 0 is requested together with
+    // use_helfrich, in which case theta0_i = kappa_0 * ds0_i.
 }
 
 void Capsule::clearForces() {
@@ -274,13 +276,14 @@ void Capsule::moveNodes(Real dt) {
         v_cm *= (1.0 / num_nodes_);
         Real omega_num = 0.0, omega_den = 0.0;
         for (int i = 0; i < num_nodes_; ++i) {
-            Vec2d r = nodes_[i] - ctr;
-            omega_num += r.x * velocities_[i].y - r.y * velocities_[i].x;
+            Vec2d r = minImageDiff(nodes_[i], ctr);
+            Vec2d dv = velocities_[i] - v_cm;
+            omega_num += r.x * dv.y - r.y * dv.x;
             omega_den += r.x * r.x + r.y * r.y;
         }
         Real omega = (omega_den > 1e-10) ? omega_num / omega_den : 0.0;
         for (int i = 0; i < num_nodes_; ++i) {
-            Vec2d r = nodes_[i] - ctr;
+            Vec2d r = minImageDiff(nodes_[i], ctr);
             velocities_[i] = Vec2d{v_cm.x - omega * r.y, v_cm.y + omega * r.x};
         }
     }
@@ -395,6 +398,16 @@ void Capsule::computeStretchingForcesSkalak() {
     // More precise form keeping lambda_2 = 1:
     // T = G_s * [lambda * (lambda^2 - 1) + C * lambda * (lambda^2 * 1 - 1)]
     //   = G_s * lambda * (lambda^2 - 1) * (1 + C)
+    //
+    // Compression branch: with lambda_2 fixed, this T is non-monotonic for
+    // lambda < 1: |T| peaks at lambda = 1/sqrt(3) and falls to zero as
+    // lambda -> 0 (the energy stays finite when an edge collapses). An edge
+    // squeezed past 1/sqrt(3) then shrinks without bound and the membrane
+    // forms cusps. For lambda < 1 we therefore use the neo-Hookean-type
+    // branch T = G_s (1 + C) (lambda - lambda^-3) / 2, which has the same
+    // value and slope 2 G_s (1 + C) at lambda = 1 (identical linear response,
+    // force continuous and C1), and diverges as lambda -> 0. The tension
+    // branch (strain hardening) is the Skalak law unchanged.
     for (int i = 0; i < num_nodes_; ++i) {
         int j = next(i);
         Vec2d diff = minImageDiff(nodes_[j], nodes_[i]);
@@ -405,9 +418,10 @@ void Capsule::computeStretchingForcesSkalak() {
         Real lambda = L / L0;
         Real lambda2 = lambda * lambda;
 
-        // Skalak tension: T = G_s * lambda * (lambda^2 - 1) * (1 + C)
-        // Force magnitude: F = T (since we apply along the edge)
-        Real F_mag = G_s_ * lambda * (lambda2 - 1.0) * (1.0 + C_skalak_);
+        // Force magnitude: F = T (applied along the edge)
+        Real F_mag = (lambda >= 1.0)
+            ? G_s_ * lambda * (lambda2 - 1.0) * (1.0 + C_skalak_)
+            : 0.5 * G_s_ * (1.0 + C_skalak_) * (lambda - 1.0 / (lambda2 * lambda));
 
         Vec2d dir = diff / L;
         Vec2d F = dir * F_mag;
@@ -470,73 +484,59 @@ void Capsule::computeStretchingForcesWLC() {
 }
 
 // ---------------------------------------------------------------------------
-// Bending forces — dispatch by model
+// Bending forces
 // ---------------------------------------------------------------------------
 
-void Capsule::computeBendingForces() {
-    if (use_helfrich_) {
-        computeBendingForcesHelfrich();
-    } else {
-        computeBendingForcesLaplacian();
-    }
-}
-
-void Capsule::computeBendingForcesLaplacian() {
-    // Original discrete Laplacian bending:
-    // F_i = k_bend * (minImageDiff(prev, i) + minImageDiff(next, i))
-    for (int i = 0; i < num_nodes_; ++i) {
-        Vec2d d_prev = minImageDiff(nodes_[prev(i)], nodes_[i]);
-        Vec2d d_next = minImageDiff(nodes_[next(i)], nodes_[i]);
-        Vec2d lap = d_prev + d_next;
-        forces_[i] += lap * k_bend_;
-    }
-}
-
-// Discrete elastica (two-dimensional Helfrich) bending:
-//
-//   E_b = (k_b / 2) * sum_i (theta_i - theta0_i)^2 / l0_i
-//       ~ (k_b / 2) * closed-integral (kappa - kappa_0)^2 ds,
-//
-// with theta_i the turning angle at node i (kappa_i ~ theta_i / l_i) and
-// l0_i the rest length associated with node i.  The force is the exact
-// gradient F_j = -dE_b/dx_j, using
-//
-//   d theta_i / d x_{i+1} =  perp(e_next) / |e_next|^2,
-//   d theta_i / d x_{i-1} =  perp(e_prev) / |e_prev|^2,
-//   d theta_i / d x_i     = -(sum of the two),     perp(a) = (-a_y, a_x),
-//
-// so the rest shape is force-free and the bending force carries no net
-// force or torque.
 Real Capsule::bendingEnergy() const {
-    if (!use_helfrich_) return 0.0;
+    if (k_bend_ <= 0.0) return 0.0;
     Real E = 0.0;
     for (int i = 0; i < num_nodes_; ++i) {
-        Vec2d e_prev = minImageDiff(nodes_[i], nodes_[prev(i)]);
-        Vec2d e_next = minImageDiff(nodes_[next(i)], nodes_[i]);
-        Real dth = std::atan2(e_prev.cross(e_next), e_prev.dot(e_next))
-                 - rest_angles_[i];
-        E += 0.5 * k_bend_ * dth * dth / rest_ds_[i];
+        Vec2d a = minImageDiff(nodes_[i], nodes_[prev(i)]);
+        Vec2d b = minImageDiff(nodes_[next(i)], nodes_[i]);
+        Real theta = std::atan2(a.cross(b), a.dot(b));
+        Real theta0 = (use_helfrich_ && kappa_0_ != 0.0) ? kappa_0_ * rest_ds_[i] : rest_angles_[i];
+        Real d = theta - theta0;
+        E += 0.5 * k_bend_ * d * d / rest_ds_[i];
     }
     return E;
 }
 
-void Capsule::computeBendingForcesHelfrich() {
+void Capsule::computeBendingForces() {
+    // Discrete bending energy of a closed 2D membrane (turning-angle form):
+    //
+    //   E_b = (k_b/2) * sum_i (theta_i - theta0_i)^2 / ds0_i
+    //
+    // theta_i  = signed turning angle between edges a = x_i - x_{i-1} and
+    //            b = x_{i+1} - x_i  (kappa_i ~ theta_i / ds_i), so E_b is the
+    //            discrete form of (k_b/2) * int (kappa - kappa_0)^2 ds
+    //            (Helfrich 1973; Pozrikidis 2003; Kaoui et al., PRE 2011).
+    // theta0_i = rest-shape angle (default), or kappa_0 * ds0_i when a uniform
+    //            spontaneous curvature is requested (use_helfrich).
+    //
+    // The forces are the EXACT gradient F_j = -dE_b/dx_j, using
+    //   dtheta_i/dx_{i-1} =  perp(a)/|a|^2
+    //   dtheta_i/dx_{i+1} =  perp(b)/|b|^2
+    //   dtheta_i/dx_i     = -(perp(a)/|a|^2 + perp(b)/|b|^2)
+    // so the net force and net torque on the capsule vanish identically.
+    if (k_bend_ <= 0.0) return;
+
     for (int i = 0; i < num_nodes_; ++i) {
         const int ip = prev(i), in = next(i);
-        Vec2d e_prev = minImageDiff(nodes_[i], nodes_[ip]);
-        Vec2d e_next = minImageDiff(nodes_[in], nodes_[i]);
-        Real lp2 = e_prev.dot(e_prev), ln2 = e_next.dot(e_next);
-        if (lp2 < 1e-30 || ln2 < 1e-30) continue;
+        Vec2d a = minImageDiff(nodes_[i], nodes_[ip]);
+        Vec2d b = minImageDiff(nodes_[in], nodes_[i]);
+        Real a2 = a.norm2(), b2 = b.norm2();
+        if (a2 < 1e-30 || b2 < 1e-30) continue;
 
-        Real dth = std::atan2(e_prev.cross(e_next), e_prev.dot(e_next))
-                 - rest_angles_[i];
-        Real c = -k_bend_ * dth / rest_ds_[i];        // -dE/dtheta_i
+        Real theta = std::atan2(a.cross(b), a.dot(b));
+        Real theta0 = (use_helfrich_ && kappa_0_ != 0.0) ? kappa_0_ * rest_ds_[i] : rest_angles_[i];
+        Real c = k_bend_ * (theta - theta0) / rest_ds_[i];   // dE/dtheta_i
 
-        Vec2d g_next = Vec2d{-e_next.y, e_next.x} / ln2;   // d theta / d x_{i+1}
-        Vec2d g_prev = Vec2d{-e_prev.y, e_prev.x} / lp2;   // d theta / d x_{i-1}
-        forces_[in] += g_next * c;
-        forces_[ip] += g_prev * c;
-        forces_[i]  -= (g_next + g_prev) * c;
+        Vec2d ga = a.perp() / a2;   // dtheta_i / dx_{i-1}
+        Vec2d gb = b.perp() / b2;   // dtheta_i / dx_{i+1}
+
+        forces_[ip] -= ga * c;
+        forces_[in] -= gb * c;
+        forces_[i]  += (ga + gb) * c;
     }
 }
 
@@ -576,12 +576,11 @@ void Capsule::computeAreaForces() {
         Vec2d n_prev = Vec2d{e_prev.y, -e_prev.x};
         Vec2d n_next = Vec2d{e_next.y, -e_next.x};
 
-        Vec2d outward = (n_prev + n_next) * 0.5;
-        Real len = outward.norm();
-        if (len < 1e-15) continue;
-        outward = outward / len * sign;
+        // Exact gradient of the enclosed area: dA/dx_i = (n_prev + n_next)/2
+        // (edge-length weighted, NOT normalised), so that sum_i F_i = 0.
+        Vec2d dA_dx = (n_prev + n_next) * (0.5 * sign);
 
-        forces_[i] += outward * coeff;
+        forces_[i] += dA_dx * coeff;
     }
 }
 
@@ -604,8 +603,31 @@ void Capsule::computePerimeterForces() {
 }
 
 void Capsule::computeViscousDamping() {
+    // Damps only the DEFORMATION part of the node velocity:
+    //   v_def,i = v_i - v_cm - omega x r_i
+    // Damping the absolute velocity would make every capsule a momentum sink
+    // in the lab frame (not Galilean invariant). With the rigid-body part
+    // removed, sum_i F_i = 0 and sum_i r_i x F_i = 0.
+    if (gamma_visc_ <= 0.0) return;
+
+    Vec2d ctr = centroid();
+    Vec2d v_cm{0.0, 0.0};
+    for (int i = 0; i < num_nodes_; ++i) v_cm += velocities_[i];
+    v_cm *= (1.0 / num_nodes_);
+
+    Real om_num = 0.0, om_den = 0.0;
     for (int i = 0; i < num_nodes_; ++i) {
-        forces_[i] -= velocities_[i] * gamma_visc_;
+        Vec2d r = minImageDiff(nodes_[i], ctr);
+        om_num += r.cross(velocities_[i] - v_cm);
+        om_den += r.norm2();
+    }
+    Real omega = (om_den > 1e-12) ? om_num / om_den : 0.0;
+
+    for (int i = 0; i < num_nodes_; ++i) {
+        Vec2d r = minImageDiff(nodes_[i], ctr);
+        Vec2d v_def{velocities_[i].x - v_cm.x + omega * r.y,
+                    velocities_[i].y - v_cm.y - omega * r.x};
+        forces_[i] -= v_def * gamma_visc_;
     }
 }
 

@@ -163,6 +163,8 @@ Simulation::Simulation(const SimulationParams& params)
     // Segregation metrics
     if (params.metrics_interval > 0) {
         seg_metrics_ = std::make_unique<SegregationMetrics>(params.ny);
+        seg_metrics_->setDomainLength(
+            params.nx, params.fluid.boundary_type == BoundaryType::PERIODIC);
     }
 
     if (params.ml.enabled) {
@@ -230,39 +232,72 @@ void Simulation::addCapsuleRandom(int count, Real x0, Real y0, Real x1, Real y1,
     int total_max = (max_attempts_in > 0) ? max_attempts_in : count * 500;
     int attempts = 0;
 
+    // Shape-aware overlap test. Two outlines are accepted when their bounding
+    // boxes (inflated by min_gap) are disjoint, or when no node of one lies
+    // within min_gap of / inside the other.
+    auto extents = [](const Capsule& c, Vec2d& lo, Vec2d& hi) {
+        lo = Vec2d{1e30, 1e30}; hi = Vec2d{-1e30, -1e30};
+        for (const auto& p : c.positions()) {
+            lo.x = std::min(lo.x, p.x); lo.y = std::min(lo.y, p.y);
+            hi.x = std::max(hi.x, p.x); hi.y = std::max(hi.y, p.y);
+        }
+    };
+    auto inside = [](const Vec2d& q, const std::vector<Vec2d>& poly) {
+        bool in = false;
+        const int n = static_cast<int>(poly.size());
+        for (int a = 0, b = n - 1; a < n; b = a++) {
+            if (((poly[a].y > q.y) != (poly[b].y > q.y)) &&
+                (q.x < (poly[b].x - poly[a].x) * (q.y - poly[a].y) /
+                           (poly[b].y - poly[a].y) + poly[a].x)) in = !in;
+        }
+        return in;
+    };
+    auto outlinesOverlap = [&](const Capsule& a, const Capsule& b, Real gap) {
+        const auto& pa = a.positions();
+        const auto& pb = b.positions();
+        for (const auto& p : pa) {
+            if (inside(p, pb)) return true;
+            for (const auto& q : pb) if ((p - q).norm2() < gap * gap) return true;
+        }
+        for (const auto& q : pb) if (inside(q, pa)) return true;
+        return false;
+    };
+
     while (placed < count && attempts < total_max) {
         Real cx = dist_x(rng);
         Real cy = dist_y(rng);
         Real r = dist_r(rng);
+        int nn = (num_nodes > 0) ? num_nodes : 0;   // 0 = automatic for the shape
 
-        // Check overlap with existing capsules
+        // Trial capsule at the candidate position (gives its true outline)
+        Capsule trial(-1, Vec2d{cx, cy}, r, nn, mparams, type);
+        Vec2d tlo, thi;
+        extents(trial, tlo, thi);
+
         bool overlap = false;
-        for (int c = 0; c < capsules_.numCapsules(); ++c) {
-            Vec2d oc = capsules_[c].centroid();
-            Real or_ = capsules_[c].effectiveRadius();
-            Real dist = (Vec2d{cx, cy} - oc).norm();
-            if (dist < r + or_ + min_gap) {
-                overlap = true;
-                break;
-            }
+        for (int c = 0; c < capsules_.numCapsules() && !overlap; ++c) {
+            Vec2d lo, hi;
+            extents(capsules_[c], lo, hi);
+            if (tlo.x > hi.x + min_gap || thi.x < lo.x - min_gap ||
+                tlo.y > hi.y + min_gap || thi.y < lo.y - min_gap) continue;
+            overlap = outlinesOverlap(trial, capsules_[c], min_gap);
         }
 
         // Check wall distance
-        if (channel_builder_) {
-            if (cy - r < channel_builder_->wallBottom() + min_gap ||
-                cy + r > channel_builder_->wallTop() - min_gap) {
+        if (channel_builder_ && !overlap) {
+            if (tlo.y < channel_builder_->wallBottom() + 0.5 + min_gap ||
+                thi.y > channel_builder_->wallTop() - 0.5 - min_gap) {
                 overlap = true;
             }
             for (const auto& obs : channel_builder_->getObstacles()) {
-                if (obs->signedDistance(cx, cy) < r + min_gap) {
-                    overlap = true;
-                    break;
+                if (overlap) break;
+                for (const auto& p : trial.positions()) {
+                    if (obs->signedDistance(p.x, p.y) < min_gap) { overlap = true; break; }
                 }
             }
         }
 
         if (!overlap) {
-            int nn = (num_nodes > 0) ? num_nodes : Capsule::computeOptimalNodes(r);
             capsules_.addCapsule({cx, cy}, r, nn, mparams, type);
             placed++;
         }
@@ -527,17 +562,7 @@ void Simulation::step() {
         }
     }
 
-    // 4. IBM: Spread membrane forces to LBM lattice
-    if (profiling) profiler_.start(timer_ibm_spread_);
-    if (params_.ibm_iterations > 1) {
-        ibm_.multiDirectForcing(capsules_, lbm_solver_->field(),
-                                params_.ibm_iterations);
-    } else {
-        ibm_.spreadForces(capsules_, lbm_solver_->field());
-    }
-    if (profiling) profiler_.stop(timer_ibm_spread_);
-
-    // 5. Apply external forces to fluid
+    // 4. Apply external forces to fluid
     if (profiling) profiler_.start(timer_body_force_);
     {
         const Real bfx = params_.fluid.body_force_x;
@@ -571,6 +596,14 @@ void Simulation::step() {
     }
     if (profiling) profiler_.stop(timer_body_force_);
 
+    // 5. IBM: spread nodal forces to the lattice; rigid capsules additionally
+    //    receive the rigid-body constraint forcing (done after the body force
+    //    so that the constraint sees every other force acting on the fluid).
+    if (profiling) profiler_.start(timer_ibm_spread_);
+    ibm_.multiDirectForcing(capsules_, lbm_solver_->field(),
+                            params_.ibm_iterations);
+    if (profiling) profiler_.stop(timer_ibm_spread_);
+
     // 6. Optional: Shan-Chen surface tension forces
     if (shan_chen_) {
         if (profiling) profiler_.start(timer_shan_chen_);
@@ -578,14 +611,14 @@ void Simulation::step() {
         if (profiling) profiler_.stop(timer_shan_chen_);
     }
 
-    // 6b. Force regularization for IBM-LBM stability.
+    // 6b. Optional force limiter, OFF by default (max_lattice_force = 0).
     //
-    // Caps |F_lattice| at params_.max_lattice_force (default 0.01 lattice
-    // units, the historical hard-coded value). Set to a large number
-    // (e.g. 1e9) to disable. The number of nodes that hit the cap is
-    // accumulated in last_capped_nodes_ and reported by checkStability()
-    // so users can see when the cap is silently rescaling physics.
-    {
+    // Clipping |F_lattice| breaks momentum conservation and silently alters
+    // the physics, so since v1.1 it is only a debugging aid: set
+    // params_.max_lattice_force > 0 to enable it. The number of clipped
+    // nodes is stored in last_capped_nodes_ and reported by checkStability().
+    last_capped_nodes_ = 0;
+    if (params_.max_lattice_force > 0.0) {
         const Real Fxy_max = params_.max_lattice_force;
         const Real Fxy_max2 = Fxy_max * Fxy_max;
         auto& field = lbm_solver_->field();
@@ -624,7 +657,10 @@ void Simulation::step() {
     }
 
     // 7. LBM step (collision → stream → BCs → macroscopic)
+    //    Refresh the macroscopic velocity first so that the collision uses
+    //    u = (sum f c + F/2)/rho with the force of THIS step (Guo et al. 2002).
     if (profiling) profiler_.start(timer_lbm_);
+    lbm_solver_->field().computeMacroscopic();
     lbm_solver_->step();
     if (profiling) profiler_.stop(timer_lbm_);
 
@@ -644,11 +680,11 @@ void Simulation::step() {
                         || !scalar_params_cache_.k_adsorb.empty();
         if (has_physics) {
             advection_diffusion_->applyChemistry(
-                capsules_, scalar_release_rates_, scalar_absorption_rates_,
+                capsules_, lbm_solver_->field(), scalar_release_rates_, scalar_absorption_rates_,
                 scalar_params_cache_);
         } else if (!scalar_release_rates_.empty() || !scalar_absorption_rates_.empty()) {
             advection_diffusion_->applySourceSink(
-                capsules_, scalar_release_rates_, scalar_absorption_rates_);
+                capsules_, lbm_solver_->field(), scalar_release_rates_, scalar_absorption_rates_);
         }
         if (profiling) profiler_.stop(timer_scalar_);
     }
@@ -663,8 +699,10 @@ void Simulation::step() {
 
     // 10. Clamp capsule nodes within the y-wall boundaries
     if (!params_.fluid.periodic_y) {
-        Real y_min = 1.5;
-        Real y_max = static_cast<Real>(params_.ny) - 1.5;
+        // Safety net only (the wall repulsion keeps nodes off the walls):
+        // walls are at y = 0.5 and y = ny - 1.5 (half-way bounce-back).
+        Real y_min = 0.5 + 0.05;
+        Real y_max = static_cast<Real>(params_.ny) - 1.5 - 0.05;
         for (int c = 0; c < capsules_.numCapsules(); ++c) {
             auto& nodes = capsules_[c].positions();
             for (auto& p : nodes) {

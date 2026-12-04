@@ -3,13 +3,15 @@
 ## Coupling
 
 A capsule is represented by a closed loop of Lagrangian nodes
-`X_k(t)`, with arc-length segment `Δs_k`. The internal membrane forces
-`f_k` (springs, bending, area, perimeter, viscosity) are spread to
+`X_k(t)`. The internal membrane forces `f_k = −∂E/∂X_k` (springs,
+bending, area, perimeter, viscosity) are already integrated over the
+membrane element of node `k`, so since v1.1 they are spread with unit
+weight (v1.0 multiplied them by the arc length `Δs_k`) to
 the Eulerian lattice as a body force, and the lattice velocity is
 interpolated back to advect the nodes:
 
 ```
-F(x) = Σ_k δ(x − X_k) f_k Δs_k          (spread)
+F(x) = Σ_k δ(x − X_k) f_k               (spread)
 U(X_k) = Σ_x δ(x − X_k) u(x) Δx²        (interpolate)
 dX_k / dt = U(X_k).                      (move)
 ```
@@ -34,17 +36,17 @@ spreading and interpolation, so momentum exchange is symmetric.
 A 1024-bin lookup table avoids the `sqrt` in the inner loop with
 < 0.1 % relative interpolation error.
 
-## Direct vs multi-direct forcing
+## Deformable and rigid capsules
 
-For `params.ibm_iterations == 1` we use **direct forcing** (Uhlmann
-2005): one spread, one collision, one interpolate per timestep.
+Deformable membranes are coupled by the spread membrane force alone;
+they move with the interpolated fluid velocity.
 
-For `> 1`, we apply **multi-direct forcing** (Luo, Han, Wang & Tao 2007):
-after each spread, the lattice velocity is recomputed and a
-correction force `Δf = 2ρ (u_desired − u_interp) / Δt` is spread, for
-the configured number of inner iterations. (`src/coupling/immersed_
-boundary.cpp:231–286`.) Three iterations restores no-slip to ~1 % at
-moderate resolution; the cost is ~3× the IBM step.
+Rigid capsules also receive a constraint force (multi-direct forcing,
+Luo et al. 2007; Uhlmann 2005): the interpolated velocity is projected
+onto a rigid-body motion, and `ΔF_k = 2ρ (U_k − u_k) Δs_k` is spread for
+`params.ibm_iterations` passes. v1.0 also applied a velocity correction
+to deformable capsules when `ibm_iterations > 1`, which acted as a
+spurious drag.
 
 ## Periodic-x minimum-image
 

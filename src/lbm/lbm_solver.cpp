@@ -171,12 +171,15 @@ void LBMSolver::initialize() {
 
 void LBMSolver::step() {
     // 1. Collision (BGK, MRT, or Regularized, with Guo forcing)
+    //    A local relaxation time (viscosity contrast / non-Newtonian) is
+    //    passed to the operator when one has been set.
+    const Real* tau_local = use_local_tau_ ? tau_local_.data() : nullptr;
     if (use_regularized_ && reg_collision_) {
-        reg_collision_->collide(field_);
+        reg_collision_->collide(field_, tau_local);
     } else if (use_mrt_ && mrt_collision_) {
-        mrt_collision_->collide(field_);
+        mrt_collision_->collide(field_, tau_local);
     } else {
-        bgk_collision_.collide(field_);
+        bgk_collision_.collide(field_, tau_local);
     }
 
     // 2. Streaming (SoA pull scheme using precomputed neighbor indices)
