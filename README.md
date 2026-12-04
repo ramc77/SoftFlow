@@ -7,6 +7,12 @@ particles in microfluidic channels.**
 [![Python 3.10–3.12](https://img.shields.io/badge/python-3.10%E2%80%933.12-blue.svg)](https://www.python.org)
 [![macOS · Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)](INSTALL.md)
 
+![Soft and stiff capsules flowing past obstacles](docs/images/softflow_demo.gif)
+
+*Soft (orange) and stiff (green) capsules of equal size in a channel, simulated
+with SoftFlow 1.1. [Screenshot](docs/images/softflow_screenshot.png) ·
+[full video](https://github.com/ramc77/SoftFlow/releases/download/v1.1/softflow_v1.1_demo.mp4)*
+
 SoftFlow lets you set up a deformable-particle suspension simulation
 in ~20 lines of Python and run it on a laptop. The C++ engine handles
 the LBM fluid, the IBM coupling, the membrane mechanics, and an
