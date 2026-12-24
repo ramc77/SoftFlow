@@ -182,9 +182,6 @@ output directory containing:
 - All declared parameters (units, geometry, fluid, particles, …)
 - All RNG seeds
 
-This is verbatim what reviewers ask for. Re-running with the same
-manifest reproduces the result bit-for-bit.
-
 ---
 
 ## Limitations
@@ -255,7 +252,8 @@ appropriate caveats on the biomedical modules) commercial work.
 
 ## Contact
 
-**Dr. Ram Chand** — Department of Natural Sciences, BNBWU, Sukkur,
-Sindh, Pakistan
+**Prof. Dr. Ram Chand** — Department of Natural Sciences, BNBWU, Sukkur,
+Sindh, Pakistan. Emails: ram.chand@bnbwu.edu.pk, ram.chand2k11@yahoo.com
+
 GitHub issues are the preferred channel for bug reports, feature
 requests, and install problems.
