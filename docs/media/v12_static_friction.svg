@@ -1,0 +1,50 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='640' height='420' viewBox='0 0 640 420' font-family='Helvetica, Arial, sans-serif' font-size='13'>
+<rect width='640' height='420' fill='white'/>
+<line x1='172.3' y1='40' x2='172.3' y2='362' stroke='#e6e6e6'/>
+<text x='172.3' y='380' text-anchor='middle' fill='#333'>0.5</text>
+<line x1='312.1' y1='40' x2='312.1' y2='362' stroke='#e6e6e6'/>
+<text x='312.1' y='380' text-anchor='middle' fill='#333'>1</text>
+<line x1='451.8' y1='40' x2='451.8' y2='362' stroke='#e6e6e6'/>
+<text x='451.8' y='380' text-anchor='middle' fill='#333'>1.5</text>
+<line x1='591.5' y1='40' x2='591.5' y2='362' stroke='#e6e6e6'/>
+<text x='591.5' y='380' text-anchor='middle' fill='#333'>2</text>
+<line x1='78' y1='347.4' x2='616' y2='347.4' stroke='#e6e6e6'/>
+<text x='70' y='351.4' text-anchor='end' fill='#333'>0</text>
+<line x1='78' y1='235.0' x2='616' y2='235.0' stroke='#e6e6e6'/>
+<text x='70' y='239.0' text-anchor='end' fill='#333'>20</text>
+<line x1='78' y1='122.6' x2='616' y2='122.6' stroke='#e6e6e6'/>
+<text x='70' y='126.6' text-anchor='end' fill='#333'>40</text>
+<rect x='78' y='40' width='538' height='322' fill='none' stroke='#444'/>
+<polyline points='102.5,127.8 172.3,201.0 242.2,274.2 284.1,318.1 298.1,332.7 326.0,347.4 340.0,347.4 381.9,347.4 451.8,347.4 591.5,347.4' fill='none' stroke='#000000' stroke-width='1.5' stroke-dasharray='5,4'/>
+<polyline points='102.5,127.8 172.3,201.0 242.2,274.1 284.1,318.1 298.1,332.7 326.0,54.9 340.0,54.6 381.9,54.6 451.8,54.6 591.5,54.6' fill='none' stroke='#D55E00' stroke-width='2.0'/>
+<circle cx='102.5' cy='127.8' r='4.5' fill='#0072B2'/>
+<circle cx='172.3' cy='201.0' r='4.5' fill='#0072B2'/>
+<circle cx='242.2' cy='274.1' r='4.5' fill='#0072B2'/>
+<circle cx='284.1' cy='318.1' r='4.5' fill='#0072B2'/>
+<circle cx='298.1' cy='332.7' r='4.5' fill='#0072B2'/>
+<circle cx='326.0' cy='54.9' r='4.5' fill='#0072B2'/>
+<circle cx='340.0' cy='54.6' r='4.5' fill='#0072B2'/>
+<circle cx='381.9' cy='54.6' r='4.5' fill='#0072B2'/>
+<circle cx='451.8' cy='54.6' r='4.5' fill='#0072B2'/>
+<circle cx='591.5' cy='54.6' r='4.5' fill='#0072B2'/>
+<polyline points='102.5,127.8 172.3,200.9 242.2,274.0 284.1,317.8 298.1,332.4 326.0,347.0 340.0,347.0 381.9,347.0 451.8,347.1 591.5,347.1' fill='none' stroke='#CC79A7' stroke-width='2.0'/>
+<circle cx='102.5' cy='127.8' r='4.5' fill='#D55E00'/>
+<circle cx='172.3' cy='200.9' r='4.5' fill='#D55E00'/>
+<circle cx='242.2' cy='274.0' r='4.5' fill='#D55E00'/>
+<circle cx='284.1' cy='317.8' r='4.5' fill='#D55E00'/>
+<circle cx='298.1' cy='332.4' r='4.5' fill='#D55E00'/>
+<circle cx='326.0' cy='347.0' r='4.5' fill='#D55E00'/>
+<circle cx='340.0' cy='347.0' r='4.5' fill='#D55E00'/>
+<circle cx='381.9' cy='347.0' r='4.5' fill='#D55E00'/>
+<circle cx='451.8' cy='347.1' r='4.5' fill='#D55E00'/>
+<circle cx='591.5' cy='347.1' r='4.5' fill='#D55E00'/>
+<line x1='416' y1='52' x2='440' y2='52' stroke='#000000' stroke-width='2.5' stroke-dasharray='5,4'/>
+<text x='448' y='56' fill='#222'>Coulomb sliding (analytic)</text>
+<line x1='416' y1='71' x2='440' y2='71' stroke='#D55E00' stroke-width='2.5'/>
+<text x='448' y='75' fill='#222'>v1.1 kinetic friction</text>
+<line x1='416' y1='90' x2='440' y2='90' stroke='#CC79A7' stroke-width='2.5'/>
+<text x='448' y='94' fill='#222'>v1.2 Cundall-Strack</text>
+<text x='320.0' y='24' text-anchor='middle' font-size='15' font-weight='bold' fill='#111'>Incline test: displacement after 30 000 steps (theta = 10 deg)</text>
+<text x='347.0' y='406' text-anchor='middle' fill='#111'>mu / tan(theta)</text>
+<text transform='translate(18,201.0) rotate(-90)' text-anchor='middle' fill='#111'>x displacement (lattice units)</text>
+</svg>

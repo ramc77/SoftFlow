@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 // ClogMonitor (v1.2): sees the throat, records passages and clog/unclog
 // events, and drives one declogging protocol that is applied in the same
 // way at every parameter point.
@@ -51,6 +52,12 @@ struct ClogMonitorParams {
     int  baseline_max_steps = 200000;
     Real baseline_tol = 1e-8;    // relative change of Q per 1000 steps
 
+    // Clog criterion. 1 = flux: Q/Q0 < clog_flux_fraction (fluid-driven runs).
+    // 2 = passages: an arch and no passage for clog_min_steps (gravity-driven
+    // hoppers, where the fluid carries no net flux and Q0 = 0; this is the
+    // experimental definition "flow stopped for longer than T").
+    // 0 = auto: flux when Q0 != 0, passages otherwise.
+    int  criterion = 0;
     Real clog_flux_fraction = 0.05;
     int  clog_min_steps = 2000;  // clog lifetime threshold (report sensitivity!)
     bool require_arch = true;
@@ -146,6 +153,11 @@ private:
     State state_ = State::Flowing;
     int state_since_ = 0;
     int candidate_start_ = -1;
+    int candidate_passages_ = 0;   // passages_total_ when the candidate started
+    bool usePassageCriterion() const {
+        // |Q0| below round-off (a fluid at rest gives ~1e-16) counts as zero
+        return p_.criterion == 2 || (p_.criterion == 0 && std::abs(q0_) < 1e-12);
+    }
     int passages_total_ = 0;
     int passages_since_ = 0;
     std::vector<Real> x_unwrapped_;

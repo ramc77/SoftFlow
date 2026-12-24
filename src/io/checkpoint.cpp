@@ -319,7 +319,7 @@ bool Checkpoint::load(Simulation& sim, const std::string& filename) {
     auto& caps = sim.capsules();
     for (int c = 0; c < ncaps; ++c) {
         auto& cap = caps[c];
-        int id, tid, nn, pnx;
+        int id, tid, nn;
         readVal(in, id);
         readVal(in, tid);
         readVal(in, nn);
