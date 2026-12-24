@@ -23,7 +23,7 @@ at `friction_coeff` x normal force. This is what lets an arch of particles
 stand still in a constriction. The v1.1 law (kinetic only) is still
 available as `friction_model="kinetic"`.
 
-![Incline test](../media/v12_static_friction.svg)
+![Incline test](../media/v12_static_friction_incline.svg)
 
 Below mu / tan(theta) = 1 both laws slide at the analytic rate. Above it the
 Cundall-Strack spring holds the capsule, while the v1.1 kinetic law flips sign
