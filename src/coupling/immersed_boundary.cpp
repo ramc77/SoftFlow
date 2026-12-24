@@ -23,99 +23,121 @@ static inline Real minImageDs(const Vec2d& a, const Vec2d& b, Real Lx) {
     return d.norm();
 }
 
-void ImmersedBoundary::spreadForces(const CapsuleSystem& capsules, LatticeField& field) {
-    // NOTE: lattice forces must be cleared by caller (Simulation::step) before
-    // calling this method.
+int ImmersedBoundary::buildStencil(const Vec2d& pos, const LatticeField& field,
+                                   int* idx, Real* w, bool& renormalized, bool& lost) const {
+    renormalized = false;
+    lost = false;
+    if (!std::isfinite(pos.x) || !std::isfinite(pos.y) ||
+        std::abs(pos.x) > 1e8 || std::abs(pos.y) > 1e8) {
+        lost = true;
+        return 0;
+    }
+    const int nx = field.getNx();
+    const int ny = field.getNy();
+    const int ix0 = static_cast<int>(std::floor(pos.x));
+    const int iy0 = static_cast<int>(std::floor(pos.y));
+    const CellType* flags = field.cellTypeData();
+    int n = 0;
+    Real w_all = 0.0, w_fluid = 0.0;
+    for (int iy = iy0 - PeskinDelta::SUPPORT + 1; iy <= iy0 + PeskinDelta::SUPPORT; ++iy) {
+        if (iy < 0 || iy >= ny) continue;
+        for (int ix = ix0 - PeskinDelta::SUPPORT + 1; ix <= ix0 + PeskinDelta::SUPPORT; ++ix) {
+            const int jx = ((ix % nx) + nx) % nx;
+            const Real wk = PeskinDelta::delta2d(pos.x - static_cast<Real>(ix), pos.y - static_cast<Real>(iy));
+            if (wk <= 1e-15) continue;
+            const int flat = iy * nx + jx;
+            w_all += wk;
+            const CellType ct = flags[flat];
+            const bool fluid = (ct != CellType::SOLID && ct != CellType::EMPTY);
+            if (!fluid) { if (!renormalize_) { idx[n] = flat; w[n] = wk; ++n; } continue; }
+            w_fluid += wk;
+            idx[n] = flat; w[n] = wk; ++n;
+        }
+    }
+    if (renormalize_) {
+        if (w_fluid <= 1e-12) { lost = true; return 0; }
+        // Peskin weights sum to 1 over the full stencil; rescale the fluid part.
+        if (w_fluid < w_all - 1e-12 || w_all < 1.0 - 1e-9) {
+            const Real s = 1.0 / w_fluid;
+            for (int k = 0; k < n; ++k) w[k] *= s;
+            renormalized = true;
+        }
+    }
+    return n;
+}
 
-    int ncaps = capsules.numCapsules();
+void ImmersedBoundary::spreadForces(const CapsuleSystem& capsules, LatticeField& field) {
+    // v1.2: deterministic spreading. Each marker's stencil (indices and
+    // weights) is built in parallel into a buffer reused between steps, then
+    // the forces are accumulated serially in a fixed (capsule, node) order.
+    // The sum therefore no longer depends on the OpenMP thread count or
+    // schedule (v1.1 summed per-thread copies of the whole lattice, filled
+    // under schedule(dynamic), and allocated them every step).
+    balance_ = SpreadBalance{};
+    const int ncaps = capsules.numCapsules();
     if (ncaps == 0) return;
 
-    int nx = field.getNx();
-    int ny = field.getNy();
+    marker_offset_.resize(ncaps + 1);
+    marker_offset_[0] = 0;
+    for (int c = 0; c < ncaps; ++c) marker_offset_[c + 1] = marker_offset_[c] + capsules[c].numNodes();
+    const int M = marker_offset_[ncaps];
+    constexpr int S = 4 * PeskinDelta::SUPPORT * PeskinDelta::SUPPORT;  // 16
+    stencil_idx_.resize(static_cast<size_t>(M) * S + M);  // last M entries: counts
+    stencil_w_.resize(static_cast<size_t>(M) * S);
+    int* counts = stencil_idx_.data() + static_cast<size_t>(M) * S;
+    std::vector<char> flag_renorm(M, 0), flag_lost(M, 0);
 
 #ifdef _OPENMP
-    int N = nx * ny;
-    int num_threads = omp_get_max_threads();
-
-    // Allocate thread-local force buffers to avoid atomic writes
-    std::vector<std::vector<Real>> local_Fx(num_threads, std::vector<Real>(N, 0.0));
-    std::vector<std::vector<Real>> local_Fy(num_threads, std::vector<Real>(N, 0.0));
-
-    #pragma omp parallel
-    {
-        int tid = omp_get_thread_num();
-        Real* my_Fx = local_Fx[tid].data();
-        Real* my_Fy = local_Fy[tid].data();
-
-        #pragma omp for schedule(dynamic)
-        for (int c = 0; c < ncaps; ++c) {
-            const Capsule& cap = capsules[c];
-            int Nn = cap.numNodes();
-            for (int k = 0; k < Nn; ++k) {
-                // Nodal forces are already integrated quantities (-dE/dX_k),
-                // so they are spread with unit weight:
-                //   F(x) = sum_k F_k * delta(x - X_k)
-                // (Krueger, Varnik & Raabe, Comput. Math. Appl. 61, 2011).
-                spreadNodeForceLocal(cap.nodePosition(k), cap.nodeForce(k), 1.0,
-                                     nx, ny, my_Fx, my_Fy);
-            }
-        }
-
-        // Parallel reduction: merge thread-local buffers into field
-        #pragma omp for schedule(static)
-        for (int n = 0; n < N; ++n) {
-            Real sum_fx = 0.0, sum_fy = 0.0;
-            for (int t = 0; t < num_threads; ++t) {
-                sum_fx += local_Fx[t][n];
-                sum_fy += local_Fy[t][n];
-            }
-            field.FxData()[n] += sum_fx;
-            field.FyData()[n] += sum_fy;
-        }
-    }
-#else
-    // Serial fallback
+    #pragma omp parallel for schedule(static)
+#endif
     for (int c = 0; c < ncaps; ++c) {
         const Capsule& cap = capsules[c];
-        int Nn = cap.numNodes();
-        for (int k = 0; k < Nn; ++k) {
-            spreadNodeForce(cap.nodePosition(k), cap.nodeForce(k), 1.0, field);
+        for (int k = 0; k < cap.numNodes(); ++k) {
+            const int m = marker_offset_[c] + k;
+            bool rn = false, lost = false;
+            Vec2d f = cap.nodeForce(k);
+            if (std::isnan(f.x) || std::isnan(f.y) || std::isinf(f.x) || std::isinf(f.y)) {
+                counts[m] = 0; flag_lost[m] = 1; continue;
+            }
+            counts[m] = buildStencil(cap.nodePosition(k), field, &stencil_idx_[static_cast<size_t>(m) * S],
+                                     &stencil_w_[static_cast<size_t>(m) * S], rn, lost);
+            flag_renorm[m] = rn; flag_lost[m] = lost;
         }
     }
-#endif
+
+    Real* Fx = field.FxData();
+    Real* Fy = field.FyData();
+    for (int c = 0; c < ncaps; ++c) {
+        const Capsule& cap = capsules[c];
+        for (int k = 0; k < cap.numNodes(); ++k) {
+            const int m = marker_offset_[c] + k;
+            const Vec2d f = cap.nodeForce(k);
+            if (!flag_lost[m]) balance_.lagrangian += f;
+            if (flag_renorm[m]) ++balance_.renormalized_markers;
+            if (flag_lost[m]) ++balance_.lost_markers;
+            const int* ix = &stencil_idx_[static_cast<size_t>(m) * S];
+            const Real* w = &stencil_w_[static_cast<size_t>(m) * S];
+            for (int e = 0; e < counts[m]; ++e) {
+                Fx[ix[e]] += f.x * w[e];
+                Fy[ix[e]] += f.y * w[e];
+                const CellType ct = field.cellTypeData()[ix[e]];
+                if (ct != CellType::SOLID && ct != CellType::EMPTY) {
+                    balance_.eulerian.x += f.x * w[e];
+                    balance_.eulerian.y += f.y * w[e];
+                }
+            }
+        }
+    }
 }
 
 void ImmersedBoundary::spreadNodeForce(const Vec2d& node_pos, const Vec2d& force,
                                         Real weight, LatticeField& field) {
-    // Guard against NaN/Inf
-    if (std::isnan(node_pos.x) || std::isnan(node_pos.y) ||
-        std::isinf(node_pos.x) || std::isinf(node_pos.y)) return;
     if (std::isnan(force.x) || std::isnan(force.y)) return;
-
-    int nx = field.getNx();
-    int ny = field.getNy();
-
-    int ix0 = static_cast<int>(std::floor(node_pos.x));
-    int iy0 = static_cast<int>(std::floor(node_pos.y));
-
-    if (iy0 < -PeskinDelta::SUPPORT || iy0 >= ny + PeskinDelta::SUPPORT) return;
-
-    for (int iy = iy0 - PeskinDelta::SUPPORT + 1; iy <= iy0 + PeskinDelta::SUPPORT; ++iy) {
-        for (int ix = ix0 - PeskinDelta::SUPPORT + 1; ix <= ix0 + PeskinDelta::SUPPORT; ++ix) {
-            int jx = ix;
-            if (jx < 0) jx += nx;
-            if (jx >= nx) jx -= nx;
-            int jy = iy;
-            if (jy < 0 || jy >= ny) continue;
-
-            Real rx = node_pos.x - static_cast<Real>(ix);
-            Real ry = node_pos.y - static_cast<Real>(iy);
-            Real w = PeskinDelta::delta2d(rx, ry);
-
-            if (w > 1e-15) {
-                field.addExternalForce(jx, jy, force.x * w * weight, force.y * w * weight);
-            }
-        }
+    int idx[16]; Real w[16]; bool rn = false, lost = false;
+    const int n = buildStencil(node_pos, field, idx, w, rn, lost);
+    for (int e = 0; e < n; ++e) {
+        field.FxData()[idx[e]] += force.x * w[e] * weight;
+        field.FyData()[idx[e]] += force.y * w[e] * weight;
     }
 }
 
@@ -161,7 +183,7 @@ void ImmersedBoundary::interpolateVelocity(const LatticeField& field,
                                              CapsuleSystem& capsules) {
     int ncaps = capsules.numCapsules();
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic)
+    #pragma omp parallel for schedule(static)
 #endif
     for (int c = 0; c < ncaps; ++c) {
         Capsule& cap = capsules[c];
@@ -177,8 +199,8 @@ void ImmersedBoundary::interpolateVelocity(const LatticeField& field,
 Vec2d ImmersedBoundary::interpolateAtPoint(const Vec2d& pos,
                                             const LatticeField& field) {
     // Guard against NaN/Inf
-    if (std::isnan(pos.x) || std::isnan(pos.y) ||
-        std::isinf(pos.x) || std::isinf(pos.y))
+    if (!std::isfinite(pos.x) || !std::isfinite(pos.y) ||
+        std::abs(pos.x) > 1e8 || std::abs(pos.y) > 1e8)
         return {0.0, 0.0};
 
     int nx = field.getNx();
@@ -194,9 +216,7 @@ Vec2d ImmersedBoundary::interpolateAtPoint(const Vec2d& pos,
 
     for (int iy = iy0 - PeskinDelta::SUPPORT + 1; iy <= iy0 + PeskinDelta::SUPPORT; ++iy) {
         for (int ix = ix0 - PeskinDelta::SUPPORT + 1; ix <= ix0 + PeskinDelta::SUPPORT; ++ix) {
-            int jx = ix;
-            if (jx < 0) jx += nx;
-            if (jx >= nx) jx -= nx;
+            const int jx = ((ix % nx) + nx) % nx;
             int jy = iy;
             if (jy < 0 || jy >= ny) continue;
 

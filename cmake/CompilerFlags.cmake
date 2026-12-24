@@ -8,9 +8,10 @@
 #
 # Note on -ffast-math: it allows the compiler to assume IEEE behavior
 # is irrelevant, which can defeat std::isnan checks in checkStability().
-# Phase 1 keeps it for performance; a follow-up should provide a
-# -DSOFTFLOW_DETERMINISTIC=ON build that drops -ffast-math.
+# v1.2 adds -fno-finite-math-only (NaN checks work again) and the option
+# -DSOFTFLOW_STRICT_FP=ON, which drops -ffast-math and -march=native.
 
+option(SOFTFLOW_STRICT_FP "Portable IEEE floating point (no fast-math, no -march=native)" OFF)
 set(SOFTFLOW_CXX_FLAGS "" CACHE INTERNAL "Resolved compile flags for run_manifest.json")
 
 function(softflow_add_flag)
@@ -41,12 +42,17 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "")
         softflow_add_flag(-O3 -DNDEBUG)
 
-        if(SOFTFLOW_APPLE_SILICON)
-            # Apple Silicon: -mcpu=apple-m1 covers M1/M2/M3/M4 NEON+AMX
-            softflow_add_flag(-mcpu=apple-m1 -ffast-math)
+        # v1.2: -ffast-math implies -ffinite-math-only, under which the
+        # compiler deletes every std::isnan / std::isfinite test, so v1.1
+        # could never detect a NaN. Keep the fast-math speed-ups but restore
+        # IEEE NaN/Inf semantics. SOFTFLOW_STRICT_FP=ON drops fast-math and
+        # -march=native altogether (same results on different machines).
+        if(SOFTFLOW_STRICT_FP)
+            softflow_add_flag(-ffp-contract=off)
+        elseif(SOFTFLOW_APPLE_SILICON)
+            softflow_add_flag(-mcpu=apple-m1 -ffast-math -fno-finite-math-only)
         else()
-            # Intel: use native arch for best AVX2/SSE
-            softflow_add_flag(-march=native -ffast-math)
+            softflow_add_flag(-march=native -ffast-math -fno-finite-math-only)
         endif()
     else()
         softflow_add_flag(-O2)

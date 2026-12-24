@@ -29,6 +29,7 @@ set(SOFTFLOW_SOURCES
     geometry/channel_builder.cpp
     geometry/polygon_obstacle.cpp
     analysis/segregation_metrics.cpp
+    analysis/clog_monitor.cpp
     ml/simple_nn.cpp
     ml/training_data.cpp
     io/vtk_writer.cpp

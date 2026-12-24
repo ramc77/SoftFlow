@@ -136,8 +136,10 @@ class WallAbsorber:
         else:                                         # michaelis_menten
             J = self.k * patch / (self.K_M + patch)
 
-        # ΔC clamped to current cell mass (no over-depletion).
-        deltaC = np.minimum(patch, J * dt)
+        # ΔC clamped to current cell mass (no over-depletion) and to >= 0:
+        # a sink never adds mass. (v1.2: the lattice scalar can undershoot
+        # to tiny negative C, which made the uptake slightly negative.)
+        deltaC = np.clip(np.minimum(patch, J * dt), 0.0, None)
         absorbed_mass = float(np.sum(deltaC))
         patch -= deltaC
 

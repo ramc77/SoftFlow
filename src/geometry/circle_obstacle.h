@@ -1,5 +1,7 @@
 #pragma once
 #include "obstacle.h"
+#include <algorithm>
+#include <cmath>
 
 namespace softflow {
 
@@ -35,6 +37,18 @@ public:
         if (d < 1e-15) return {1.0, 0.0};
         return {dx / d, dy / d};
     }
+
+    std::vector<Vec2d> surfacePoints(Real spacing) const override {
+        const Real P = perimeter();
+        const int n = std::max(3, static_cast<int>(std::lround(P / std::max(spacing, Real(1e-6)))));
+        std::vector<Vec2d> pts(n);
+        for (int k = 0; k < n; ++k) {
+            const Real th = 2.0 * PI * (static_cast<Real>(k) + 0.5) / n;
+            pts[k] = {cx_ + radius_ * std::cos(th), cy_ + radius_ * std::sin(th)};
+        }
+        return pts;
+    }
+    Real perimeter() const override { return 2.0 * PI * radius_; }
 
     Real getCx() const { return cx_; }
     Real getCy() const { return cy_; }

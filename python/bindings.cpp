@@ -29,6 +29,7 @@
 #include "../src/geometry/rect_obstacle.h"
 #include "../src/geometry/polygon_obstacle.h"
 #include "../src/analysis/segregation_metrics.h"
+#include "../src/analysis/clog_monitor.h"
 #include "../src/ml/surrogate_model.h"
 #include "../src/ml/simple_nn.h"
 #include "../src/ml/training_data.h"
@@ -145,6 +146,7 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("mrt_se", &FluidParams::mrt_se)
         .def_readwrite("mrt_s_eps", &FluidParams::mrt_s_eps)
         .def_readwrite("mrt_sq", &FluidParams::mrt_sq)
+        .def_readwrite("mrt_lambda", &FluidParams::mrt_lambda)
         .def_readwrite("viscosity_contrast", &FluidParams::viscosity_contrast)
         .def_readwrite("viscosity_update_interval", &FluidParams::viscosity_update_interval)
         .def_readwrite("periodic_y", &FluidParams::periodic_y)
@@ -196,14 +198,19 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("r_cut", &RepulsionParams::r_cut)
         .def_readwrite("power", &RepulsionParams::power)
         .def_readwrite("damping_normal", &RepulsionParams::damping_normal)
-        .def_readwrite("friction_coeff", &RepulsionParams::friction_coeff);
+        .def_readwrite("friction_coeff", &RepulsionParams::friction_coeff)
+        .def_readwrite("friction_model", &RepulsionParams::friction_model)
+        .def_readwrite("static_friction_coeff", &RepulsionParams::static_friction_coeff)
+        .def_readwrite("tangential_stiffness", &RepulsionParams::tangential_stiffness)
+        .def_readwrite("tangential_damping", &RepulsionParams::tangential_damping);
 
     py::class_<LubricationParams>(m, "LubricationParams")
         .def(py::init<>())
         .def_readwrite("enabled", &LubricationParams::enabled)
         .def_readwrite("h_threshold", &LubricationParams::h_threshold)
         .def_readwrite("h_min", &LubricationParams::h_min)
-        .def_readwrite("xi_max", &LubricationParams::xi_max);
+        .def_readwrite("xi_max", &LubricationParams::xi_max)
+        .def_readwrite("obstacle_lubrication", &LubricationParams::obstacle_lubrication);
 
     py::class_<AdhesionParams>(m, "AdhesionParams")
         .def(py::init<>())
@@ -225,7 +232,19 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("k_off_catch", &AdhesionParams::k_off_catch)
         .def_readwrite("F_catch", &AdhesionParams::F_catch)
         .def_readwrite("k_off_slip", &AdhesionParams::k_off_slip)
-        .def_readwrite("F_slip", &AdhesionParams::F_slip);
+        .def_readwrite("F_slip", &AdhesionParams::F_slip)
+        .def_readwrite("receptor_spacing", &AdhesionParams::receptor_spacing)
+        .def_readwrite("max_bonds_per_receptor", &AdhesionParams::max_bonds_per_receptor)
+        .def_readwrite("max_bonds_per_ligand", &AdhesionParams::max_bonds_per_ligand)
+        .def_readwrite("tension_only", &AdhesionParams::tension_only)
+        .def_readwrite("wall_k_off_catch", &AdhesionParams::wall_k_off_catch)
+        .def_readwrite("wall_k_off_slip", &AdhesionParams::wall_k_off_slip)
+        .def_readwrite("obstacle_adhesion", &AdhesionParams::obstacle_adhesion)
+        .def_readwrite("obstacle_ligand_spacing", &AdhesionParams::obstacle_ligand_spacing)
+        .def_readwrite("obstacle_k_on", &AdhesionParams::obstacle_k_on)
+        .def_readwrite("obstacle_k_off", &AdhesionParams::obstacle_k_off)
+        .def_readwrite("obstacle_k_bond", &AdhesionParams::obstacle_k_bond)
+        .def_readwrite("adhesive_obstacles", &AdhesionParams::adhesive_obstacles);
 
     py::class_<ScalarParams>(m, "ScalarParams")
         .def(py::init<>())
@@ -309,6 +328,10 @@ PYBIND11_MODULE(softflow_core, m) {
         // Phase 1: reproducibility seed and configurable IBM force cap.
         .def_readwrite("rng_seed",          &SimulationParams::rng_seed)
         .def_readwrite("max_lattice_force", &SimulationParams::max_lattice_force)
+        .def_readwrite("max_compressibility", &SimulationParams::max_compressibility)
+        .def_readwrite("max_mach", &SimulationParams::max_mach)
+        .def_readwrite("abort_on_nan", &SimulationParams::abort_on_nan)
+        .def_readwrite("ibm_wall_renormalization", &SimulationParams::ibm_wall_renormalization)
         .def("kinematicViscosity", &SimulationParams::kinematicViscosity);
 
     // ═══════════════════════════════════════════════════════════════
@@ -504,6 +527,10 @@ PYBIND11_MODULE(softflow_core, m) {
         .def("nodeForce", &Capsule::nodeForce, py::arg("k"))
         .def("setNodeVelocity", &Capsule::setNodeVelocity, py::arg("k"), py::arg("v"))
         .def("centroid", &Capsule::centroid)
+        .def("areaError", &Capsule::areaError)
+        .def("maxEdgeLength", &Capsule::maxEdgeLength)
+        .def("restArea", &Capsule::restArea)
+        .def("restPerimeter", &Capsule::restPerimeter)
         .def("area", &Capsule::area)
         .def("perimeter", &Capsule::perimeter)
         .def("deformationIndex", &Capsule::deformationIndex)
@@ -566,7 +593,24 @@ PYBIND11_MODULE(softflow_core, m) {
         .def("computeAll", &LubricationCorrection::computeAll,
              py::arg("capsules"), py::arg("ny"), py::arg("periodic_nx"));
 
+    py::enum_<AnchorKind>(m, "AnchorKind")
+        .value("Capsule", AnchorKind::Capsule)
+        .value("Wall", AnchorKind::Wall)
+        .value("Obstacle", AnchorKind::Obstacle);
+
+    py::class_<Anchor>(m, "Anchor")
+        .def(py::init<>())
+        .def_readwrite("kind", &Anchor::kind)
+        .def_readwrite("index", &Anchor::index)
+        .def_readwrite("site", &Anchor::site)
+        .def("__repr__", [](const Anchor& a) {
+            const char* k = a.kind == AnchorKind::Capsule ? "Capsule" : a.kind == AnchorKind::Wall ? "Wall" : "Obstacle";
+            return std::string("Anchor(") + k + ", " + std::to_string(a.index) + ", " + std::to_string(a.site) + ")";
+        });
+
     py::class_<Bond>(m, "Bond")
+        .def_readonly("a", &Bond::a)
+        .def_readonly("b", &Bond::b)
         .def_readonly("capsule_i", &Bond::capsule_i)
         .def_readonly("node_i", &Bond::node_i)
         .def_readonly("capsule_j", &Bond::capsule_j)
@@ -575,10 +619,16 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readonly("current_force", &Bond::current_force);
 
     py::class_<AdhesionModel>(m, "AdhesionModel")
-        .def(py::init<const AdhesionParams&, unsigned>(),
-             py::arg("params"), py::arg("seed") = 42)
-        .def("update", &AdhesionModel::update,
+        .def(py::init<const AdhesionParams&, uint64_t>(),
+             py::arg("params"), py::arg("seed"))
+        .def("update", py::overload_cast<CapsuleSystem&, Real, int, int>(&AdhesionModel::update),
              py::arg("capsules"), py::arg("dt"), py::arg("ny"), py::arg("periodic_nx"))
+        .def("update", py::overload_cast<CapsuleSystem&, Real, Real, Real, int, int>(&AdhesionModel::update),
+             py::arg("capsules"), py::arg("dt"), py::arg("y_bottom"), py::arg("y_top"),
+             py::arg("periodic_nx"), py::arg("nx"))
+        .def("numReceptors", &AdhesionModel::numReceptors, py::arg("capsules"), py::arg("capsule"))
+        .def("receptorPositions", &AdhesionModel::receptorPositions, py::arg("capsules"), py::arg("capsule"))
+        .def("wallSites", &AdhesionModel::wallSites, py::arg("wall"))
         .def("getBonds", &AdhesionModel::getBonds, py::return_value_policy::reference_internal)
         .def("getNumBonds", &AdhesionModel::getNumBonds)
         .def("getClusterIds", &AdhesionModel::getClusterIds, py::return_value_policy::reference_internal)
@@ -986,7 +1036,90 @@ PYBIND11_MODULE(softflow_core, m) {
              py::arg("type") = 0, py::arg("min_gap") = 1.0,
              py::arg("num_nodes") = 0,
              py::arg("seed_tag") = std::string("dynamic"))
-        .def("numDynamicInserters", &Simulation::numDynamicInserters);
+        .def("numDynamicInserters", &Simulation::numDynamicInserters)
+        // ── v1.2 ──
+        .def("enableClogMonitor", &Simulation::enableClogMonitor, py::arg("params"))
+        .def("clogMonitor", [](Simulation& s) -> ClogMonitor* { return s.clogMonitor(); },
+             py::return_value_policy::reference_internal)
+        .def("computeParticleFreeFlux", &Simulation::computeParticleFreeFlux,
+             py::arg("x"), py::arg("y0"), py::arg("y1"), py::arg("max_steps") = 200000,
+             py::arg("tol") = 1e-8, py::call_guard<py::gil_scoped_release>())
+        .def("dimensionlessGroups", [](const Simulation& s) {
+            const auto g = s.dimensionlessGroups();
+            py::dict d;
+            d["nu"] = g.nu; d["mu"] = g.mu; d["U_channel"] = g.U_channel; d["U_throat"] = g.U_throat;
+            d["d_particle"] = g.d_particle; d["Re_channel"] = g.Re_channel; d["Re_throat"] = g.Re_throat;
+            d["Ma_max"] = g.Ma_max; d["compressibility"] = g.compressibility; d["Ca"] = g.Ca;
+            d["Da"] = g.Da; d["bell_ratio"] = g.bell_ratio; d["w_over_d"] = g.w_over_d;
+            d["w_over_d_eff"] = g.w_over_d_eff;
+            return d;
+        })
+        .def("stateHash", &Simulation::stateHash)
+        .def("effectiveSeed", &Simulation::effectiveSeed)
+        .def("seedFor", [](const Simulation& s, const std::string& tag) { return s.rngRegistry().seedFor(tag); },
+             py::arg("tag"))
+        .def("numActiveContacts", [](const Simulation& s) { return s.repulsion().numActiveContacts(); })
+        .def("ibmSpreadBalance", [](const Simulation& s) {
+            const auto& b = s.ibm().lastBalance();
+            py::dict d;
+            d["lagrangian"] = py::make_tuple(b.lagrangian.x, b.lagrangian.y);
+            d["eulerian"] = py::make_tuple(b.eulerian.x, b.eulerian.y);
+            d["renormalized_markers"] = b.renormalized_markers;
+            d["lost_markers"] = b.lost_markers;
+            return d;
+        });
+
+    // ── v1.2 clog monitor ──
+    py::class_<ClogMonitorParams>(m, "ClogMonitorParams")
+        .def(py::init<>())
+        .def_readwrite("throat_x", &ClogMonitorParams::throat_x)
+        .def_readwrite("throat_y0", &ClogMonitorParams::throat_y0)
+        .def_readwrite("throat_y1", &ClogMonitorParams::throat_y1)
+        .def_readwrite("surface_a", &ClogMonitorParams::surface_a)
+        .def_readwrite("surface_b", &ClogMonitorParams::surface_b)
+        .def_readwrite("contact_tol", &ClogMonitorParams::contact_tol)
+        .def_readwrite("interval", &ClogMonitorParams::interval)
+        .def_readwrite("baseline_flux", &ClogMonitorParams::baseline_flux)
+        .def_readwrite("baseline_max_steps", &ClogMonitorParams::baseline_max_steps)
+        .def_readwrite("baseline_tol", &ClogMonitorParams::baseline_tol)
+        .def_readwrite("clog_flux_fraction", &ClogMonitorParams::clog_flux_fraction)
+        .def_readwrite("clog_min_steps", &ClogMonitorParams::clog_min_steps)
+        .def_readwrite("require_arch", &ClogMonitorParams::require_arch)
+        .def_readwrite("search_radius", &ClogMonitorParams::search_radius)
+        .def_readwrite("declog_mode", &ClogMonitorParams::declog_mode)
+        .def_readwrite("declog_delay_steps", &ClogMonitorParams::declog_delay_steps)
+        .def_readwrite("declog_steps", &ClogMonitorParams::declog_steps)
+        .def_readwrite("declog_strength", &ClogMonitorParams::declog_strength)
+        .def_readwrite("max_events", &ClogMonitorParams::max_events)
+        .def_readwrite("upstream_window", &ClogMonitorParams::upstream_window)
+        .def_readwrite("flux_output_interval", &ClogMonitorParams::flux_output_interval)
+        .def_readwrite("output_prefix", &ClogMonitorParams::output_prefix);
+
+    py::class_<ClogEvent>(m, "ClogEvent")
+        .def_readonly("id", &ClogEvent::id)
+        .def_readonly("start_step", &ClogEvent::start_step)
+        .def_readonly("detect_step", &ClogEvent::detect_step)
+        .def_readonly("end_step", &ClogEvent::end_step)
+        .def_readonly("avalanche_size", &ClogEvent::avalanche_size)
+        .def_readonly("arch_size", &ClogEvent::arch_size)
+        .def_readonly("arch_capsules", &ClogEvent::arch_capsules)
+        .def_readonly("arch_bonds", &ClogEvent::arch_bonds)
+        .def_readonly("phi_local", &ClogEvent::phi_local)
+        .def_readonly("q_ratio", &ClogEvent::q_ratio)
+        .def_readonly("declogged", &ClogEvent::declogged);
+
+    py::class_<ClogMonitor>(m, "ClogMonitor")
+        .def("events", &ClogMonitor::events, py::return_value_policy::reference_internal)
+        .def("state", [](const ClogMonitor& c) { return static_cast<int>(c.state()); })
+        .def("lastFlux", &ClogMonitor::lastFlux)
+        .def("lastFluxRatio", &ClogMonitor::lastFluxRatio)
+        .def("baselineFlux", &ClogMonitor::baselineFlux)
+        .def("setBaselineFlux", &ClogMonitor::setBaselineFlux, py::arg("q0"))
+        .def("totalPassages", &ClogMonitor::totalPassages)
+        .def("passagesSinceLastClog", &ClogMonitor::passagesSinceLastClog)
+        .def("lastArch", &ClogMonitor::lastArch, py::return_value_policy::reference_internal)
+        .def("lastPhiLocal", &ClogMonitor::lastPhiLocal)
+        .def("flush", &ClogMonitor::flush);
 
     // ═══════════════════════════════════════════════════════════════
     //  Insertion submodule (Phase 2)

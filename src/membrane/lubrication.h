@@ -1,6 +1,9 @@
 #pragma once
 #include "../core/types.h"
 #include "../core/parameters.h"
+#include "../geometry/obstacle.h"
+#include <memory>
+#include <vector>
 
 namespace softflow {
 
@@ -24,12 +27,19 @@ public:
     /// Compute lubrication corrections between all close capsule pairs
     /// and between capsules and walls.
     void computeAll(CapsuleSystem& capsules, int ny, int periodic_nx);
+    /// v1.2: obstacles for capsule-obstacle squeeze films (static surfaces).
+    void setObstacles(const std::vector<std::shared_ptr<Obstacle>>& obs, bool enabled) {
+        obstacles_ = obs; obstacle_lub_ = enabled;
+    }
 
 private:
     Real h_threshold_;  // max gap for correction
     Real h_min_;        // regularization cutoff
     Real mu_;           // dynamic viscosity = rho * nu
     Real xi_max_;       // explicit-stability cap on F/V
+    std::vector<std::shared_ptr<Obstacle>> obstacles_;
+    bool obstacle_lub_ = false;
+    void computeObstacleLubrication(CapsuleSystem& capsules);
 
     Real friction(Real a_eff, Real h) const;
 

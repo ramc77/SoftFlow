@@ -4,6 +4,9 @@
 #include <fstream>
 #include <cstring>
 #include <iostream>
+#include <sstream>
+#include <algorithm>
+#include <cstdint>
 
 namespace softflow {
 
@@ -67,6 +70,12 @@ static bool readVal(std::ifstream& in, T& val) {
     return in.good();
 }
 
+static void writeString(std::ofstream& out, const std::string& str) {
+    const uint64_t n = str.size();
+    writeVal(out, n);
+    out.write(str.data(), static_cast<std::streamsize>(n));
+}
+
 template<typename T>
 static bool readArray(std::ifstream& in, T* data, size_t count) {
     in.read(reinterpret_cast<char*>(data), count * sizeof(T));
@@ -90,7 +99,7 @@ bool Checkpoint::save(const Simulation& sim, const std::string& filename) {
 
     // ── Header ──
     out.write("SFCK", 4);
-    int version = 4;
+    int version = 5;
     writeVal(out, version);
     writeVal(out, step);
     writeVal(out, nx);
@@ -141,6 +150,11 @@ bool Checkpoint::save(const Simulation& sim, const std::string& filename) {
         writeVal(out, rarea);
         writeVal(out, rperim);
         writeVal(out, pnx);
+        // v5: Kelvin-Voigt history (needed for bit-exact restarts)
+        const auto& pl = cap.prevLengths();
+        int has_prev = cap.hasPrevLengths() ? 1 : 0;
+        writeVal(out, has_prev);
+        writeArray(out, pl.data(), pl.size());
     }
 
     // ── Adhesion bonds ──
@@ -150,10 +164,9 @@ bool Checkpoint::save(const Simulation& sim, const std::string& filename) {
         int nbonds = static_cast<int>(bonds.size());
         writeVal(out, nbonds);
         for (const auto& b : bonds) {
-            writeVal(out, b.capsule_i);
-            writeVal(out, b.node_i);
-            writeVal(out, b.capsule_j);
-            writeVal(out, b.node_j);
+            int ak = static_cast<int>(b.a.kind), bk = static_cast<int>(b.b.kind);
+            writeVal(out, ak); writeVal(out, b.a.index); writeVal(out, b.a.site);
+            writeVal(out, bk); writeVal(out, b.b.index); writeVal(out, b.b.site);
             writeVal(out, b.rest_length);
             writeVal(out, b.current_force);
         }
@@ -162,7 +175,6 @@ bool Checkpoint::save(const Simulation& sim, const std::string& filename) {
         writeVal(out, nbonds);
     }
 
-    // ── Scalar transport state ──
     const AdvectionDiffusion* ad = sim.advectionDiffusion();
     int has_scalar = (ad != nullptr) ? 1 : 0;
     writeVal(out, has_scalar);
@@ -189,6 +201,42 @@ bool Checkpoint::save(const Simulation& sim, const std::string& filename) {
             writeArray(out, ad->gammaData(), n_gamma);
     }
 
+    // ── v5 extras: random streams, contact history, monitor state ──
+    writeString(out, sim.rngRegistry().serialize());
+    {
+        std::ostringstream os;
+        if (adh) os << adh->rng();
+        writeString(out, os.str());
+    }
+    {
+        const auto& hist = sim.repulsion().history();
+        int nh = static_cast<int>(hist.size());
+        writeVal(out, nh);
+        int stamp = sim.repulsion().stamp();
+        writeVal(out, stamp);
+        for (const auto& h : hist) {
+            // Sorted keys: the file does not depend on hash-map order.
+            std::vector<std::pair<uint64_t, Vec2d>> items;
+            for (const auto& kv : h) items.push_back({kv.first, kv.second.xi});
+            std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            uint64_t n = items.size();
+            writeVal(out, n);
+            for (const auto& it : items) { writeVal(out, it.first); writeVal(out, it.second.x); writeVal(out, it.second.y); }
+        }
+    }
+    {
+        auto rngs = const_cast<Simulation&>(sim).dynamicInserterRngs();
+        int n = static_cast<int>(rngs.size());
+        writeVal(out, n);
+        for (auto* r : rngs) { std::ostringstream os; os << *r; writeString(out, os.str()); }
+    }
+    {
+        const auto* mon = sim.clogMonitor();
+        int has = mon ? 1 : 0;
+        writeVal(out, has);
+        if (mon) writeString(out, mon->serializeState());
+    }
+
     out.close();
     std::cout << "Checkpoint saved: step " << step << ", " << ncaps
               << " capsules" << (has_scalar ? ", scalar state (v4)" : "") << " → " << filename << std::endl;
@@ -212,9 +260,17 @@ bool Checkpoint::load(Simulation& sim, const std::string& filename) {
 
     int version;
     readVal(in, version);
-    if (version < 2 || version > 4) {
+    if (version < 2 || version > 5) {
         std::cerr << "Checkpoint: unsupported version " << version
-                  << " (expected 2, 3, or 4)\n";
+                  << " (expected 2 to 5)\n";
+        return false;
+    }
+    if (version < 5 && sim.adhesion()) {
+        // v1.1 bonds lived on membrane nodes and the adhesion random stream
+        // was not saved: such a restart cannot reproduce the run.
+        std::cerr << "Checkpoint: version " << version << " files cannot restart an "
+                     "adhesion run in v1.2 (node-based bonds, no RNG state). Restart from "
+                     "a v5 checkpoint or from t = 0.\n";
         return false;
     }
     if (version == 2) {
@@ -294,27 +350,46 @@ bool Checkpoint::load(Simulation& sim, const std::string& filename) {
         readVal(in, dummy_area);
         readVal(in, dummy_perim);
         readVal(in, dummy_pnx);
+        if (version >= 5) {
+            int has_prev = 0;
+            readVal(in, has_prev);
+            std::vector<Real> pl(nn);
+            readArray(in, pl.data(), pl.size());
+            cap.setPrevLengths(pl, has_prev != 0);
+        }
     }
 
     // ── Restore adhesion bonds ──
     int nbonds;
     readVal(in, nbonds);
     auto* adh = sim.adhesion();
-    if (adh && nbonds > 0) {
-        auto& bonds = adh->getBondsMutable();
-        bonds.clear();
-        bonds.resize(nbonds);
+    if (adh) adh->getBondsMutable().clear();   // never keep stale bonds (v1.1 kept them when nbonds == 0)
+    if (version >= 5) {
+        std::vector<Bond> bonds(nbonds);
+        for (auto& b : bonds) {
+            int ak = 0, bk = 0;
+            readVal(in, ak); readVal(in, b.a.index); readVal(in, b.a.site);
+            readVal(in, bk); readVal(in, b.b.index); readVal(in, b.b.site);
+            b.a.kind = static_cast<AnchorKind>(ak);
+            b.b.kind = static_cast<AnchorKind>(bk);
+            readVal(in, b.rest_length);
+            readVal(in, b.current_force);
+        }
+        if (adh) {
+            adh->getBondsMutable() = bonds;
+            adh->syncAfterExternalChange(sim.capsules(), sim.wallYBottom(), sim.wallYTop(),
+                                         sim.periodicNx(), params.nx);
+        } else if (nbonds > 0) {
+            std::cerr << "Checkpoint: file has bonds but adhesion is off; bonds ignored\n";
+        }
+    } else {
+        // v2-v4 legacy bond records (only reachable without adhesion).
         for (int b = 0; b < nbonds; ++b) {
-            readVal(in, bonds[b].capsule_i);
-            readVal(in, bonds[b].node_i);
-            readVal(in, bonds[b].capsule_j);
-            readVal(in, bonds[b].node_j);
-            readVal(in, bonds[b].rest_length);
-            readVal(in, bonds[b].current_force);
+            int i4[4]; Real r2[2];
+            readArray(in, i4, 4); readArray(in, r2, 2);
         }
     }
 
-    // ── Restore scalar transport state (version 3 only) ──
     if (version >= 3) {
         int has_scalar = 0;
         readVal(in, has_scalar);
@@ -359,6 +434,61 @@ bool Checkpoint::load(Simulation& sim, const std::string& filename) {
         } else if (has_scalar && !ad) {
             std::cerr << "Checkpoint: file contains scalar state but sim has no "
                          "scalar solver — scalar state will be ignored\n";
+        }
+    }
+
+    if (version >= 5) {
+        auto readString = [&](std::string& str) {
+            uint64_t n = 0;
+            if (!readVal(in, n)) return false;
+            str.assign(n, '\0');
+            in.read(&str[0], static_cast<std::streamsize>(n));
+            return static_cast<bool>(in);
+        };
+        std::string reg, adh_rng;
+        readString(reg);
+        sim.rngRegistry().deserialize(reg);
+        readString(adh_rng);
+        if (adh && !adh_rng.empty()) {
+            std::istringstream is(adh_rng);
+            std::mt19937_64 r;
+            is >> r;
+            adh->setRng(r);
+        }
+        int nh = 0, stamp = 0;
+        readVal(in, nh);
+        readVal(in, stamp);
+        auto& hist = sim.repulsion().historyMutable();
+        hist.assign(nh, {});
+        for (int c = 0; c < nh; ++c) {
+            uint64_t n = 0;
+            readVal(in, n);
+            for (uint64_t i = 0; i < n; ++i) {
+                uint64_t key; Real x, y;
+                readVal(in, key); readVal(in, x); readVal(in, y);
+                RepulsionForce::Spring sp; sp.xi = {x, y}; sp.stamp = stamp;
+                hist[c][key] = sp;
+            }
+        }
+        sim.repulsion().setStamp(stamp);
+        int nrng = 0;
+        readVal(in, nrng);
+        auto rngs = sim.dynamicInserterRngs();
+        for (int i = 0; i < nrng; ++i) {
+            std::string st;
+            readString(st);
+            if (i < static_cast<int>(rngs.size())) { std::istringstream is(st); is >> *rngs[i]; }
+        }
+        int has_mon = 0;
+        readVal(in, has_mon);
+        if (has_mon) {
+            std::string st;
+            readString(st);
+            if (sim.clogMonitor()) sim.clogMonitor()->deserializeState(st);
+        }
+        if (!in) {
+            std::cerr << "Checkpoint: truncated v5 extras in " << filename << "\n";
+            return false;
         }
     }
 

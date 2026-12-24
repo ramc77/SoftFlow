@@ -59,7 +59,7 @@ void ViscosityField::update(const CapsuleSystem& capsules) {
     // One pass per capsule over the lattice nodes of its bounding box
     // (cost ~ sum of capsule areas, independent of the domain size).
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic)
+    #pragma omp parallel for schedule(static)
 #endif
     for (int c = 0; c < ncaps; ++c) {
         const auto& cap = capsules[c];

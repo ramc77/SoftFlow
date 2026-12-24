@@ -185,6 +185,10 @@ class SoftFlowSimulation:
         # Interactions
         self._interactions: dict = {}
 
+        # v1.2: seed, clog monitor
+        self._seed: Optional[int] = None
+        self._clog_config: dict = {}
+
         # Timestep
         self._dt: float = 1.0
 
@@ -743,6 +747,11 @@ class SoftFlowSimulation:
             gives restitution < 1) and ``friction_coeff`` (Coulomb mu;
             tangential force capped at mu*|F_normal|). Applied to inter-capsule,
             wall, and obstacle contacts.
+            v1.2 static friction: ``friction_model`` (``"cundall_strack"``,
+            default, tangential spring with contact history, or ``"kinetic"``,
+            the v1.1 law), ``static_friction_coeff`` (mu_s, default = mu),
+            ``tangential_stiffness`` (k_t, default 2/7 of the normal
+            stiffness) and ``tangential_damping``.
         """
         valid_pairs = ("particle-particle", "particle-wall", "particle-obstacle")
         if pair not in valid_pairs:
@@ -753,6 +762,105 @@ class SoftFlowSimulation:
     # ══════════════════════════════════════════════════════════
     # 7. Advanced physics modules
     # ══════════════════════════════════════════════════════════
+
+    def seed(self, value: int) -> "SoftFlowSimulation":
+        """Set the master random seed (v1.2).
+
+        Every random stream (adhesion, insertion, ...) derives from this one
+        seed, and its state is saved in checkpoints, so a run with the same
+        seed and the same build reproduces exactly (also for a different
+        number of OpenMP threads). Without a seed SoftFlow draws one from the
+        operating system and records it in ``config/run_manifest.json``.
+        """
+        if int(value) <= 0:
+            raise ValueError("seed must be a positive integer")
+        self._seed = int(value)
+        return self
+
+    def clog_monitor(
+        self,
+        throat_x: float,
+        throat_y: tuple,
+        surfaces: tuple = (-1, -2),
+        *,
+        baseline_flux: float = 0.0,
+        clog_flux_fraction: float = 0.05,
+        clog_min_steps: int = 2000,
+        require_arch: bool = True,
+        contact_tol: float = -1.0,
+        declog: str = "body_force",
+        declog_strength: float = -1.0,
+        declog_steps: int = 2000,
+        declog_delay_steps: int = 0,
+        max_events: int = 0,
+        interval: int = 1,
+        flux_output_interval: int = 100,
+        upstream_window: float = -1.0,
+        output_prefix: str = "clog",
+    ) -> "SoftFlowSimulation":
+        """Watch a throat for clogs and passages (v1.2, C++ ``ClogMonitor``).
+
+        Parameters
+        ----------
+        throat_x : float
+            x position of the throat plane.
+        throat_y : (float, float)
+            Open aperture of the throat, ``(y0, y1)``.
+        surfaces : (int, int)
+            The two surfaces an arch must touch: obstacle index ``k >= 0``,
+            ``-1`` bottom wall, ``-2`` top wall. Obstacle indices follow the
+            order of ``obstacle()`` calls.
+        baseline_flux : float
+            Q0. ``0`` (default) runs a particle-free fluid solve with the same
+            geometry and driving at ``initialize()``.
+        clog_flux_fraction, clog_min_steps : float, int
+            A clog is ``Q/Q0 < clog_flux_fraction`` (plus an arch, if
+            ``require_arch``) for at least ``clog_min_steps`` steps.
+        declog : str
+            ``"none"`` (wait for spontaneous unclogging), ``"body_force"``,
+            ``"gravity"`` or ``"both"``: which driving force is multiplied by
+            ``declog_strength`` for ``declog_steps`` steps after each clog.
+            The same pulse is used at every parameter point.
+
+        Output: ``<output>/<prefix>_events.csv``, ``_passages.csv``,
+        ``_flux.csv``. Analyse with :mod:`pysoftflow.analysis.clogging`.
+        """
+        modes = {"none": 0, "body_force": 1, "gravity": 2, "both": 3}
+        if declog not in modes:
+            raise ValueError(f"declog must be one of {list(modes)}")
+        self._clog_config = dict(
+            throat_x=float(throat_x), throat_y0=float(throat_y[0]), throat_y1=float(throat_y[1]),
+            surface_a=int(surfaces[0]), surface_b=int(surfaces[1]),
+            baseline_flux=baseline_flux, clog_flux_fraction=clog_flux_fraction,
+            clog_min_steps=clog_min_steps, require_arch=require_arch, contact_tol=contact_tol,
+            declog_mode=modes[declog], declog_strength=declog_strength, declog_steps=declog_steps,
+            declog_delay_steps=declog_delay_steps, max_events=max_events, interval=interval,
+            flux_output_interval=flux_output_interval, upstream_window=upstream_window,
+            output_prefix=output_prefix,
+        )
+        return self
+
+    def clog_events(self) -> list:
+        """Clog events recorded so far (list of dicts)."""
+        self._ensure_initialized()
+        mon = self._core.clogMonitor()
+        if mon is None:
+            return []
+        out = []
+        for e in mon.events():
+            out.append(dict(id=e.id, start_step=e.start_step, detect_step=e.detect_step,
+                            end_step=e.end_step, avalanche_size=e.avalanche_size,
+                            arch_size=e.arch_size, arch_capsules=list(e.arch_capsules),
+                            arch_bonds=e.arch_bonds, phi_local=e.phi_local,
+                            q_ratio=e.q_ratio, declogged=e.declogged))
+        return out
+
+    def groups(self) -> dict:
+        """Dimensionless groups of the running set-up (v1.2, from C++):
+        Re and Ma at channel and throat, compressibility 3|F|Lx/rho0, Ca,
+        Damkoehler Da = k_on d / U, Bell ratio mu U / F_crit, w/d."""
+        self._ensure_initialized()
+        return dict(self._core.dimensionlessGroups())
 
     def lubrication(
         self,
@@ -806,8 +914,31 @@ class SoftFlowSimulation:
         adhesion_matrix=None,
         pairs: Optional[list] = None,
         wall_types: Optional[list] = None,
+        receptor_spacing: float = 1.0,
+        max_bonds_per_receptor: int = 1,
+        max_bonds_per_ligand: int = 1,
+        tension_only: bool = True,
+        obstacle_adhesion: bool = False,
+        obstacle_ligand_spacing: float = 2.0,
+        obstacle_k_on: float = -1.0,
+        obstacle_k_off: float = -1.0,
+        obstacle_k_bond: float = -1.0,
+        adhesive_obstacles: Optional[list] = None,
+        wall_k_off_catch: float = -1.0,
+        wall_k_off_slip: float = -1.0,
     ) -> "SoftFlowSimulation":
         """Enable cell adhesion model.
+
+        **v1.2: surface densities.** Receptors sit every ``receptor_spacing``
+        (arc length) on the rest membrane, ligands every
+        ``wall_receptor_spacing`` on walls and ``obstacle_ligand_spacing``
+        on obstacles; each receptor / ligand holds at most
+        ``max_bonds_per_receptor`` / ``max_bonds_per_ligand`` bonds. Bond
+        density no longer depends on the number of membrane nodes.
+        ``max_bonds_per_node`` is ignored (kept for old scripts). Bonds are
+        tension-only unless ``tension_only=False``. ``obstacle_adhesion``
+        adds ligands on obstacles (all, or the indices in
+        ``adhesive_obstacles``); ``obstacle_k_*`` < 0 use the wall values.
 
         ``pairs`` restricts cell-cell bonds to the listed type-name pairs,
         e.g. ``pairs=[("ctc", "ctc"), ("ctc", "platelet")]`` (default: every
@@ -885,6 +1016,18 @@ class SoftFlowSimulation:
             "adhesion_matrix": adhesion_matrix,
             "pairs": pairs,
             "wall_types": wall_types,
+            "receptor_spacing": receptor_spacing,
+            "max_bonds_per_receptor": max_bonds_per_receptor,
+            "max_bonds_per_ligand": max_bonds_per_ligand,
+            "tension_only": tension_only,
+            "obstacle_adhesion": obstacle_adhesion,
+            "obstacle_ligand_spacing": obstacle_ligand_spacing,
+            "obstacle_k_on": obstacle_k_on,
+            "obstacle_k_off": obstacle_k_off,
+            "obstacle_k_bond": obstacle_k_bond,
+            "adhesive_obstacles": adhesive_obstacles,
+            "wall_k_off_catch": wall_k_off_catch,
+            "wall_k_off_slip": wall_k_off_slip,
         }
         return self
 
@@ -2583,6 +2726,8 @@ class SoftFlowSimulation:
         p.nx = self._domain["nx"]
         p.ny = self._domain["ny"]
         p.dt = self._dt
+        if self._seed is not None:
+            p.rng_seed = self._seed
 
         # Fluid parameters
         fc = self._fluid_config
@@ -2668,6 +2813,13 @@ class SoftFlowSimulation:
                     # DEM-style dissipative/frictional contact (Path A).
                     rp.damping_normal = inter.get("damping_normal", rp.damping_normal)
                     rp.friction_coeff = inter.get("friction_coeff", rp.friction_coeff)
+                    fm = inter.get("friction_model", "cundall_strack")
+                    if fm not in ("cundall_strack", "kinetic"):
+                        raise ValueError("friction_model must be 'cundall_strack' or 'kinetic'")
+                    rp.friction_model = 1 if fm == "cundall_strack" else 0
+                    rp.static_friction_coeff = inter.get("static_friction_coeff", rp.static_friction_coeff)
+                    rp.tangential_stiffness = inter.get("tangential_stiffness", rp.tangential_stiffness)
+                    rp.tangential_damping = inter.get("tangential_damping", rp.tangential_damping)
         p.repulsion = rp
 
         # Lubrication
@@ -2689,7 +2841,20 @@ class SoftFlowSimulation:
             ap.k_bond = self._adhesion_config.get("k_bond", 0.05)
             ap.d_bond = self._adhesion_config.get("d_bond", 2.0)
             ap.F_crit = self._adhesion_config.get("F_crit", 0.01)
-            ap.max_bonds_per_node = self._adhesion_config.get("max_bonds_per_node", 3)
+            ac = self._adhesion_config
+            ap.receptor_spacing = ac.get("receptor_spacing", 1.0)
+            ap.max_bonds_per_receptor = ac.get("max_bonds_per_receptor", 1)
+            ap.max_bonds_per_ligand = ac.get("max_bonds_per_ligand", 1)
+            ap.tension_only = ac.get("tension_only", True)
+            ap.obstacle_adhesion = ac.get("obstacle_adhesion", False)
+            ap.obstacle_ligand_spacing = ac.get("obstacle_ligand_spacing", 2.0)
+            ap.obstacle_k_on = ac.get("obstacle_k_on", -1.0)
+            ap.obstacle_k_off = ac.get("obstacle_k_off", -1.0)
+            ap.obstacle_k_bond = ac.get("obstacle_k_bond", -1.0)
+            if ac.get("adhesive_obstacles") is not None:
+                ap.adhesive_obstacles = list(ac["adhesive_obstacles"])
+            ap.wall_k_off_catch = ac.get("wall_k_off_catch", -1.0)
+            ap.wall_k_off_slip = ac.get("wall_k_off_slip", -1.0)
             # Wall adhesion
             ap.wall_adhesion = self._adhesion_config.get("wall_adhesion", False)
             ap.wall_k_on = self._adhesion_config.get("wall_k_on", 0.001)
@@ -2881,6 +3046,13 @@ class SoftFlowSimulation:
                 self._core.setEmptyRegion(
                     reg["x0"], reg["y0"], reg["x1"], reg["y1"]
                 )
+
+        # v1.2 clog monitor (before initialize: it needs the particle-free baseline)
+        if self._clog_config:
+            cm = _sc.ClogMonitorParams()
+            for k, v in self._clog_config.items():
+                setattr(cm, k, v)
+            self._core.enableClogMonitor(cm)
 
         # Initialize the C++ simulation
         self._core.initialize()

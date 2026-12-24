@@ -58,6 +58,12 @@ public:
         return {dx / d, dy / d};
     }
 
+    Real perimeter() const override { return 2.0 * ((x1_ - x0_) + (y1_ - y0_)); }
+    std::vector<Vec2d> surfacePoints(Real spacing) const override {
+        const std::vector<Vec2d> v{{x0_, y0_}, {x1_, y0_}, {x1_, y1_}, {x0_, y1_}};
+        return samplePolyline(v, spacing);
+    }
+
     Real getX0() const { return x0_; }
     Real getY0() const { return y0_; }
     Real getX1() const { return x1_; }

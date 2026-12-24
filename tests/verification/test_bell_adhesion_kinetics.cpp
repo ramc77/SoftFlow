@@ -72,23 +72,31 @@ PairsSetup buildPairs(int N_pairs, Real R, Real gap) {
 
 // For each pair (capsule_index 2p and 2p+1), find the (ni, nj) with the
 // smallest centre-to-centre distance and push a Bond into the model.
-void seedBonds(AdhesionModel& adh, const CapsuleSystem& caps, Real rest_length) {
+void seedBonds(AdhesionModel& adh, const CapsuleSystem& caps, Real stretch, int ny) {
+    // v1.2: bonds live on receptor sites. Bond the closest receptor pair of
+    // each capsule pair with rest length = (current gap - stretch), so every
+    // bond carries exactly F = k_bond * stretch.
     auto& bonds = adh.getBondsMutable();
     bonds.clear();
     int ncaps = caps.numCapsules();
     for (int p = 0; 2 * p + 1 < ncaps; ++p) {
-        const Capsule& ci = caps[2 * p];
-        const Capsule& cj = caps[2 * p + 1];
+        const auto ri = adh.receptorPositions(caps, 2 * p);
+        const auto rj = adh.receptorPositions(caps, 2 * p + 1);
         Real best = 1e30;
         int  bi = 0, bj = 0;
-        for (int ni = 0; ni < ci.numNodes(); ++ni) {
-            for (int nj = 0; nj < cj.numNodes(); ++nj) {
-                Real d = (cj.nodePosition(nj) - ci.nodePosition(ni)).norm();
-                if (d < best) { best = d; bi = ni; bj = nj; }
+        for (int a = 0; a < static_cast<int>(ri.size()); ++a)
+            for (int b = 0; b < static_cast<int>(rj.size()); ++b) {
+                Real d = (rj[b] - ri[a]).norm();
+                if (d < best) { best = d; bi = a; bj = b; }
             }
-        }
-        bonds.push_back({2 * p, bi, 2 * p + 1, bj, rest_length, 0.0});
+        Bond bd;
+        bd.a = {AnchorKind::Capsule, 2 * p, bi};
+        bd.b = {AnchorKind::Capsule, 2 * p + 1, bj};
+        bd.rest_length = std::max(best - stretch, Real(0.0));
+        bd.current_force = 0.0;
+        bonds.push_back(bd);
     }
+    adh.syncAfterExternalChange(caps, 0.5, ny - 1.5, 0, 0);
 }
 
 // Repeatedly call AdhesionModel::update for `n_steps`. Capsules are held
@@ -141,7 +149,6 @@ TEST_CASE("Bell adhesion: bond survival decays as exp(-k_off(F) * t)") {
     ap.k_bond               = 1.0;                // bond spring stiffness
     ap.d_bond               = 2.0;
     ap.F_crit               = 0.05;
-    ap.max_bonds_per_node   = 4;
     ap.use_catch_slip       = false;
     ap.wall_adhesion        = false;
 
@@ -162,15 +169,13 @@ TEST_CASE("Bell adhesion: bond survival decays as exp(-k_off(F) * t)") {
         // Choose stretch so that k_bond*(d - rest_length) = F.
         Real stretch = F / ap.k_bond;       // bond extension to give force F
         Real gap     = 0.4;                 // facing-node gap (< d_bond)
-        Real rest_length = gap - stretch;   // so current = rest + stretch
-        if (rest_length < 0.0) rest_length = 0.05;     // floor
-        // current_force = k_bond * (gap - rest_length)
-        Real F_applied = ap.k_bond * (gap - rest_length);
+        // current_force = k_bond * stretch (receptor gap - rest length)
+        Real F_applied = ap.k_bond * stretch;
         INFO("F_target = " << F << ", F_applied = " << F_applied);
 
         PairsSetup s   = buildPairs(N_pairs, R, gap);
         AdhesionModel adh(ap, /*seed=*/ 12345 + static_cast<unsigned>(F * 1000));
-        seedBonds(adh, s.caps, rest_length);
+        seedBonds(adh, s.caps, stretch, ny);
 
         std::vector<int> hist = runDecay(adh, s.caps, n_steps, dt, ny, 0);
 
@@ -219,7 +224,6 @@ TEST_CASE("Bell adhesion: catch-slip lifetime is non-monotonic in F") {
     ap.k_bond               = 1.0;            // higher stiffness so F up to ~0.25 fits in
                                               // gap ∈ [0, d_bond] without floor-clipping
     ap.d_bond               = 2.0;
-    ap.max_bonds_per_node   = 4;
     ap.use_catch_slip       = true;
     ap.k_off_catch          = 0.5;
     ap.k_off_slip           = 0.005;
@@ -240,13 +244,12 @@ TEST_CASE("Bell adhesion: catch-slip lifetime is non-monotonic in F") {
     // regime), and well above the optimum (in the slip regime).
     auto measure_rate = [&](Real F_target, unsigned seed) {
         Real gap          = 0.5;
-        Real rest_length  = gap - F_target / ap.k_bond;
-        REQUIRE(rest_length > 0.01);     // catch the floor-clipping mistake
-        Real F_app = ap.k_bond * (gap - rest_length);
+        const Real stretch = F_target / ap.k_bond;
+        Real F_app = ap.k_bond * stretch;
 
         PairsSetup s = buildPairs(N_pairs, R, gap);
         AdhesionModel adh(ap, /*seed=*/seed);
-        seedBonds(adh, s.caps, rest_length);
+        seedBonds(adh, s.caps, stretch, ny);
         std::vector<int> hist = runDecay(adh, s.caps, n_steps, dt, ny, 0);
         return std::pair<Real, Real>{F_app, fitDecayRate(hist)};
     };

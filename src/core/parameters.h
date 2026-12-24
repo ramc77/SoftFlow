@@ -63,7 +63,16 @@ struct FluidParams {
     // MRT collision (Lallemand & Luo, Phys. Rev. E 61, 2000)
     Real mrt_se = 1.4;       // energy mode relaxation rate
     Real mrt_s_eps = 1.4;    // energy-squared mode relaxation rate
-    Real mrt_sq = 1.4;       // energy-flux mode relaxation rate
+    Real mrt_sq = 1.4;       // energy-flux mode relaxation rate (used only if mrt_lambda <= 0)
+    // v1.2: TRT "magic" parameter for the odd (energy-flux) MRT modes,
+    //   Lambda = (1/s_nu - 1/2)(1/s_q - 1/2).
+    // With Lambda fixed, the steady solution (and therefore the effective
+    // wall position of bounce-back, half-way or Bouzidi) no longer depends
+    // on tau (Ginzburg, Verhaeghe & d'Humieres, Commun. Comput. Phys. 3,
+    // 427 (2008)). Lambda = 3/16 places the half-way bounce-back wall exactly
+    // for Poiseuille flow. s_q is computed per node (also for local tau).
+    // Set mrt_lambda <= 0 to restore the v1.1 behaviour (fixed mrt_sq).
+    Real mrt_lambda = 3.0 / 16.0;
 
     // Viscosity contrast (spatially varying tau)
     bool viscosity_contrast = false;
@@ -92,9 +101,12 @@ struct FluidParams {
     Real top_wall_velocity = 0.0;    // moving top wall (Couette)
     Real bottom_wall_velocity = 0.0; // moving bottom wall
     bool use_interpolated_bb = false; // Bouzidi interpolated bounce-back
-    bool use_pressure_bc = false;     // pressure (density) inlet/outlet
-    Real inlet_pressure = 1.0;       // inlet density for pressure BC
-    Real outlet_pressure = 1.0;      // outlet density for pressure BC
+    // NOT IMPLEMENTED in any solver (v1.1 and v1.2). Kept only so old
+    // scripts still load; since v1.2 Simulation throws if any of the three
+    // is changed from its default, instead of silently ignoring it.
+    bool use_pressure_bc = false;
+    Real inlet_pressure = 1.0;
+    Real outlet_pressure = 1.0;
     bool use_open_boundary = false;   // convective outlet BC
 };
 
@@ -177,6 +189,23 @@ struct RepulsionParams {
     // Coulomb friction, regularised by the sliding direction).
     //   Ref: Cundall & Strack (1979); Coulomb friction.
     Real friction_coeff = 0.0;
+
+    // --- v1.2: static friction (tangential spring with contact history) ---
+    // friction_model = CUNDALL_STRACK (default): each contact carries a
+    // tangential spring xi, integrated from the tangential relative velocity
+    // and rotated into the current tangent plane; F_t = -k_t xi - gamma_t v_t,
+    // capped by the Coulomb limit. While |F_t| < mu_s F_n the contact sticks
+    // (static friction, holds arches at rest); once exceeded it slides with
+    // |F_t| = mu F_n and xi is reset to the slip surface.
+    //   Refs: Cundall & Strack, Geotechnique 29, 47 (1979);
+    //         Luding, Granular Matter 10, 235 (2008).
+    // friction_model = KINETIC restores the v1.1 velocity-only friction.
+    int  friction_model = 1;          // 0 = KINETIC (v1.1), 1 = CUNDALL_STRACK
+    Real static_friction_coeff = -1.0; // mu_s; < 0 means mu_s = friction_coeff
+    Real tangential_stiffness = -1.0;  // k_t; < 0 means k_t = (2/7) k_n,
+                                       // k_n = power*epsilon/sigma (slope of the
+                                       // repulsion at r = sigma)
+    Real tangential_damping = 0.0;     // gamma_t (tangential dashpot)
 };
 
 struct LubricationParams {
@@ -186,6 +215,8 @@ struct LubricationParams {
     Real xi_max = 1.0;       // cap on the friction coefficient F/V (lattice units).
                              // The force is integrated explicitly, so F/V must stay
                              // below ~2 for stability; this is a numerical limit.
+    bool obstacle_lubrication = true;  // v1.2: also capsule-obstacle gaps
+                                       // (closest node per obstacle, via signedDistance)
 };
 
 struct AdhesionParams {
@@ -197,7 +228,26 @@ struct AdhesionParams {
     Real k_bond = 0.05;      // bond spring constant
     Real d_bond = 2.0;       // max distance for bond formation
     Real F_crit = 0.01;      // critical force for slip bond
-    int max_bonds_per_node = 3;
+    int max_bonds_per_node = 3;  // DEPRECATED in v1.2 (ignored, warns if changed):
+                                 // bonds now live on receptor sites, see below.
+
+    // --- v1.2: surface-density adhesion (independent of membrane mesh) ---
+    // Receptors sit at fixed arc-length spacing on the REST membrane contour
+    // (they move with the material, interpolated linearly between the two
+    // nodes of their edge), so the receptor density 1/receptor_spacing does
+    // not change when the membrane is refined. Each receptor carries at most
+    // max_bonds_per_receptor bonds; each wall/obstacle ligand site carries at
+    // most max_bonds_per_ligand. A free receptor with a free partner within
+    // d_bond binds at rate k_on (nearest partner; adhesive-dynamics rule of
+    // Hammer & Apte, Biophys. J. 63, 35 (1992)); bonds break at the Bell or
+    // catch-slip rate of their current tension.
+    Real receptor_spacing = 1.0;
+    int  max_bonds_per_receptor = 1;
+    int  max_bonds_per_ligand = 1;
+    // Bonds are tension-only springs (v1.2 default): a compressed bond
+    // carries no force and its Bell rate uses F = 0. Set false to keep the
+    // v1.1 two-sided spring.
+    bool tension_only = true;
 
     // Catch-slip bond model (Thomas et al., 2008; Pereverzev et al., 2005)
     // Extends Bell model with catch behavior: force initially DECREASES
@@ -215,7 +265,20 @@ struct AdhesionParams {
     Real wall_k_on = 0.001;
     Real wall_k_off = 0.01;
     Real wall_k_bond = 0.05;
-    Real wall_receptor_spacing = 2.0; // spacing between virtual wall receptors
+    Real wall_receptor_spacing = 2.0; // spacing between wall ligand sites
+    // Catch-slip rates for wall (and obstacle) bonds. < 0 = use the
+    // cell-cell values (k_off_catch, k_off_slip). v1.1 ignored the wall
+    // rates in the catch-slip branch.
+    Real wall_k_off_catch = -1.0;
+    Real wall_k_off_slip = -1.0;
+
+    // --- v1.2: obstacle adhesion (ligand sites on obstacle surfaces) ---
+    bool obstacle_adhesion = false;
+    Real obstacle_ligand_spacing = 2.0;
+    Real obstacle_k_on = -1.0;       // < 0 = wall_k_on
+    Real obstacle_k_off = -1.0;      // < 0 = wall_k_off
+    Real obstacle_k_bond = -1.0;     // < 0 = wall_k_bond
+    std::vector<int> adhesive_obstacles; // obstacle indices with ligands (empty = all)
 
     // Capsule types allowed to bind to the wall (empty = all types)
     std::vector<int> wall_types;
@@ -340,6 +403,22 @@ struct SimulationParams {
     Real max_density_deviation = 0.1;  // warn if |rho - rho0| / rho0 > this
     Real max_velocity = 0.1;           // warn if |u| > this (Mach number limit)
     int stability_check_interval = 1000;
+
+    // v1.2 compressibility / Mach checks (checkStability and the manifest):
+    // density change across the box carried by the body force,
+    // drho/rho ~ 3 |F| Lx / rho0, and the throat Mach number when a clog
+    // monitor defines a throat.
+    Real max_compressibility = 0.01;
+    Real max_mach = 0.05;
+    // v1.2: fail loudly. On NaN/Inf the run writes a final checkpoint and a
+    // diagnostic dump and throws std::runtime_error (exit code != 0 in C++
+    // drivers, an exception in Python) instead of carrying on.
+    bool abort_on_nan = true;
+
+    // v1.2: IBM next to solids. When true, the Peskin weights of a marker
+    // whose stencil reaches SOLID nodes are renormalised over the fluid nodes
+    // when spreading, so no force is lost into solids (momentum conserved).
+    bool ibm_wall_renormalization = true;
 
     // Profiling
     bool enable_profiling = true;

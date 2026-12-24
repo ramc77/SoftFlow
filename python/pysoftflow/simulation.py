@@ -345,8 +345,27 @@ class Simulation:
         d_bond: float = 2.0,
         F_crit: float = 0.01,
         max_bonds_per_node: int = 3,
+        *,
+        receptor_spacing: float = 1.0,
+        max_bonds_per_receptor: int = 1,
+        tension_only: bool = True,
+        wall: bool = False,
+        wall_k_on: Optional[float] = None,
+        wall_k_off: Optional[float] = None,
+        wall_ligand_spacing: float = 2.0,
+        obstacles: bool = False,
+        obstacle_ligand_spacing: float = 2.0,
+        adhesion_matrix: Optional[list] = None,
     ) -> "Simulation":
-        """Enable Bell model cell adhesion."""
+        """Enable adhesion (Bell kinetics on receptor/ligand sites, v1.2).
+
+        Receptors are spaced ``receptor_spacing`` apart on each membrane, so
+        the bond density does not depend on the node count. ``wall`` and
+        ``obstacles`` add ligand sites on the walls / obstacle surfaces.
+        Without ``adhesion_matrix`` every capsule type may bond with every
+        type (v1.1 silently formed no capsule-capsule bonds here).
+        ``max_bonds_per_node`` is ignored since v1.2.
+        """
         ap = self._params.adhesion
         ap.enabled = True
         ap.k_on = k_on
@@ -355,8 +374,72 @@ class Simulation:
         ap.d_bond = d_bond
         ap.F_crit = F_crit
         ap.max_bonds_per_node = max_bonds_per_node
+        ap.receptor_spacing = receptor_spacing
+        ap.max_bonds_per_receptor = max_bonds_per_receptor
+        ap.tension_only = tension_only
+        ap.wall_adhesion = wall
+        ap.wall_k_on = k_on if wall_k_on is None else wall_k_on
+        ap.wall_k_off = k_off if wall_k_off is None else wall_k_off
+        ap.wall_receptor_spacing = wall_ligand_spacing
+        ap.obstacle_adhesion = obstacles
+        ap.obstacle_ligand_spacing = obstacle_ligand_spacing
+        self._adhesion_matrix = adhesion_matrix
         self._params.adhesion = ap
         return self
+
+    def set_contact(
+        self,
+        friction: float = 0.0,
+        static_friction: Optional[float] = None,
+        tangential_stiffness: Optional[float] = None,
+        damping_normal: float = 0.0,
+        model: str = "cundall_strack",
+        epsilon: Optional[float] = None,
+        r_cut: Optional[float] = None,
+    ) -> "Simulation":
+        """Contact law between capsules, walls and obstacles (v1.2).
+
+        ``model="cundall_strack"`` (default) gives static friction through a
+        tangential spring with contact history; ``"kinetic"`` is the v1.1
+        sliding-only law.
+        """
+        rp = self._params.repulsion
+        rp.friction_coeff = friction
+        rp.static_friction_coeff = -1.0 if static_friction is None else static_friction
+        rp.tangential_stiffness = -1.0 if tangential_stiffness is None else tangential_stiffness
+        rp.damping_normal = damping_normal
+        rp.friction_model = {"cundall_strack": 1, "kinetic": 0}[model]
+        if epsilon is not None:
+            rp.epsilon = epsilon
+        if r_cut is not None:
+            rp.r_cut = r_cut
+        self._params.repulsion = rp
+        return self
+
+    def set_seed(self, seed: int) -> "Simulation":
+        """Master random seed (every random stream derives from it)."""
+        self._params.rng_seed = int(seed)
+        return self
+
+    def enable_clog_monitor(self, throat_x: float, throat_y: Tuple[float, float],
+                            surfaces: Tuple[int, int] = (-1, -2), **kwargs) -> "Simulation":
+        """C++ clog/passage monitor; keyword arguments are the fields of
+        ``ClogMonitorParams`` (see ``SoftFlowSimulation.clog_monitor``)."""
+        cm = _sc.ClogMonitorParams()
+        cm.throat_x = throat_x
+        cm.throat_y0, cm.throat_y1 = throat_y
+        cm.surface_a, cm.surface_b = surfaces
+        for k, v in kwargs.items():
+            if not hasattr(cm, k):
+                raise AttributeError(f"ClogMonitorParams has no field {k!r}")
+            setattr(cm, k, v)
+        self._clog_params = cm
+        return self
+
+    def groups(self) -> dict:
+        """Dimensionless groups (Re, Ma, Da, Ca, compressibility, w/d)."""
+        self._ensure_initialized()
+        return dict(self._core.dimensionlessGroups())
 
     def enable_scalar_transport(
         self,
@@ -493,6 +576,14 @@ class Simulation:
 
     def initialize(self) -> "Simulation":
         """Build the C++ simulation and initialize all subsystems."""
+        ap = self._params.adhesion
+        if ap.enabled and len(ap.adhesion_matrix) == 0:
+            mat = getattr(self, "_adhesion_matrix", None)
+            if mat is None:
+                ntypes = 1 + max([s.get("capsule_type", 0) for s in self._capsule_specs] or [0])
+                mat = [[True] * ntypes for _ in range(ntypes)]
+            ap.adhesion_matrix = mat
+            self._params.adhesion = ap
         self._core = _sc.Simulation(self._params)
         self._core.setChannelBuilder(self._builder)
 
@@ -520,6 +611,8 @@ class Simulation:
                     spec["capsule_type"],
                 )
 
+        if getattr(self, "_clog_params", None) is not None:
+            self._core.enableClogMonitor(self._clog_params)
         self._core.initialize()
 
         # Apply polygon obstacles

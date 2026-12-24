@@ -15,6 +15,15 @@ public:
     Real signedDistance(Real x, Real y) const override;
     Vec2d nearestPoint(Real x, Real y) const override;
     Vec2d normalAt(Real x, Real y) const override;
+    std::vector<Vec2d> surfacePoints(Real spacing) const override {
+        return samplePolyline(vertices_, spacing);
+    }
+    Real perimeter() const override {
+        Real P = 0.0;
+        for (int i = 0; i < n_verts_; ++i) P += (vertices_[(i + 1) % n_verts_] - vertices_[i]).norm();
+        return P;
+    }
+    const std::vector<Vec2d>& vertices() const { return vertices_; }
 
 private:
     std::vector<Vec2d> vertices_;
