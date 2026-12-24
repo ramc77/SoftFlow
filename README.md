@@ -117,11 +117,15 @@ the version you used. Full list: [`docs/clogging.md`](docs/clogging.md) and
 | v1.1 | `git checkout v1.1` |
 | v1.0 (first release) | `git checkout v1.0` |
 
-To upgrade an existing copy:
+To upgrade an existing copy to the latest version (v2.0):
 
 ```bash
-git fetch --tags && git checkout v1.2 && pip install -e ".[dev]"
+git fetch --tags && git checkout main && git pull && pip install -e ".[dev]"
 ```
+
+To stay on an earlier release, check out its tag instead, for example
+`git checkout v1.2`. The quasi-2D mode is off unless you call
+`sim.quasi2d(...)`, so v1.2 scripts run unchanged on v2.0.
 
 ---
 
