@@ -295,6 +295,16 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("adaptive_switching", &MLParams::adaptive_switching)
         .def_readwrite("validation_interval", &MLParams::validation_interval);
 
+    py::class_<Quasi2DParams>(m, "Quasi2DParams")
+        .def(py::init<>())
+        .def_readwrite("enabled", &Quasi2DParams::enabled)
+        .def_readwrite("gap", &Quasi2DParams::gap)
+        .def_readwrite("friction_coeff", &Quasi2DParams::friction_coeff)
+        .def_readwrite("gap_inertia", &Quasi2DParams::gap_inertia)
+        .def_readwrite("plate_film", &Quasi2DParams::plate_film)
+        .def_readwrite("plate_film_max_coeff", &Quasi2DParams::plate_film_max_coeff)
+        .def_readwrite("keep_2d_lubrication", &Quasi2DParams::keep_2d_lubrication);
+
     py::class_<SimulationParams>(m, "SimulationParams")
         .def(py::init<>())
         .def_readwrite("nx", &SimulationParams::nx)
@@ -311,6 +321,7 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("scalar", &SimulationParams::scalar)
         .def_readwrite("shan_chen", &SimulationParams::shan_chen)
         .def_readwrite("ml", &SimulationParams::ml)
+        .def_readwrite("quasi2d", &SimulationParams::quasi2d)
         .def_readwrite("output_dir", &SimulationParams::output_dir)
         .def_readwrite("output_format", &SimulationParams::output_format)
         .def_readwrite("checkpoint_interval", &SimulationParams::checkpoint_interval)
@@ -1052,9 +1063,12 @@ PYBIND11_MODULE(softflow_core, m) {
             d["Ma_max"] = g.Ma_max; d["compressibility"] = g.compressibility; d["Ca"] = g.Ca;
             d["Da"] = g.Da; d["bell_ratio"] = g.bell_ratio; d["w_over_d"] = g.w_over_d;
             d["w_over_d_eff"] = g.w_over_d_eff;
+            d["gap"] = g.gap; d["brinkman_length"] = g.brinkman_length; d["kappa"] = g.kappa;
+            d["gap_over_d"] = g.gap_over_d; d["Re_gap"] = g.Re_gap;
             return d;
         })
         .def("stateHash", &Simulation::stateHash)
+        .def("isQuasi2D", &Simulation::isQuasi2D)
         .def("effectiveSeed", &Simulation::effectiveSeed)
         .def("seedFor", [](const Simulation& s, const std::string& tag) { return s.rngRegistry().seedFor(tag); },
              py::arg("tag"))

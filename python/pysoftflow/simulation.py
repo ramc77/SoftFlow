@@ -416,6 +416,20 @@ class Simulation:
         self._params.repulsion = rp
         return self
 
+    def enable_quasi2d(self, gap: float, **kwargs) -> "Simulation":
+        """Quasi-2D (Hele-Shaw) mode in one call (v2.0); keyword arguments
+        are the fields of ``Quasi2DParams`` (friction_coeff, gap_inertia,
+        plate_film, keep_2d_lubrication)."""
+        q = self._params.quasi2d
+        q.enabled = True
+        q.gap = float(gap)
+        for k, v in kwargs.items():
+            if not hasattr(q, k):
+                raise AttributeError(f"Quasi2DParams has no field {k!r}")
+            setattr(q, k, v)
+        self._params.quasi2d = q
+        return self
+
     def set_seed(self, seed: int) -> "Simulation":
         """Master random seed (every random stream derives from it)."""
         self._params.rng_seed = int(seed)

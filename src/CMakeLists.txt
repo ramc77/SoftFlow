@@ -23,6 +23,7 @@ set(SOFTFLOW_SOURCES
     lbm/advection_diffusion.cpp
     lbm/free_surface.cpp
     lbm/lbm_solver.cpp
+    lbm/hele_shaw.cpp
     lbm/shan_chen.cpp
     coupling/immersed_boundary.cpp
     coupling/viscosity_field.cpp

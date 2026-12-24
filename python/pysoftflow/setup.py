@@ -187,6 +187,7 @@ class SoftFlowSimulation:
 
         # v1.2: seed, clog monitor
         self._seed: Optional[int] = None
+        self._quasi2d: dict = {}
         self._clog_config: dict = {}
 
         # Timestep
@@ -762,6 +763,53 @@ class SoftFlowSimulation:
     # ══════════════════════════════════════════════════════════
     # 7. Advanced physics modules
     # ══════════════════════════════════════════════════════════
+
+    def quasi2d(
+        self,
+        gap: float,
+        *,
+        enabled: bool = True,
+        friction_coeff: float = 12.0,
+        gap_inertia: bool = True,
+        plate_film: float = 0.0,
+        keep_2d_lubrication: bool = False,
+    ) -> "SoftFlowSimulation":
+        """Switch on the quasi-2D (Hele-Shaw) mode (v2.0) with ONE call.
+
+        The lattice then solves the gap-averaged flow between two plates a
+        distance ``gap`` (lattice units) apart:
+
+            rho (du/dt + 6/5 (u.grad)u) = -grad p + mu lap u - 12 mu/gap^2 u + f
+
+        Everything that depends on it follows automatically: the implicit
+        plate friction acts on the fluid everywhere (inside capsules with
+        their own viscosity when a viscosity contrast is on), the particle-free
+        clog baseline, the dimensionless groups (``groups()`` adds gap,
+        Brinkman length, kappa, gap/d, Re_gap), the manifest, and the
+        lubrication model (the 2D-cylinder correction is switched off unless
+        ``keep_2d_lubrication``). ``plate_film > 0`` adds Couette drag of two
+        particle-plate films of that thickness, for particles squeezed by
+        the plates. Forces stay per unit depth: multiply by ``gap`` for 3D
+        forces. See docs/quasi2d.md.
+        """
+        if enabled and not gap > 0:
+            raise ValueError("quasi2d: gap must be > 0")
+        self._quasi2d = dict(enabled=enabled, gap=float(gap), friction_coeff=friction_coeff,
+                             gap_inertia=gap_inertia, plate_film=plate_film,
+                             keep_2d_lubrication=keep_2d_lubrication)
+        return self
+
+    def tilted_gravity(self, g: float, tilt_deg: float, direction: str = "-y",
+                       target: str = "capsules") -> "SoftFlowSimulation":  # apply_to of gravity()
+        """In-plane gravity of a tilted quasi-2D cell: |g_plane| = g sin(tilt).
+
+        ``direction`` is the in-plane downhill direction (``"-y"``, ``"+y"``,
+        ``"-x"``, ``"+x"``). Buoyancy uses (rho_particle - rho_fluid) A g.
+        """
+        import math
+        gp = g * math.sin(math.radians(tilt_deg))
+        vec = {"-y": (0.0, -gp), "+y": (0.0, gp), "-x": (-gp, 0.0), "+x": (gp, 0.0)}[direction]
+        return self.gravity(gx=vec[0], gy=vec[1], apply_to=target)
 
     def seed(self, value: int) -> "SoftFlowSimulation":
         """Set the master random seed (v1.2).
@@ -2728,6 +2776,11 @@ class SoftFlowSimulation:
         p.dt = self._dt
         if self._seed is not None:
             p.rng_seed = self._seed
+        if self._quasi2d:
+            q = p.quasi2d
+            for k, v in self._quasi2d.items():
+                setattr(q, k, v)
+            p.quasi2d = q
 
         # Fluid parameters
         fc = self._fluid_config

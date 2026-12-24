@@ -155,8 +155,26 @@ Simulation::Simulation(const SimulationParams& params)
                                                  params.fluid.boundary_type);
     }
 
+    // v2.0 quasi-2D (Hele-Shaw) mode
+    if (params.quasi2d.enabled) {
+        hele_shaw_ = std::make_unique<HeleShawForcing>(params.quasi2d, params.fluid.tau);
+        std::cout << "Quasi-2D mode: gap h = " << params.quasi2d.gap
+                  << ", plate friction kappa = c_f nu/h^2 = " << hele_shaw_->kappa()
+                  << ", Brinkman length h/sqrt(c_f) = " << hele_shaw_->brinkmanLength()
+                  << (params.quasi2d.gap_inertia ? ", gap inertia 6/5 on" : "")
+                  << (params.quasi2d.plate_film > 0.0 ? ", particle-plate films on" : "") << std::endl;
+        if (hele_shaw_->brinkmanLength() < 1.0)
+            std::cerr << "*** Quasi-2D: Brinkman length " << hele_shaw_->brinkmanLength()
+                      << " < 1 lattice unit: side-wall layers are not resolved (refine the lattice "
+                         "or this is the Darcy limit)." << std::endl;
+        if (params.lubrication.enabled && !params.quasi2d.keep_2d_lubrication)
+            std::cout << "Quasi-2D mode: 2D-cylinder lubrication correction switched off "
+                         "(set quasi2d.keep_2d_lubrication to keep it)." << std::endl;
+    }
+
     // Lubrication corrections
-    if (params.lubrication.enabled) {
+    if (params.lubrication.enabled &&
+        (!params.quasi2d.enabled || params.quasi2d.keep_2d_lubrication)) {
         lubrication_ = std::make_unique<LubricationCorrection>(
             params.lubrication, params.kinematicViscosity());
     }
@@ -592,6 +610,9 @@ void Simulation::step() {
         }
     }
 
+    // 3e. v2.0 quasi-2D particle-plate films
+    if (hele_shaw_ && params_.quasi2d.plate_film > 0.0) applyPlateFilmDrag();
+
     // 4. Apply external forces to fluid (scaled during a declog pulse)
     if (profiling) profiler_.start(timer_body_force_);
     applyFluidDrive(*lbm_solver_,
@@ -663,8 +684,7 @@ void Simulation::step() {
     //    Refresh the macroscopic velocity first so that the collision uses
     //    u = (sum f c + F/2)/rho with the force of THIS step (Guo et al. 2002).
     if (profiling) profiler_.start(timer_lbm_);
-    lbm_solver_->field().computeMacroscopic();
-    lbm_solver_->step();
+    lbmStepWithForcing(*lbm_solver_, hele_shaw_.get());
     if (profiling) profiler_.stop(timer_lbm_);
 
     // 7b. Free-surface: convert EMPTY cells that are now under fluid pressure
@@ -954,13 +974,14 @@ Real Simulation::computeParticleFreeFlux(Real x, Real y0, Real y1, int max_steps
     solver.initialize();
     if (channel_builder_ && params_.fluid.use_interpolated_bb)
         solver.setObstacles(channel_builder_->getObstacles());
+    std::unique_ptr<HeleShawForcing> hs;
+    if (hele_shaw_) hs = std::make_unique<HeleShawForcing>(params_.quasi2d, params_.fluid.tau);
     Real q_prev = 0.0, q = 0.0;
     for (int s = 1; s <= max_steps; ++s) {
         solver.field().clearForces();
         applyFluidDrive(solver, 1.0, 1.0);
         if (params_.fluid.non_newtonian_model != NonNewtonianModel::NONE) solver.updateNonNewtonianTau();
-        solver.field().computeMacroscopic();
-        solver.step();
+        lbmStepWithForcing(solver, hs ? hs.get() : nullptr);
         if (s % 1000 == 0) {
             q = ClogMonitor::throatFlux(solver.field(), x, y0, y1);
             if (std::abs(q - q_prev) <= tol * std::max(std::abs(q), Real(1e-300))) break;
@@ -968,6 +989,33 @@ Real Simulation::computeParticleFreeFlux(Real x, Real y0, Real y1, int max_steps
         }
     }
     return ClogMonitor::throatFlux(solver.field(), x, y0, y1);
+}
+
+void Simulation::lbmStepWithForcing(LBMSolver& solver, const HeleShawForcing* hs_in) const {
+    // Gap inertia uses the velocity of the previous step (explicit), the
+    // plate friction is implicit (see HeleShawForcing).
+    HeleShawForcing* hs = const_cast<HeleShawForcing*>(hs_in);
+    if (hs) hs->addGapInertia(solver.field());
+    solver.field().computeMacroscopic();
+    if (hs) hs->applyImplicitFriction(solver.field(), solver.tauLocalData());
+    solver.step();
+    if (hs) hs->postStepCorrection(solver.field(), solver.tauLocalData());
+}
+
+void Simulation::applyPlateFilmDrag() {
+    // Two Couette films of thickness h_film between particle and plates:
+    // drag per unit area mu v / h_film each. Per unit depth (divide by the
+    // gap) and per node (area A/N): coefficient 2 mu A / (N h_film gap).
+    const Real mu = params_.kinematicViscosity() * params_.fluid.rho0;
+    const Real hf = params_.quasi2d.plate_film;
+    const Real h = params_.quasi2d.gap;
+    for (int c = 0; c < capsules_.numCapsules(); ++c) {
+        auto& cap = capsules_[c];
+        const Real A = std::abs(cap.area());
+        Real xi = 2.0 * mu * A / (static_cast<Real>(cap.numNodes()) * hf * h);
+        if (xi > params_.quasi2d.plate_film_max_coeff) xi = params_.quasi2d.plate_film_max_coeff;
+        for (int k = 0; k < cap.numNodes(); ++k) cap.forces()[k] -= cap.nodeVelocity(k) * xi;
+    }
 }
 
 Simulation::Groups Simulation::dimensionlessGroups() const {
@@ -1017,6 +1065,15 @@ Simulation::Groups Simulation::dimensionlessGroups() const {
     if (params_.membrane.G_s > 0.0) g.Ca = g.mu * U * 0.5 * g.d_particle / params_.membrane.G_s;
     if (U > 0.0) g.Da = params_.adhesion.k_on * g.d_particle / U;
     if (params_.adhesion.F_crit > 0.0) g.bell_ratio = g.mu * U / params_.adhesion.F_crit;
+    if (hele_shaw_) {
+        g.gap = params_.quasi2d.gap;
+        g.brinkman_length = hele_shaw_->brinkmanLength();
+        g.kappa = hele_shaw_->kappa();
+        if (g.d_particle > 0.0) {
+            g.gap_over_d = g.gap / g.d_particle;
+            if (g.nu > 0.0) g.Re_gap = U * g.gap * g.gap / (g.nu * g.d_particle);
+        }
+    }
     return g;
 }
 
@@ -1587,6 +1644,11 @@ void Simulation::writeSimulationConfig() const {
     f << "    \"abort_on_nan\": " << (params_.abort_on_nan ? "true" : "false") << ",\n";
     f << "    \"ibm_wall_renormalization\": " << (params_.ibm_wall_renormalization ? "true" : "false") << "\n";
     f << "  },\n";
+    f << "  \"quasi2d\": { \"enabled\": " << (params_.quasi2d.enabled ? "true" : "false")
+      << ", \"gap\": " << params_.quasi2d.gap << ", \"friction_coeff\": " << params_.quasi2d.friction_coeff
+      << ", \"gap_inertia\": " << (params_.quasi2d.gap_inertia ? "true" : "false")
+      << ", \"plate_film\": " << params_.quasi2d.plate_film
+      << ", \"keep_2d_lubrication\": " << (params_.quasi2d.keep_2d_lubrication ? "true" : "false") << " },\n";
     // ── v1.2 derived groups at t = 0 (Re/Ma from the particle-free baseline
     //    are not known yet; the batch runner adds measured values) ──
     {
