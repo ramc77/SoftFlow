@@ -346,7 +346,7 @@ struct ShanChenParams {
 // Brinkman screening length h/sqrt(12). The inertial factor 6/5 is the
 // profile average of u^2 (Gondret & Rabaud, Phys. Fluids 9, 3267 (1997)).
 // The same model underlies the BEM of Nagel et al., J. Fluid Mech. 835,
-// 444 (2018) and Bet et al. (Hele-Shaw particle mobility, 2018).
+// 444 (2018) and Cappello et al. (arXiv:1807.05158, 2018) for confined fibres.
 //
 // Numerics: the friction force is treated implicitly in the Guo forcing
 // (u = (sum f c + F/2) / (rho (1 + kappa/2)), kappa = c_f nu / h^2), so the
@@ -365,7 +365,8 @@ struct Quasi2DParams {
     // Particle-plate lubrication films (particles squeezed by the plates,
     // e.g. confined droplets/hydrogels): each film of thickness h_film
     // exerts the Couette drag mu U / h_film per unit area (two films), as in
-    // Bet et al. 2018. In the per-depth 2D variables the force on a node is
+    // the thin-film limit of the gap friction of Nagel et al. 2018. In the
+    // per-depth 2D variables the force on a node is
     //   F_i = -(2 mu / (h_film * gap)) * (A / N) * v_i.
     // 0 = off (particles thinner than the gap, surrounded by fluid).
     Real plate_film = 0.0;

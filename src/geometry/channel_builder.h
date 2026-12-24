@@ -3,6 +3,7 @@
 #include "obstacle.h"
 #include "circle_obstacle.h"
 #include "rect_obstacle.h"
+#include "polygon_obstacle.h"
 #include <vector>
 #include <memory>
 
@@ -29,6 +30,13 @@ public:
 
     ChannelBuilder& addRectPillar(Real x0, Real y0, Real x1, Real y1) {
         obstacles_.push_back(std::make_shared<RectObstacle>(x0, y0, x1, y1));
+        return *this;
+    }
+
+    // v1.2: polygon obstacles are real obstacles (contact, lubrication,
+    // adhesion, interpolated bounce-back, clog-monitor surfaces).
+    ChannelBuilder& addPolygonPillar(const std::vector<Vec2d>& vertices) {
+        obstacles_.push_back(std::make_shared<PolygonObstacle>(vertices));
         return *this;
     }
 

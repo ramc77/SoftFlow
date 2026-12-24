@@ -1,0 +1,48 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='640' height='420' viewBox='0 0 640 420' font-family='Helvetica, Arial, sans-serif' font-size='13'>
+<rect width='640' height='420' fill='white'/>
+<line x1='141.8' y1='40' x2='141.8' y2='362' stroke='#e6e6e6'/>
+<text x='141.8' y='380' text-anchor='middle' fill='#333'>50</text>
+<line x1='250.9' y1='40' x2='250.9' y2='362' stroke='#e6e6e6'/>
+<text x='250.9' y='380' text-anchor='middle' fill='#333'>100</text>
+<line x1='360.1' y1='40' x2='360.1' y2='362' stroke='#e6e6e6'/>
+<text x='360.1' y='380' text-anchor='middle' fill='#333'>150</text>
+<line x1='469.3' y1='40' x2='469.3' y2='362' stroke='#e6e6e6'/>
+<text x='469.3' y='380' text-anchor='middle' fill='#333'>200</text>
+<line x1='578.4' y1='40' x2='578.4' y2='362' stroke='#e6e6e6'/>
+<text x='578.4' y='380' text-anchor='middle' fill='#333'>250</text>
+<line x1='78' y1='325.4' x2='616' y2='325.4' stroke='#e6e6e6'/>
+<text x='70' y='329.4' text-anchor='end' fill='#333'>5</text>
+<line x1='78' y1='257.3' x2='616' y2='257.3' stroke='#e6e6e6'/>
+<text x='70' y='261.3' text-anchor='end' fill='#333'>10</text>
+<line x1='78' y1='189.2' x2='616' y2='189.2' stroke='#e6e6e6'/>
+<text x='70' y='193.2' text-anchor='end' fill='#333'>15</text>
+<line x1='78' y1='121.1' x2='616' y2='121.1' stroke='#e6e6e6'/>
+<text x='70' y='125.1' text-anchor='end' fill='#333'>20</text>
+<line x1='78' y1='53.1' x2='616' y2='53.1' stroke='#e6e6e6'/>
+<text x='70' y='57.1' text-anchor='end' fill='#333'>25</text>
+<rect x='78' y='40' width='538' height='322' fill='none' stroke='#444'/>
+<polyline points='102.5,347.4 137.4,331.2 172.3,310.4 242.2,273.4 312.1,215.7 451.8,146.5 591.5,54.6' fill='none' stroke='#0072B2' stroke-width='2.0'/>
+<circle cx='102.5' cy='347.4' r='4.5' fill='#0072B2'/>
+<circle cx='137.4' cy='331.2' r='4.5' fill='#0072B2'/>
+<circle cx='172.3' cy='310.4' r='4.5' fill='#0072B2'/>
+<circle cx='242.2' cy='273.4' r='4.5' fill='#0072B2'/>
+<circle cx='312.1' cy='215.7' r='4.5' fill='#0072B2'/>
+<circle cx='451.8' cy='146.5' r='4.5' fill='#0072B2'/>
+<circle cx='591.5' cy='54.6' r='4.5' fill='#0072B2'/>
+<polyline points='102.5,310.2 137.4,308.9 172.3,311.1 242.2,310.6 312.1,311.4 451.8,310.2 591.5,311.4' fill='none' stroke='#009E73' stroke-width='2.0'/>
+<circle cx='102.5' cy='310.2' r='4.5' fill='#D55E00'/>
+<circle cx='137.4' cy='308.9' r='4.5' fill='#D55E00'/>
+<circle cx='172.3' cy='311.1' r='4.5' fill='#D55E00'/>
+<circle cx='242.2' cy='310.6' r='4.5' fill='#D55E00'/>
+<circle cx='312.1' cy='311.4' r='4.5' fill='#D55E00'/>
+<circle cx='451.8' cy='310.2' r='4.5' fill='#D55E00'/>
+<circle cx='591.5' cy='311.4' r='4.5' fill='#D55E00'/>
+<line x1='416' y1='52' x2='440' y2='52' stroke='#0072B2' stroke-width='2.5'/>
+<text x='448' y='56' fill='#222'>v1.1 (node-to-node bonds)</text>
+<line x1='416' y1='71' x2='440' y2='71' stroke='#009E73' stroke-width='2.5'/>
+<text x='448' y='75' fill='#222'>v1.2 (receptor density)</text>
+<text x='88' y='350' fill='#333' font-size='12'>R = 10, gap 0.5, k_on = 0.02, k_off = 0.01, d_bond = 1.5, 4 seeds</text>
+<text x='320.0' y='24' text-anchor='middle' font-size='15' font-weight='bold' fill='#111'>Steady wall bonds of one capsule vs membrane resolution</text>
+<text x='347.0' y='406' text-anchor='middle' fill='#111'>membrane nodes N</text>
+<text transform='translate(18,201.0) rotate(-90)' text-anchor='middle' fill='#111'>mean number of bonds</text>
+</svg>

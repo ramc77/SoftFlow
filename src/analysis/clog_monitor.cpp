@@ -240,16 +240,25 @@ void ClogMonitor::update(int step, const CapsuleSystem& caps, const LatticeField
     int nb = 0;
     last_arch_ = findArch(caps, adh, nb);
     phi_local_ = localPackingFraction(caps);
-    const bool low = (q0_ != 0.0) && (ratio < p_.clog_flux_fraction);
-    const bool clogged_now = low && (!p_.require_arch || !last_arch_.empty());
+    // "low" = the throat is blocked. Flux criterion: Q/Q0 below the fraction.
+    // Passage criterion: an arch spans the throat (an arch is then always
+    // required), and the candidate is dropped if any capsule passes.
+    const bool passage_mode = usePassageCriterion();
+    const bool low = passage_mode ? !last_arch_.empty()
+                                  : ((q0_ != 0.0) && (ratio < p_.clog_flux_fraction));
+    const bool clogged_now = low && (passage_mode || !p_.require_arch || !last_arch_.empty());
     const bool counting = (p_.max_events <= 0) || (static_cast<int>(events_.size()) < p_.max_events);
 
     switch (state_) {
         case State::Flowing:
-            if (clogged_now && counting) { state_ = State::Candidate; candidate_start_ = step; }
+            if (clogged_now && counting) {
+                state_ = State::Candidate; candidate_start_ = step; candidate_passages_ = passages_total_;
+            }
             break;
         case State::Candidate:
-            if (!clogged_now) { state_ = State::Flowing; candidate_start_ = -1; break; }
+            if (!clogged_now || (passage_mode && passages_total_ != candidate_passages_)) {
+                state_ = State::Flowing; candidate_start_ = -1; break;
+            }
             if (step - candidate_start_ >= p_.clog_min_steps) {
                 ClogEvent e;
                 e.id = static_cast<int>(events_.size());
@@ -298,6 +307,8 @@ void ClogMonitor::update(int step, const CapsuleSystem& caps, const LatticeField
         f_flux_ << step << ',' << std::setprecision(10) << q_ << ',' << ratio << ','
                 << static_cast<int>(state_) << ',' << last_arch_.size() << ','
                 << phi_local_ << ',' << passages_total_ << '\n';
+        f_flux_.flush();     // readable while the run goes on (one row per interval)
+        f_pass_.flush();
     }
 }
 
@@ -305,7 +316,8 @@ std::string ClogMonitor::serializeState() const {
     std::ostringstream os;
     os << std::setprecision(17);
     os << q0_ << ' ' << q_ << ' ' << static_cast<int>(state_) << ' ' << state_since_ << ' '
-       << candidate_start_ << ' ' << passages_total_ << ' ' << passages_since_ << '\n';
+       << candidate_start_ << ' ' << passages_total_ << ' ' << passages_since_ << ' '
+       << candidate_passages_ << '\n';
     os << x_last_.size() << '\n';
     for (size_t i = 0; i < x_last_.size(); ++i) os << x_last_[i] << ' ' << x_unwrapped_[i] << '\n';
     os << events_.size() << '\n';
@@ -322,7 +334,8 @@ std::string ClogMonitor::serializeState() const {
 bool ClogMonitor::deserializeState(const std::string& s) {
     std::istringstream is(s);
     int st = 0;
-    if (!(is >> q0_ >> q_ >> st >> state_since_ >> candidate_start_ >> passages_total_ >> passages_since_)) return false;
+    if (!(is >> q0_ >> q_ >> st >> state_since_ >> candidate_start_ >> passages_total_ >> passages_since_
+             >> candidate_passages_)) return false;
     state_ = static_cast<State>(st);
     reopenForAppend();
     size_t n = 0;

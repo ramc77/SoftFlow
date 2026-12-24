@@ -160,6 +160,7 @@ class SoftFlowSimulation:
         # New physics configuration (stored as dicts, applied in _build_params)
         self._ibm_config: dict = {}
         self._lubrication_config: dict = {}
+        self._stability_config: dict = {}
         self._adhesion_config: dict = {}
         self._scalar_config: dict = {}
         self._viscosity_contrast_config: dict = {}
@@ -286,6 +287,10 @@ class SoftFlowSimulation:
             vertices = kwargs.get("vertices")
             if vertices is None or len(vertices) < 3:
                 raise ValueError("Polygon obstacle requires vertices=[(x0,y0), ...] with at least 3 vertices")
+            # v1.2: a real obstacle (contact, adhesion, clog-monitor surface),
+            # indexed in the order of obstacle() calls like circles and rects.
+            self._obstacles.append({"shape": "polygon",
+                                    "vertices": [(float(v[0]), float(v[1])) for v in vertices]})
             self._polygon_obstacles.append(vertices)
         else:
             raise ValueError(f"Unknown obstacle shape: {shape!r}. Use 'circle', 'rect', or 'polygon'.")
@@ -323,6 +328,7 @@ class SoftFlowSimulation:
         use_mrt: bool = False,
         collision: str = "bgk",
         max_lattice_force: Optional[float] = None,
+        mrt_lambda: Optional[float] = None,
     ) -> "SoftFlowSimulation":
         """Configure the fluid solver.
 
@@ -356,6 +362,11 @@ class SoftFlowSimulation:
             or denser suspensions, or to a very large number to disable.
             Phase-1 ``checkStability`` will report how many nodes hit the
             cap each step.
+        mrt_lambda : float, optional
+            v1.2, MRT only: the odd-mode rate follows the TRT magic parameter
+            Lambda = (1/s_nu - 1/2)(1/s_q - 1/2) (default 3/16), which puts
+            bounce-back walls at the same place for every tau. ``<= 0``
+            restores the v1.1 fixed ``s_q = 1.4``.
         """
         self._require_domain("fluid")
         if type not in _FLUID_PRESETS:
@@ -395,6 +406,9 @@ class SoftFlowSimulation:
         # Phase-1 IBM force cap. None → leave default (0.01) untouched.
         if max_lattice_force is not None:
             config["max_lattice_force"] = float(max_lattice_force)
+
+        if mrt_lambda is not None:
+            config["mrt_lambda"] = float(mrt_lambda)
 
         self._fluid_config = config
         return self
@@ -833,6 +847,7 @@ class SoftFlowSimulation:
         *,
         baseline_flux: float = 0.0,
         clog_flux_fraction: float = 0.05,
+        criterion: str = "auto",
         clog_min_steps: int = 2000,
         require_arch: bool = True,
         contact_tol: float = -1.0,
@@ -864,6 +879,11 @@ class SoftFlowSimulation:
         clog_flux_fraction, clog_min_steps : float, int
             A clog is ``Q/Q0 < clog_flux_fraction`` (plus an arch, if
             ``require_arch``) for at least ``clog_min_steps`` steps.
+        criterion : str
+            ``"flux"`` (Q/Q0 below ``clog_flux_fraction``), ``"passages"``
+            (an arch and no passage for ``clog_min_steps``; use it for
+            gravity-driven hoppers, where the fluid carries no net flux), or
+            ``"auto"`` (default: flux when the baseline Q0 is non-zero).
         declog : str
             ``"none"`` (wait for spontaneous unclogging), ``"body_force"``,
             ``"gravity"`` or ``"both"``: which driving force is multiplied by
@@ -880,6 +900,7 @@ class SoftFlowSimulation:
             throat_x=float(throat_x), throat_y0=float(throat_y[0]), throat_y1=float(throat_y[1]),
             surface_a=int(surfaces[0]), surface_b=int(surfaces[1]),
             baseline_flux=baseline_flux, clog_flux_fraction=clog_flux_fraction,
+            criterion={"auto": 0, "flux": 1, "passages": 2}[criterion],
             clog_min_steps=clog_min_steps, require_arch=require_arch, contact_tol=contact_tol,
             declog_mode=modes[declog], declog_strength=declog_strength, declog_steps=declog_steps,
             declog_delay_steps=declog_delay_steps, max_events=max_events, interval=interval,
@@ -915,6 +936,7 @@ class SoftFlowSimulation:
         enabled: bool = True,
         h_threshold: float = 1.5,
         h_min: float = 0.1,
+        obstacle_lubrication: bool = True,
     ) -> "SoftFlowSimulation":
         """Enable lubrication corrections for close capsule interactions.
 
@@ -932,12 +954,39 @@ class SoftFlowSimulation:
             Gap distance below which lubrication force is applied (lattice units).
         h_min : float
             Minimum gap distance for regularization (prevents singularity).
+        obstacle_lubrication : bool
+            v1.2: also correct capsule-obstacle gaps (via the obstacle signed
+            distance), e.g. in a constriction.
         """
         self._lubrication_config = {
             "enabled": enabled,
             "h_threshold": h_threshold,
             "h_min": h_min,
+            "obstacle_lubrication": obstacle_lubrication,
         }
+        return self
+
+    def stability(
+        self,
+        max_mach: float = 0.05,
+        max_compressibility: float = 0.01,
+        abort_on_nan: bool = True,
+        ibm_wall_renormalization: bool = True,
+    ) -> "SoftFlowSimulation":
+        """Stability limits and safety switches (v1.2).
+
+        ``checkStability`` warns when the Mach number exceeds ``max_mach`` or
+        the density variation across a clogged box, 3|F|Lx/rho0, exceeds
+        ``max_compressibility``. ``abort_on_nan`` writes a final checkpoint
+        and ``failure_dump_*.txt`` and raises on the first non-finite value
+        (recommended for unattended sweeps). ``ibm_wall_renormalization``
+        renormalises the IBM spreading weights over fluid nodes next to
+        solids, so no force is lost into walls or obstacles.
+        """
+        self._stability_config = dict(max_mach=float(max_mach),
+                                      max_compressibility=float(max_compressibility),
+                                      abort_on_nan=bool(abort_on_nan),
+                                      ibm_wall_renormalization=bool(ibm_wall_renormalization))
         return self
 
     def adhesion(
@@ -2694,7 +2743,7 @@ class SoftFlowSimulation:
         else:
             lines.append("  Particles:    0")
 
-        n_obs = len(self._obstacles) + len(self._polygon_obstacles)
+        n_obs = len(self._obstacles)
         if n_obs > 0:
             n_circle = sum(1 for o in self._obstacles if o["shape"] == "circle")
             n_rect = sum(1 for o in self._obstacles if o["shape"] == "rect")
@@ -2776,6 +2825,8 @@ class SoftFlowSimulation:
         p.dt = self._dt
         if self._seed is not None:
             p.rng_seed = self._seed
+        for k, v in getattr(self, "_stability_config", {}).items():
+            setattr(p, k, v)
         if self._quasi2d:
             q = p.quasi2d
             for k, v in self._quasi2d.items():
@@ -2800,6 +2851,8 @@ class SoftFlowSimulation:
             fp.mrt_se = fc.get("mrt_se", 1.4)
             fp.mrt_s_eps = fc.get("mrt_s_eps", 1.4)
             fp.mrt_sq = fc.get("mrt_sq", 1.4)
+        if "mrt_lambda" in fc:
+            fp.mrt_lambda = fc["mrt_lambda"]
         elif coll == "regularized":
             fp.collision_model = _sc.CollisionModel.REGULARIZED
 
@@ -2881,6 +2934,7 @@ class SoftFlowSimulation:
             lp.enabled = True
             lp.h_threshold = self._lubrication_config.get("h_threshold", 1.5)
             lp.h_min = self._lubrication_config.get("h_min", 0.1)
+            lp.obstacle_lubrication = self._lubrication_config.get("obstacle_lubrication", True)
         else:
             lp.enabled = False
         p.lubrication = lp
@@ -3044,6 +3098,8 @@ class SoftFlowSimulation:
                 builder.addCirclePillar(obs["cx"], obs["cy"], obs["radius"])
             elif obs["shape"] == "rect":
                 builder.addRectPillar(obs["x0"], obs["y0"], obs["x1"], obs["y1"])
+            elif obs["shape"] == "polygon":
+                builder.addPolygonPillar([_sc.Vec2d(x, y) for x, y in obs["vertices"]])
 
         # Create simulation
         self._core = _sc.Simulation(p)
@@ -3120,16 +3176,8 @@ class SoftFlowSimulation:
                     _init = float(_init[0])
                 _ad.initialize(float(_init))
 
-        # Apply polygon obstacles (mark cells as SOLID)
-        if self._polygon_obstacles:
-            field = self._core.lbmSolver().field()
-            for verts in self._polygon_obstacles:
-                vec2d_verts = [_sc.Vec2d(v[0], v[1]) for v in verts]
-                poly = _sc.PolygonObstacle(vec2d_verts)
-                for y in range(p.ny):
-                    for x in range(p.nx):
-                        if poly.contains(x, y):
-                            field.setCellType(x, y, _sc.CellType.SOLID)
+        # Polygon obstacles are part of the channel builder since v1.2 (the
+        # builder marks their cells SOLID and registers them as obstacles).
 
         # Apply polygon domain (mark cells OUTSIDE polygon as SOLID)
         if self._polygon_domains:

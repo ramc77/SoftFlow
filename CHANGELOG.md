@@ -1,5 +1,93 @@
 # Changelog
 
+## v2.0
+
+Adds the quasi-2D (Hele-Shaw) mode. With the mode off, results are those
+of v1.2.
+
+### Added
+- `sim.quasi2d(gap, ...)` (and `Simulation.enable_quasi2d`): gap-averaged
+  Brinkman-Hele-Shaw flow with plate friction c_f mu u / h^2 (c_f = 12),
+  applied implicitly in the Guo forcing; the 6/5 gap-inertia factor;
+  optional particle-plate film drag (`plate_film`).
+- The clog monitor baseline, `groups()` (gap, Brinkman length, kappa,
+  gap/d, Re_gap) and the manifest (`quasi2d` block) include the mode; the
+  2D-cylinder lubrication law is switched off unless
+  `keep_2d_lubrication=True`.
+- `sim.tilted_gravity(g, tilt_deg, direction)` for tilted cells.
+- `tests/v20/test_quasi2d.cpp`, `validation/v20_quasi2d.py`,
+  `docs/quasi2d.md`, tutorial 5.
+
+## v1.2
+
+Implements the 20 fixes of the clogging code review. Results with adhesion,
+friction, MRT, or contacts next to walls and obstacles differ from v1.1.
+See `docs/clogging.md` for models, options and tests.
+
+### Added
+- Clog monitor (`src/analysis/clog_monitor.*`, `sim.clog_monitor()`):
+  throat flux against a particle-free baseline, passages from unwrapped
+  centroids, arches between two named surfaces, local packing fraction,
+  one declog protocol (body force and/or gravity pulse), event, passage and
+  flux logs. A passage criterion handles gravity-driven hoppers (no net
+  fluid flux).
+- Clogging statistics (`pysoftflow.analysis.clogging`): MLE clogging
+  probability with bootstrap CI, discrete KS test of the geometric law,
+  lifetime-threshold sensitivity, run summaries rebuilt from the logs.
+- Parameter sweeps (`pysoftflow.batch`): grid, process pool, manifest
+  `sweep` block, `rebuild_summary`.
+- Static friction: Cundall-Strack tangential springs with contact history
+  (`static_friction_coeff`, `tangential_stiffness`, `tangential_damping`,
+  `friction_model`).
+- Obstacle adhesion with ligand sites and occupancy; catch-slip rates for
+  wall and obstacle bonds (`wall_k_off_catch`, `wall_k_off_slip`).
+- `RngRegistry`: one master seed (`sim.seed()`), one stream per tag; seed 0
+  draws and records an entropy seed.
+- `sim.groups()`: Re and Ma at channel and throat, compressibility,
+  Ca, Damkoehler number, Bell ratio, w/d and effective w/d; also in the
+  manifest (`derived`).
+- `sim.stability()`: Mach and compressibility limits, abort on NaN, IBM
+  renormalisation switch. `fluid(mrt_lambda=...)`,
+  `lubrication(obstacle_lubrication=...)`.
+- Capsule-obstacle lubrication.
+- `pysoftflow.quicklook`: PNG frames, MP4 and GIF without matplotlib.
+- Validation scripts (`validation/`) and the plots and movies in
+  `docs/media/`; beginner tutorials (`docs/tutorials/`).
+- 8 new CTest programs (`tests/v12/`) and Python tests.
+- CMake option `SOFTFLOW_STRICT_FP` for portable IEEE floating point.
+
+### Changed
+- Adhesion uses receptor and ligand surface densities (`receptor_spacing`,
+  `max_bonds_per_receptor`, `max_bonds_per_ligand`); bond numbers no
+  longer depend on the membrane mesh. `max_bonds_per_node` is ignored.
+- Bonds carry typed anchors (capsule, wall, obstacle) and are tension-only
+  by default. Periodic walls have no duplicate site at the seam.
+- MRT odd-mode rate follows the TRT magic parameter Lambda = 3/16, so
+  bounce-back walls sit at the same place for every tau.
+- IBM spreading renormalises the kernel over fluid nodes next to solids and
+  is deterministic for any thread count; all force loops use static
+  OpenMP schedules.
+- Polygon obstacles are real obstacles (contact, lubrication, adhesion,
+  interpolated bounce-back, clog-monitor surfaces), numbered in call order.
+- Checkpoint version 5: Kelvin-Voigt history, typed bonds, every RNG state,
+  contact histories, clog monitor state; restarts are bit-exact. Older
+  checkpoints cannot restart adhesion runs.
+- `AdhesionModel` requires a seed.
+- `Simulation.initialize()` (low-level API) fills an all-True adhesion
+  matrix when adhesion is on and no matrix is given.
+
+### Fixed
+- The adhesion seed was always 42 (constructor default).
+- `-ffast-math` removed every NaN check; the build adds
+  `-fno-finite-math-only`, and a non-finite value now writes a checkpoint
+  and a dump and stops the run.
+- Stale bonds survived a restore from a checkpoint with no bonds.
+- `inlet_pressure`, `outlet_pressure` and `use_pressure_bc` were never used
+  by a solver; setting them now raises an error.
+- Drug-delivery sinks could add a tiny negative amount of mass.
+- Warnings for settings that do nothing (e.g. obstacle adhesion with no
+  obstacles, a bond capture distance shorter than the contact range).
+
 ## v1.1
 
 Results differ from v1.0.
