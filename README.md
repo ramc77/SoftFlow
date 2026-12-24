@@ -20,6 +20,15 @@ simulated with SoftFlow 1.1.
 |:---:|:---:|:---:|
 | ![Capsules at the start](docs/images/softflow_screenshot_1.png) | ![Capsules in the flow](docs/images/softflow_screenshot_2.png) | ![Capsules at the end](docs/images/softflow_screenshot_3.png) |
 
+## Gallery
+
+| | | |
+|:---:|:---:|:---:|
+| [![Capsule in shear flow](docs/images/tank_treading.gif)](docs/videos/tank_treading.mp4) | [![Platelet margination](docs/images/margination.gif)](docs/videos/margination.mp4) | [![Adhesion and clustering](docs/images/adhesion.gif)](docs/videos/adhesion.mp4) |
+| **Capsule in shear flow:** deformation, alignment and membrane tank-treading | **Margination:** red cells push platelets to the walls | **Adhesion:** receptor-ligand bonds form and break; clusters grow |
+
+*Click an animation for the full-quality video. Every scene is a short SoftFlow run set up with the Python API in [`docs/images/make_media.py`](docs/images/make_media.py), which also serves as a set of usage examples.*
+
 SoftFlow lets you set up a deformable-particle suspension simulation
 in ~20 lines of Python and run it on a laptop. The C++ engine handles
 the LBM fluid, the IBM coupling, the membrane mechanics, and an
@@ -45,6 +54,12 @@ sim.run(50000)
 Run the script, open the resulting `output/*.pvd` files in ParaView,
 and watch 30 red-blood-cell-like capsules flowing through a periodic
 Poiseuille channel.
+
+## How it works
+
+![SoftFlow architecture](docs/images/architecture.png)
+
+The diagram is drawn by [`docs/images/make_diagrams.py`](docs/images/make_diagrams.py).
 
 ---
 
@@ -75,7 +90,7 @@ See [`docs/quasi2d.md`](docs/quasi2d.md) and
 
 | Quasi-2D clogging (gap = d, w/d = 2.2) | Brinkman profiles vs theory |
 |:---:|:---:|
-| ![Quasi-2D clog](docs/media/v20_clog_q2d.gif) | ![Brinkman](docs/media/v20_brinkman_profiles.svg) |
+| <img src="docs/media/v20_clog_q2d.gif" width="400" alt="Quasi-2D clog"> | <img src="docs/media/v20_brinkman_profiles.svg" width="400" alt="Brinkman"> |
 
 ### v1.2: clogging of soft, sticky particles
 
