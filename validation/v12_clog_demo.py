@@ -56,18 +56,19 @@ sim.obstacle("rect", p1=(XT - POST / 2, y1), p2=(XT + POST / 2, NY))     # obsta
 if args.quasi2d > 0:
     # Plate friction 12 nu/h^2 slows the flow: mean u ~ F h^2 / (12 nu). A
     # lower viscosity keeps the needed force (and the pressure drop across a
-    # clog, ~ F Lx) moderate. plate_film adds the drag of the thin lubricating
-    # films between a squeezed capsule (gap ~ d) and the plates.
+    # clog, ~ F Lx) moderate. The capsules are 3D pancakes squeezed by the
+    # plates: thickness 10 of the gap 12, with films of 1 to each plate.
     sim.fluid(tau=0.6)
     force = 1.0e-5
-    sim.quasi2d(gap=args.quasi2d, plate_film=1.0)
+    sim.quasi2d(gap=args.quasi2d)
 else:
     sim.fluid(tau=0.8)
     force = 4.0e-6
 sim.body_force(fx=force)
 # Faster flow past the membrane in quasi-2D needs a stiffer area constraint
+q2d = dict(thickness=args.quasi2d - 2.0, film=1.0) if args.quasi2d > 0 else {}
 sim.particle_type("cell", model="skalak", G_s=0.03, k_bend=0.004,
-                  k_area=1.0 if args.quasi2d > 0 else 0.5)
+                  k_area=1.0 if args.quasi2d > 0 else 0.5, **q2d)   # quasi-2D: 3D shell moduli
 sim.region("feed", x=(8, 185), y=(8, NY - 8))
 sim.generate("cell", count=NCAP, region="feed", radius=R, method="random", min_gap=1.5,
              seed=args.seed)

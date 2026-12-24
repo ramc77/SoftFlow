@@ -1,0 +1,33 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='640' height='420' viewBox='0 0 640 420' font-family='Helvetica, Arial, sans-serif' font-size='13'>
+<rect width='640' height='420' fill='white'/>
+<line x1='147.0' y1='40' x2='147.0' y2='362' stroke='#e6e6e6'/>
+<text x='147.0' y='380' text-anchor='middle' fill='#333'>1</text>
+<line x1='354.6' y1='40' x2='354.6' y2='362' stroke='#e6e6e6'/>
+<text x='354.6' y='380' text-anchor='middle' fill='#333'>2</text>
+<line x1='562.2' y1='40' x2='562.2' y2='362' stroke='#e6e6e6'/>
+<text x='562.2' y='380' text-anchor='middle' fill='#333'>3</text>
+<line x1='78' y1='263.4' x2='616' y2='263.4' stroke='#e6e6e6'/>
+<text x='70' y='267.4' text-anchor='end' fill='#333'>0</text>
+<line x1='78' y1='153.9' x2='616' y2='153.9' stroke='#e6e6e6'/>
+<text x='70' y='157.9' text-anchor='end' fill='#333'>2×10<tspan dy='-6' font-size='10'>-5</tspan><tspan dy='6'></tspan></text>
+<line x1='78' y1='44.4' x2='616' y2='44.4' stroke='#e6e6e6'/>
+<text x='70' y='48.4' text-anchor='end' fill='#333'>4×10<tspan dy='-6' font-size='10'>-5</tspan><tspan dy='6'></tspan></text>
+<rect x='78' y='40' width='538' height='322' fill='none' stroke='#444'/>
+<polyline points='102.5,326.0 265.5,347.4 428.5,319.9 591.5,263.4' fill='none' stroke='#0072B2' stroke-width='2.0' stroke-dasharray='5,4'/>
+<polyline points='102.5,156.6 265.5,144.8 428.5,192.5 591.5,263.4' fill='none' stroke='#D55E00' stroke-width='2.0' stroke-dasharray='5,4'/>
+<circle cx='102.5' cy='322.4' r='4.5' fill='#0072B2'/>
+<circle cx='265.5' cy='325.8' r='4.5' fill='#0072B2'/>
+<circle cx='102.5' cy='121.7' r='4.5' fill='#D55E00'/>
+<circle cx='265.5' cy='54.6' r='4.5' fill='#D55E00'/>
+<line x1='416' y1='52' x2='440' y2='52' stroke='#0072B2' stroke-width='2.5' stroke-dasharray='5,4'/>
+<text x='448' y='56' fill='#222'>longitudinal: point-dipole theory (Beatus et al. 2006)</text>
+<line x1='416' y1='71' x2='440' y2='71' stroke='#D55E00' stroke-width='2.5' stroke-dasharray='5,4'/>
+<text x='448' y='75' fill='#222'>transverse: point-dipole theory</text>
+<circle cx='428' cy='90' r='4.5' fill='#0072B2'/>
+<text x='448' y='94' fill='#222'>longitudinal: SoftFlow</text>
+<circle cx='428' cy='109' r='4.5' fill='#D55E00'/>
+<text x='448' y='113' fill='#222'>transverse: SoftFlow</text>
+<text x='320.0' y='24' text-anchor='middle' font-size='15' font-weight='bold' fill='#111'>1D crystal of confined discs (a = 3R): phonon frequencies</text>
+<text x='347.0' y='406' text-anchor='middle' fill='#111'>k a</text>
+<text transform='translate(18,201.0) rotate(-90)' text-anchor='middle' fill='#111'>omega (1/step)</text>
+</svg>

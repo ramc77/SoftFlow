@@ -51,19 +51,25 @@ Poiseuille channel.
 ## What's new
 
 
-### v2.0: quasi-2D (Hele-Shaw) mode
+### v2.0: quasi-2D (Hele-Shaw) mode with 3D particles
 
-One call switches the whole simulation to the gap-averaged flow between two
-plates, as in Hele-Shaw cells, flat microfluidic chips and tilted hoppers:
+One call switches the simulation to the gap-averaged flow between two
+plates, as in Hele-Shaw cells, flat microfluidic chips and tilted hoppers.
+Particles are 3D bodies in the gap, described by 3D inputs:
 
 ```python
-sim.quasi2d(gap=12)                    # plate separation h
-sim.quasi2d(gap=12, plate_film=1.0)    # particles squeezed by the plates
+sim.quasi2d(gap=12)                                         # plate separation H
+sim.particle_type("cell", model="skalak", G_s=0.03,         # 3D shell modulus
+                  thickness=10, film=1.0, density=1.05)     # 3D thickness, films, density
 ```
 
-Brinkman-Hele-Shaw friction 12 mu u / h^2 (implicit, stable for any gap),
-the 6/5 gap-inertia factor, optional particle-plate film drag, and automatic
-handling in the clog monitor, the dimensionless groups and the manifest.
+Brinkman-Hele-Shaw friction 12 mu u / H^2 (implicit, stable for any gap),
+the 6/5 gap-inertia factor, and particles as lubricated columns: film
+friction, pressure load and leakage from lubrication theory, exact for
+discs much larger than the gap. Shell moduli, density and bond forces are
+mapped from 3D. Validated against an independent full 3D solver (posts
+within 0.6-3 %, free discs within 0.2-6 % at R = H) and the dipolar
+interactions of confined particles (Beatus, Tlusty & Bar-Ziv 2006).
 See [`docs/quasi2d.md`](docs/quasi2d.md) and
 [tutorial 5](docs/tutorials/05_quasi2d.md).
 
@@ -233,6 +239,8 @@ A non-negotiable test suite (see [`tests/verification/`](tests/verification/)):
 | Reproducibility (v1.2) | Same hash for 1 and N threads, bit-exact restart | exact |
 | Quasi-2D Darcy flow (v2.0) | u = f h^2 / (12 mu) for BGK and MRT | < 1e-10 |
 | Quasi-2D Brinkman profile (v2.0) | Analytic side-wall profile | < 0.1 % for h >= 10 |
+| Quasi-2D free disc (v2.0) | Full 3D thin-slab runs, R = H and 2H | 0.1-6 % |
+| Quasi-2D post array (v2.0) | Full 3D thin-slab runs, R/H = 0.5-2 | 0.6-3 % |
 
 Run with `ctest --test-dir build --output-on-failure` or
 `pytest tests/ -q`. The plots above are made by `validation/*.py`

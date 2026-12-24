@@ -1,5 +1,5 @@
 """v2.0 quasi-2D verification: Brinkman channel profiles for several gaps,
-Darcy limit, spin-down rate, and the particle-plate film drag."""
+and the speed of a free 3D disc against lubrication theory vs film thickness."""
 import json
 import math
 import numpy as np
@@ -51,42 +51,56 @@ pl.line(y, F / (2 * nu) * (0.25 * W * W - y ** 2) / u2d, "2D Poiseuille (quasi-2
 pl.scatter(y[::2], (u / u2d)[::2], color="#000000", size=3)
 pl.save(f"{MEDIA}/v20_brinkman_profiles.svg")
 
-# Particle-plate film drag: capsule speed / fluid speed vs film thickness
-def lag(film):
-    p = quiet_params(sc, 120, 40)
-    p.fluid.tau = tau
+# 3D column particles: free-disc speed vs film thickness against lubrication
+# theory (docs/quasi2d.md eq. 8). R/H = 4 in a periodic box of 10 R.
+import importlib.util, os
+spec = importlib.util.spec_from_file_location(
+    "q2", os.path.join(os.path.dirname(__file__), "..", "python", "pysoftflow", "quasi2d.py"))
+q2 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(q2)
+Hd, Rd, Ld, Fd = 8.0, 32.0, 320, 1e-6
+
+
+def disc_speed(film):
+    p = quiet_params(sc, Ld, Ld)
+    p.fluid.tau = 1.0
     p.fluid.boundary_type = sc.BoundaryType.PERIODIC
     p.fluid.periodic_y = True
-    p.fluid.body_force_x = 2e-6
+    p.fluid.collision_model = sc.CollisionModel.MRT
+    p.fluid.body_force_x = Fd
     p.enable_stability_checks = False
     p.quasi2d.enabled = True
-    p.quasi2d.gap = 8.0
-    p.quasi2d.plate_film = film
+    p.quasi2d.gap = Hd
+    p.quasi2d.gap_inertia = False
     s = sc.Simulation(p)
     mp = sc.MembraneParams()
-    mp.model = sc.MembraneModel.SKALAK
-    mp.G_s = 0.05
-    s.addCapsule(sc.Vec2d(30.0, 20.0), 6.0, 0, mp, 0)
+    mp.model = sc.MembraneModel.HOOKEAN
+    mp.k_stretch = 0.02
+    mp.k_bend = 0.05
+    q = sc.Quasi2DParticleParams()
+    q.thickness = Hd - 2 * film
+    mp.q2d = q
+    s.addCapsule(sc.Vec2d(Ld / 2, Ld / 2), Rd, 0, mp, 0)
     s.initialize()
-    for _ in range(3000):
+    for _ in range(8000):
         s.step()
-    x0 = s.capsules()[0].centroid().x
-    for _ in range(2000):
-        s.step()
-    up = (s.capsules()[0].centroid().x - x0) / 2000
-    uf = s.field().velocity_x()[5, 100]
-    return up / uf
+    cap = s.capsules()[0]
+    U = sum(cap.nodeVelocity(k).x for k in range(cap.numNodes())) / cap.numNodes()
+    return U / (Fd * Hd * Hd / (12 * (1.0 / 6.0)))
 
 
-films = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0]
-lags = [lag(f) for f in films]
-pl2 = Plot("Confined capsule in Darcy flow: plate films slow it down", "film thickness h_film (lattice units)",
-           "capsule speed / fluid speed", logx=True)
-pl2.line(films, lags, "SoftFlow v2.0").scatter(films, lags, color="#0072B2")
-pl2.line(films, [1.0] * len(films), "no film (force-free disc)", color="#000000", dash="5,4", width=1.5)
-pl2.note("gap h = 8, capsule radius 6, film drag 2 mu v / h_film per area")
-pl2.save(f"{MEDIA}/v20_plate_film.svg")
-json.dump(dict(brinkman_max_rel_error=res, films=films, speed_ratio=lags),
+films = [0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 3.75]
+speeds = [disc_speed(f) for f in films]
+theory = [q2.disc_speed_ratio(Hd, f, f) for f in films]
+fine = np.linspace(0.1, 3.95, 60)
+pl2 = Plot("Free confined disc (R = 4H): speed vs film thickness", "film thickness h / gap H",
+           "U / u_Darcy")
+pl2.line(fine / Hd, [q2.disc_speed_ratio(Hd, f, f) for f in fine], "lubrication theory, eq. (8)", color="#000000",
+         dash="5,4")
+pl2.scatter([f / Hd for f in films], speeds, "SoftFlow v2.0 quasi-2D", color="#D55E00")
+pl2.note("H = 8, R = 32, periodic box 10 R; 3/2 = sheet at mid-gap, 0 = particle filling the gap")
+pl2.save(f"{MEDIA}/v20_film_speed.svg")
+json.dump(dict(brinkman_max_rel_error=res, films=films, speed_ratio=speeds, theory=theory),
           open(f"{MEDIA}/v20_quasi2d.json", "w"), indent=1)
 print("brinkman errors", res)
-print("lag", [round(l, 3) for l in lags])
+print("speed", [round(v, 4) for v in speeds], "theory", [round(v, 4) for v in theory])

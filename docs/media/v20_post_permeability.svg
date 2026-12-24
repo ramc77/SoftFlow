@@ -1,0 +1,33 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='640' height='420' viewBox='0 0 640 420' font-family='Helvetica, Arial, sans-serif' font-size='13'>
+<rect width='640' height='420' fill='white'/>
+<line x1='102.5' y1='40' x2='102.5' y2='362' stroke='#e6e6e6'/>
+<text x='102.5' y='380' text-anchor='middle' fill='#333'>0.5</text>
+<line x1='265.5' y1='40' x2='265.5' y2='362' stroke='#e6e6e6'/>
+<text x='265.5' y='380' text-anchor='middle' fill='#333'>1</text>
+<line x1='428.5' y1='40' x2='428.5' y2='362' stroke='#e6e6e6'/>
+<text x='428.5' y='380' text-anchor='middle' fill='#333'>1.5</text>
+<line x1='591.5' y1='40' x2='591.5' y2='362' stroke='#e6e6e6'/>
+<text x='591.5' y='380' text-anchor='middle' fill='#333'>2</text>
+<line x1='78' y1='311.1' x2='616' y2='311.1' stroke='#e6e6e6'/>
+<text x='70' y='315.1' text-anchor='end' fill='#333'>0.65</text>
+<line x1='78' y1='222.6' x2='616' y2='222.6' stroke='#e6e6e6'/>
+<text x='70' y='226.6' text-anchor='end' fill='#333'>0.7</text>
+<line x1='78' y1='134.1' x2='616' y2='134.1' stroke='#e6e6e6'/>
+<text x='70' y='138.1' text-anchor='end' fill='#333'>0.75</text>
+<line x1='78' y1='45.6' x2='616' y2='45.6' stroke='#e6e6e6'/>
+<text x='70' y='49.6' text-anchor='end' fill='#333'>0.8</text>
+<rect x='78' y='40' width='538' height='322' fill='none' stroke='#444'/>
+<rect x='97.5' y='342.4' width='10' height='10' fill='#000000'/>
+<rect x='260.5' y='148.7' width='10' height='10' fill='#000000'/>
+<rect x='586.5' y='57.5' width='10' height='10' fill='#000000'/>
+<circle cx='102.5' cy='313.1' r='4' fill='#D55E00'/>
+<circle cx='265.5' cy='137.3' r='4' fill='#D55E00'/>
+<circle cx='591.5' cy='54.6' r='4' fill='#D55E00'/>
+<circle cx='428' cy='52' r='4.5' fill='#000000'/>
+<text x='448' y='56' fill='#222'>3D thin slab</text>
+<circle cx='428' cy='71' r='4.5' fill='#D55E00'/>
+<text x='448' y='75' fill='#222'>SoftFlow quasi-2D</text>
+<text x='320.0' y='24' text-anchor='middle' font-size='15' font-weight='bold' fill='#111'>Array of full-height posts: permeability (Brinkman-Hele-Shaw)</text>
+<text x='347.0' y='406' text-anchor='middle' fill='#111'>post radius R / gap H</text>
+<text transform='translate(18,201.0) rotate(-90)' text-anchor='middle' fill='#111'>mean velocity / Darcy velocity</text>
+</svg>

@@ -30,3 +30,70 @@ def test_one_switch_gives_darcy_flow(tmp_path):
     g = sim.groups()
     assert g["gap"] == 6.0
     assert g["brinkman_length"] == pytest.approx(6.0 / 12 ** 0.5)
+
+
+# ── 3D column particles ──────────────────────────────────────────────────
+from pysoftflow import quasi2d as q2  # noqa: E402
+
+
+def _disc_sim(tmp_path, **ptype):
+    sim = SoftFlowSimulation()
+    sim.domain(72, 72)
+    sim.boundary(x="periodic", y="periodic")
+    sim.fluid(tau=1.0)
+    sim.body_force(fx=1e-6)
+    sim.quasi2d(gap=12.0, gap_inertia=False)
+    sim.particle_type("disc", model="hookean", k_stretch=0.02, k_bend=0.05, **ptype)
+    sim.particle("disc", center=(35.5, 35.5), radius=11.941643)
+    sim.output(directory=str(tmp_path), interval=0)
+    sim.initialize()
+    return sim
+
+
+def test_free_disc_speed_matches_3d_reference(tmp_path):
+    sim = _disc_sim(tmp_path, thickness=6.0, film=3.0)
+    for _ in range(6000):
+        sim.step()
+    cap = sim.capsules[0]
+    U = sum(cap.nodeVelocity(k).x for k in range(cap.numNodes())) / cap.numNodes()
+    assert U == pytest.approx(8.8799e-5, rel=0.01)       # slab3d run R12_f3_3
+    g = sim.groups()
+    assert g["beta"] == pytest.approx(0.5)
+    assert g["speed_ratio_theory"] == pytest.approx(q2.disc_speed_ratio(12, 3, 3))
+    assert g["depth"] == pytest.approx(q2.column(12, 6)["depth"])
+    cov = sim.core.footprintCoverage()
+    assert cov.sum() == pytest.approx(cap.area(), rel=1e-3)
+
+
+def test_particle_type_3d_validation():
+    sim = SoftFlowSimulation()
+    with pytest.raises(ValueError):
+        sim.particle_type("a", film=1.0)                      # films need a thickness
+    with pytest.raises(ValueError):
+        sim.particle_type("a", thickness=4, film=1, film_top=1)
+    with pytest.raises(ValueError):
+        sim.particle_type("a", film_model="bretherton")      # needs surface_tension
+    with pytest.raises(TypeError):
+        sim.quasi2d(gap=8, plate_film=1.0)                    # removed in v2.0
+    sim.particle_type("b", thickness=4, film_bottom=1)
+    q = sim._particle_types["b"].q2d
+    assert q.thickness == 4 and q.film_bottom == 1 and q.film_top < 0
+
+
+def test_theory_limits():
+    assert q2.disc_speed_ratio(12, 6 - 1e-9, 6 - 1e-9) == pytest.approx(1.5)
+    assert q2.disc_speed_ratio(12, 1e-5, 1e-5) < 1e-3
+    assert q2.disc_dipole(12, 1e-9, 1e-9) == pytest.approx(1.0, abs=1e-6)   # filling the gap: like a post
+    c = q2.column(12, 8, h1=1)
+    assert c["h2"] == pytest.approx(3) and c["d_eff"] == pytest.approx(10)
+    assert q2.bretherton_film(10, 0.1, 1e-3, 0.01) == pytest.approx(0.643 * 5 * (3e-2) ** (2 / 3))
+    m = q2.ring_moduli(0.01, 0.1, 12, 9, 10)
+    assert m["G_ring"] == pytest.approx(0.01 * 29 / q2.column(12, 9)["depth"])
+    # Beatus et al. (2006) longitudinal dispersion for point dipoles, no walls
+    r = q2.crystal_frequencies(8, 32.0, 8.0, 0.6, 0.4, 0.01)
+    import math
+    A = 0.4 * 64 * 0.01
+    for k, w in zip(r["k"], r["omega_x"]):
+        w_th = -2 * 0.6 * sum(2 * A / (j * 32.0) ** 3 * math.sin(k * j * 32.0) for j in range(1, 3000))
+        assert w == pytest.approx(w_th, rel=1e-3, abs=1e-12)
+    assert all(abs(g) < 1e-12 for g in r["growth_x"])

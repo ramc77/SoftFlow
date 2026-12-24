@@ -230,7 +230,72 @@ film one node thick). Each 3D free-disc speed comes from two fixed-disc
 runs (applied pressure gradient; disc translating through fluid at rest),
 combined by linearity.
 
-RESULTS_TABLE
+All runs: tau = 1, Stokes regime, periodic boxes 6 R wide (discs, posts)
+unless stated. U/u_D is the particle speed over the Darcy speed of the
+drive; "theory R>>H" is eq. (8). The quasi-2D runs use the same voxel disc
+area as the 3D runs.
+
+| Check | Result |
+|---|---|
+| Free disc, R/H = 1, films 3/3 (b/H = 0.50) | U/u_D: 3D 1.233, SoftFlow 1.229 (-0.4 %), theory R>>H 1.200; sedimentation mobility -2.6 % |
+| Free disc, R/H = 1, films 2/2 (b/H = 0.67) | U/u_D: 3D 1.025, SoftFlow 1.042 (+1.6 %), theory R>>H 0.978; sedimentation mobility -2.5 % |
+| Free disc, R/H = 1, films 1/1 (b/H = 0.83) | U/u_D: 3D 0.709, SoftFlow 0.753 (+6.2 %), theory R>>H 0.645; sedimentation mobility +0.7 % |
+| Free disc, R/H = 1, films 1/3 (b/H = 0.67) | U/u_D: 3D 0.875, SoftFlow 0.910 (+4.0 %), theory R>>H 0.813; sedimentation mobility +0.2 % |
+| Free disc, R/H = 2, films 3/3 (b/H = 0.50) | U/u_D: 3D 1.216, SoftFlow 1.214 (-0.1 %), theory R>>H 1.200; sedimentation mobility -1.6 % |
+| Free disc, R/H = 2, films 2/2 (b/H = 0.67) | U/u_D: 3D 0.999, SoftFlow 1.010 (+1.1 %), theory R>>H 0.978; sedimentation mobility -1.2 % |
+| Free disc, R/H = 2, films 1/1 (b/H = 0.83) | U/u_D: 3D 0.671, SoftFlow 0.696 (+3.7 %), theory R>>H 0.645; sedimentation mobility +0.7 % |
+| Free disc, R/H = 2, films 1/3 (b/H = 0.67) | U/u_D: 3D 0.839, SoftFlow 0.859 (+2.5 %), theory R>>H 0.813; sedimentation mobility +0.3 % |
+| Post array, R/H = 0.5 | permeability 3D 0.6295, SoftFlow 0.6489 (+3.1 %) |
+| Post array, R/H = 1 | permeability 3D 0.7389, SoftFlow 0.7482 (+1.3 %) |
+| Post array, R/H = 2 | permeability 3D 0.7905, SoftFlow 0.7949 (+0.6 %) |
+| 3D reference at twice the resolution (R = H, films H/12) | U/u_D 0.7093 -> 0.7034 (-0.8 %) |
+| Pair, axial, s/R = 2.5 | U_pair/U_single - 1: SoftFlow -7.12 %, point-dipole theory -6.67 % |
+| Pair, axial, s/R = 3 | U_pair/U_single - 1: SoftFlow -5.26 %, point-dipole theory -4.71 % |
+| Pair, axial, s/R = 4 | U_pair/U_single - 1: SoftFlow -3.12 %, point-dipole theory -2.80 % |
+| Pair, axial, s/R = 6 | U_pair/U_single - 1: SoftFlow -1.58 %, point-dipole theory -1.54 % |
+| Pair, lateral, s/R = 2.5 | U_pair/U_single - 1: SoftFlow +6.04 %, point-dipole theory +6.53 % |
+| Pair, lateral, s/R = 3 | U_pair/U_single - 1: SoftFlow +4.82 %, point-dipole theory +4.58 % |
+| Pair, lateral, s/R = 4 | U_pair/U_single - 1: SoftFlow +3.14 %, point-dipole theory +2.72 % |
+| Pair, lateral, s/R = 6 | U_pair/U_single - 1: SoftFlow +2.34 %, point-dipole theory +1.79 % |
+| Dipole strength zeta (H = 6, films 0.5, R = 2H) | fitted 0.410, theory (9) 0.407 |
+| Crystal a = 3R, long_m1 | omega SoftFlow -1.08e-05, theory -1.14e-05 (-6 %); amplitude growth rate 5.3e-06 per step |
+| Crystal a = 3R, long_m2 | omega SoftFlow -1.14e-05, theory -1.53e-05 (-26 %); amplitude growth rate 1.6e-05 per step |
+| Crystal a = 3R, trans_m1 | omega SoftFlow 2.59e-05, theory 1.95e-05 (+33 %); amplitude growth rate -4.4e-06 per step |
+| Crystal a = 3R, trans_m2 | omega SoftFlow 3.81e-05, theory 2.17e-05 (+76 %); amplitude growth rate -1.9e-05 per step |
+
+| | |
+|:---:|:---:|
+| ![Post arrays](media/v20_post_permeability.svg) | ![Pairs](media/v20_pair_interaction.svg) |
+| Post arrays: Brinkman-Hele-Shaw vs 3D | Pair interactions vs point-dipole theory |
+| ![Film sweep](media/v20_film_speed.svg) | ![Brinkman profiles](media/v20_brinkman_profiles.svg) |
+| Free disc (R = 4H) vs eq. (8), all film thicknesses | Channel profiles vs the Brinkman solution |
+
+What this shows:
+
+- **Fluid.** Darcy flow is exact; Brinkman side-wall profiles are within
+  0.09 % for H = 10; post arrays (full-height cylinders) match full 3D runs
+  within 3.1 % at R = H/2, 1.3 % at R = H and 0.6 % at R = 2H.
+- **Particles.** The free-disc speed and the sedimentation mobility match
+  full 3D runs within 2.6 % for films of H/6 or more at any R/H tested.
+  For thin films (H/12), SoftFlow is faster than 3D by 6 % at R = H,
+  3.7 % at R = 2H (see the table for R = 3H): the 3D rim layer slows a
+  squeezed particle less than the Brinkman term does. The 3D reference
+  itself changes by 0.8 % at twice the resolution. At R = 4H the free-disc
+  speed follows eq. (8) over all film thicknesses, from 3/2 (sheet at
+  mid-gap) to the squeezed limit, within 3.5 % for films of H/8 or more
+  (10 % at H/32; the box is periodic and R/H finite).
+- **Interactions.** The dipole strength of a free disc is within 1 % of
+  eq. (9). Pairs reproduce the point-dipole theory (with the periodic
+  back-flow correction) within 0.6 % of their speed at separations of
+  2.5-6 R, axial pairs slowing down and lateral pairs speeding up.
+- **Microfluidic crystal** (8 discs, spacing 3 R, channel 6 R). As in
+  Beatus et al., longitudinal waves travel upstream and transverse waves
+  downstream. The long-wave longitudinal frequency is within 6 % of the
+  point-dipole theory; shorter and transverse waves differ by 26-76 %, and
+  the amplitudes slowly grow (longitudinal) or decay (transverse), which
+  the leading-order point-dipole theory does not contain. At a = 3R the
+  finite size of the discs is not small ((R/a)^2 = 0.11); a quantitative
+  test needs a = 5-6 R (longer runs).
 
 ---
 
