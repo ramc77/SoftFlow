@@ -111,7 +111,9 @@ duplicate site.
 
 **v1.1 problem.** Friction was purely kinetic, `F_t = -mu F_n v_t/|v_t|`.
 A contact at rest had no friction, so friction could never hold an arch.
-Above the Coulomb limit the v1.1 law even let a capsule slide freely.
+On a slope with mu > tan(theta), where a capsule should stay put, the v1.1
+force reverses with the velocity every step, averages to zero, and the
+capsule slides as if there were no friction (blue curve below).
 
 **v1.2 model.** The Cundall-Strack tangential spring (Luding, Granular Matter
 10, 235, 2008): every contact keeps its tangential displacement xi in a

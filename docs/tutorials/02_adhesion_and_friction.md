@@ -25,6 +25,10 @@ available as `friction_model="kinetic"`.
 
 ![Incline test](../media/v12_static_friction.svg)
 
+Below mu / tan(theta) = 1 both laws slide at the analytic rate. Above it the
+Cundall-Strack spring holds the capsule, while the v1.1 kinetic law flips sign
+every step and lets it slide as if there were no friction.
+
 ## Adhesion with receptors and ligands
 
 ```python
