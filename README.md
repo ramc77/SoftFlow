@@ -48,34 +48,65 @@ Poiseuille channel.
 
 ---
 
-## What's new in v1.1
+## What's new
 
-v1.1 corrects the physics of the first release. **Results will differ
-from v1.0**, so state the version you used.
+### v1.2: clogging of soft, sticky particles
 
-- **Fluid–membrane coupling:** membrane forces reach the fluid in full;
-  v1.0 also multiplied them by the node spacing.
-- **No false drag:** velocity-correction forcing now acts on rigid
-  capsules only, and membrane damping no longer slows the whole capsule.
-- **No hidden force cap:** the per-cell force limit is off by default.
-- **Membrane:** strongly compressed Skalak membranes no longer lose stiffness.
-- **Contact:** repulsion is continuous at the cutoff and finite at contact.
-- **Lubrication:** 2-D cylinder law instead of the 3-D sphere law.
+v1.2 implements the 20 fixes of the clogging code review. **Results with
+adhesion, friction, MRT or contacts near walls differ from v1.1**, so state
+the version you used. Full list: [`docs/clogging.md`](docs/clogging.md) and
+[`CHANGELOG.md`](CHANGELOG.md).
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full list.
+- **Adhesion by receptor and ligand densities:** bond numbers no longer
+  depend on the membrane mesh; bonds to obstacles; typed bond anchors;
+  catch-slip rates for surface bonds; tension-only bonds.
+- **Static friction:** Cundall-Strack tangential springs, so friction can
+  hold an arch.
+- **Clog monitor:** throat flux against a particle-free baseline, passages,
+  arches between two named surfaces, local packing fraction, one declog
+  protocol, event logs, and avalanche statistics with confidence intervals.
+- **Exact reproducibility:** one master seed, every RNG and contact history
+  in the checkpoint, the same result for any number of threads.
+- **Numerics in the throat:** tau-independent wall position for MRT, no IBM
+  force lost into solids, capsule-obstacle lubrication, Mach / Re /
+  compressibility checks, NaN aborts the run with a dump.
+- **Sweeps:** `pysoftflow.batch` runs parameter grids and rebuilds the
+  summary from the event logs.
+
+| Clogging at a throat (2D) | Throat flux and detected clogs |
+|:---:|:---:|
+| [![2D clogging](docs/media/v12_clog.gif)](docs/media/v12_clog.mp4) | ![Flux](docs/media/v12_clog_flux.svg) |
+| **Bonds between capsules and to a pillar** | **Adhesion independent of the mesh** |
+| ![Bonds](docs/media/v12_adhesion_snapshot.png) | ![Mesh](docs/media/v12_adhesion_mesh.svg) |
+| **Static friction on an incline** | **MRT wall position vs tau** |
+| ![Friction](docs/media/v12_static_friction.svg) | ![MRT](docs/media/v12_mrt_wall.svg) |
 
 ### Choose a version
 
 | Version | Get it |
 |---|---|
-| **v1.1** (recommended) | `git checkout v1.1` |
+| **v1.2** (clogging fixes) | `git checkout v1.2` |
+| v1.1 | `git checkout v1.1` |
 | v1.0 (first release) | `git checkout v1.0` |
 
-To upgrade an existing copy from v1.0:
+To upgrade an existing copy:
 
 ```bash
-git fetch --tags && git checkout v1.1 && pip install -e ".[dev]"
+git fetch --tags && git checkout v1.2 && pip install -e ".[dev]"
 ```
+
+---
+
+## Start here
+
+New to SoftFlow? The [tutorials](docs/tutorials/README.md) take you from
+install to a clogging sweep in short, runnable steps:
+
+0. [Install and check](docs/tutorials/00_install.md)
+1. [Your first channel](docs/tutorials/01_first_channel.md)
+2. [Sticky, frictional particles](docs/tutorials/02_adhesion_and_friction.md)
+3. [A clogging experiment](docs/tutorials/03_clogging.md)
+4. [Parameter sweeps](docs/tutorials/04_sweeps.md)
 
 ---
 
@@ -86,13 +117,15 @@ git fetch --tags && git checkout v1.1 && pip install -e ".[dev]"
 | **D2Q9 LBM** | BGK / MRT / **regularized** collision; built-in stability monitoring |
 | **IBM coupling** | Peskin 4-pt delta; constraint forcing for rigid bodies (Luo 2007) |
 | **Membrane mechanics** | Hookean, Neo-Hookean, **Skalak** (RBCs), **WLC** (cytoskeleton); Helfrich bending |
-| **Adhesion** | Reversible **Bell** and **catch-slip** bonds (Thomas-Vogel-Sokurenko 2008) |
+| **Adhesion** | Reversible **Bell** and **catch-slip** bonds with receptor/ligand densities; to capsules, walls and obstacles |
+| **Contact** | Repulsion, damping and **static friction** (Cundall-Strack) |
+| **Clogging** | Clog monitor, declog protocol, avalanche statistics, batch sweeps |
 | **Chemistry** | Advection-diffusion + Fick leaching + Langmuir adsorption |
 | **Lubrication** | Sub-grid squeeze-film correction for dense suspensions |
 | **Two-phase fluid** | Shan-Chen multiphase with Carnahan-Starling EOS |
 | **Free surface** | Wet-dry LBM for dam-break / gravity-driven flows |
 | **Diagnostics** | Segregation, mixing entropy, RDF, **Hoshen-Kopelman** clusters, lane order |
-| **Reproducibility** | Per-run `run_manifest.json` with git SHA, compiler flags, full config, seed |
+| **Reproducibility** | One master seed, bit-exact restarts, same result for any thread count; per-run `run_manifest.json` |
 | **Output** | ParaView (`.pvd` / `.vti` / `.vtp`) + CSV time-series for ML |
 | **Performance** | OpenMP-parallel C++ core; ~10k lattice cells × 30 capsules at ~40 steps/s on a laptop |
 
@@ -124,7 +157,10 @@ Ubuntu are in [`INSTALL.md`](INSTALL.md), including troubleshooting.**
 | Doc | What's in it |
 |---|---|
 | **[`INSTALL.md`](INSTALL.md)** | Prerequisites + platform-specific install + troubleshooting |
+| **[`docs/tutorials/`](docs/tutorials/README.md)** | Step-by-step lessons for new users |
 | **[`docs/api/python_api.md`](docs/api/python_api.md)** | Full reference for every `sim.X()` method |
+| [`docs/clogging.md`](docs/clogging.md) | v1.2 clogging features, models, tests, the 20 review items |
+| [`validation/`](validation/) | Scripts that make every plot and movie on this page |
 | [`examples/README.md`](examples/README.md) | Five canonical runnable demos |
 | [`docs/theory/`](docs/theory/) | LBM, IBM, ADR, adhesion, lubrication, membrane derivations |
 | [`docs/drug_delivery.md`](docs/drug_delivery.md) | Drug-delivery module |
@@ -135,7 +171,7 @@ Ubuntu are in [`INSTALL.md`](INSTALL.md), including troubleshooting.**
 
 ## Examples
 
-Five runnable scripts in [`examples/`](examples/), each with a
+Runnable scripts in [`examples/`](examples/) and [`validation/`](validation/), most with a
 `--smoke` flag for a 5–30 s sanity run and a full production length:
 
 | # | Topic | Run | Headline output |
@@ -145,11 +181,10 @@ Five runnable scripts in [`examples/`](examples/), each with a
 | 3 | Segregation + jamming diagnostics | `python examples/03_segregation_diagnostics/run.py` | Hoshen-Kopelman cluster sizes, Z-matrix |
 | 4 | Drug delivery (5 release modes) | `python examples/04_drug_delivery/run.py --mode first_order` | Delivery efficiency η, dose maps |
 | 5 | Tumour-growth proxy in flow | `python examples/05_tumor_growth/run.py` | Division events, embolization detection |
+| 6 | Clogging at a throat (v1.2) | `python validation/v12_clog_demo.py` | Clog events, avalanches, movie |
 
 Open the resulting `output/<name>/{fluid,particles}.pvd` files in
 ParaView and hit the play button.
-
----
 
 ---
 
@@ -165,9 +200,15 @@ A non-negotiable test suite (see [`tests/verification/`](tests/verification/)):
 | Rigid disk in Poiseuille | Segré–Silberberg radial focusing | < 10 % radial position |
 | Pure diffusion of scalar | `σ² = 2Dt` | < 2 % |
 | Advection–diffusion | `D_eff = D + Pe²·D/210` (Taylor dispersion) | < 5 % |
+| Adhesion vs membrane mesh (v1.2) | Same bond number at 48, 96, 192 nodes | < 5 % |
+| Static friction on an incline (v1.2) | Sticks for mu_s > tan(theta), slides as predicted below | ±0.1 lattice units |
+| MRT wall position (v1.2) | Poiseuille error independent of tau | < 1e-7 |
+| IBM force next to a wall (v1.2) | All spread force reaches the fluid | < 1e-12 |
+| Reproducibility (v1.2) | Same hash for 1 and N threads, bit-exact restart | exact |
 
 Run with `ctest --test-dir build --output-on-failure` or
-`pytest tests/ -q`.
+`pytest tests/ -q`. The plots above are made by `validation/*.py`
+(no matplotlib needed).
 
 ---
 
@@ -182,15 +223,17 @@ output directory containing:
 - All declared parameters (units, geometry, fluid, particles, …)
 - All RNG seeds
 
-This is verbatim what reviewers ask for. Re-running with the same
-manifest reproduces the result bit-for-bit.
+Since v1.2 a run with the same seed and the same build gives the same
+result for any number of OpenMP threads, and a checkpoint restart is
+bit-exact. For identical results on another machine, build with
+`-DSOFTFLOW_STRICT_FP=ON`.
 
 ---
 
 ## Limitations
 
 - **2D only.** A 3D extension is on the roadmap but not in this
-  release.
+  release. Plain 2D capsules are rings (cylinders).
 - **No GPU.** The data layout is GPU-friendly (SoA), but the CUDA /
   HIP kernels are not implemented yet.
 - **Newtonian fluid by default.** A power-law option exists but
