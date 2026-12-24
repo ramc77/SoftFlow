@@ -320,7 +320,8 @@ struct AdhesionParams {
     std::vector<int> wall_types;
 
     // Type-dependent: adhesion_matrix[i][j] = true means types i,j can bond
-    // Empty = all types can bond with all types
+    // Empty = no capsule-capsule bonds (the C++ code warns). The Python
+    // sim.adhesion(...) helper fills this from its pairs argument.
     std::vector<std::vector<bool>> adhesion_matrix;
 };
 

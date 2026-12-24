@@ -189,10 +189,10 @@ Low-level API: `MembraneParams.q2d` (`Quasi2DParticleParams`) and
 `Simulation.enable_quasi2d(gap, ...)`; `Simulation.footprintCoverage()`
 returns the footprint coverage field.
 
-**Particle types without a thickness** keep the depth-averaged-capsule
-behaviour of the first v2.0 draft (2D per-depth inputs, plate friction
-everywhere) and print a warning. `quasi2d(plate_film=...)` from that draft
-was removed; give the films per particle type instead.
+**Particle types without a thickness** are treated as depth-averaged
+capsules (2D per-depth inputs, plate friction everywhere) and print a
+warning. Give `thickness` and the films per particle type for the 3D
+column model.
 
 ---
 

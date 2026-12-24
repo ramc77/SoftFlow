@@ -29,17 +29,21 @@ of v1.2.
   thin-slab reference runs, SoftFlow drivers, `run_all.sh`, `analyse.py`.
 - `Simulation.footprintCoverage()`; `groups()` adds the column numbers.
 
-### Removed (from the first v2.0 draft)
-- `quasi2d(plate_film=...)`: replaced by per-type films (raises a
-  TypeError that says so). Particle types without a thickness keep the
-  draft's depth-averaged-capsule behaviour and print a warning.
+### Changed
 - The clog monitor baseline, `groups()` (gap, Brinkman length, kappa,
   gap/d, Re_gap) and the manifest (`quasi2d` block) include the mode; the
   2D-cylinder lubrication law is switched off unless
   `keep_2d_lubrication=True`.
 - `sim.tilted_gravity(g, tilt_deg, direction)` for tilted cells.
-- `tests/v20/test_quasi2d.cpp`, `validation/v20_quasi2d.py`,
+- Particle types without a thickness in quasi-2D mode are treated as
+  depth-averaged capsules and print a warning.
+- Tests, validation and docs: `tests/v20/test_quasi2d.cpp` (including a
+  bit-exact restart of a quasi-2D run), `validation/v20_quasi2d.py`,
   `docs/quasi2d.md`, tutorial 5.
+
+### Fixed
+- `AdhesionParams::adhesion_matrix` comment: an empty matrix means no
+  capsule-capsule bonds (the Python `sim.adhesion(...)` helper fills it).
 
 ## v1.2
 

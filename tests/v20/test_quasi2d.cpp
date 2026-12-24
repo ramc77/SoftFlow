@@ -10,6 +10,7 @@
 #include <doctest/doctest.h>
 #include "engine/simulation.h"
 #include "lbm/quasi2d_columns.h"
+#include "io/checkpoint.h"
 #include <cmath>
 
 using namespace softflow;
@@ -219,4 +220,45 @@ TEST_CASE("quasi-2D off reproduces the 2D solver bit for bit") {
         return sim.stateHash();
     };
     CHECK(mk(false) == mk(true));
+}
+
+TEST_CASE("quasi-2D columns: checkpoint restart is bit-exact, fixed and Bretherton films") {
+    // The column state is rebuilt from the saved capsules at the first step,
+    // so a v5 checkpoint restarts a quasi-2D run exactly.
+    auto mk = [](Simulation*& out) {
+        auto p = base(64, 48, 1.0, 10.0, true);
+        p.fluid.body_force_x = 2e-6;
+        p.output_dir = "/tmp/sf_v20_q2d_restart";
+        out = new Simulation(p);
+        auto a = disc(10.0, 1.0, 1.0);
+        auto b = disc(10.0, 1.0, 3.0);
+        b.density = 1.2;
+        out->addCapsule(Vec2d{18.0, 24.0}, 7.0, 0, a, 0);
+        out->addCapsule(Vec2d{44.0, 24.0}, 7.0, 0, b, 1);
+        auto c = disc(10.0, 1.0, 1.0);
+        c.q2d.film_model = 1;
+        c.q2d.surface_tension = 0.05;
+        out->addCapsule(Vec2d{30.0, 10.0}, 5.0, 0, c, 2);
+        out->initialize();
+    };
+    Simulation* s1 = nullptr;
+    mk(s1);
+    for (int t = 0; t < 400; ++t) s1->step();
+    const std::string ck = "/tmp/sf_v20_q2d_restart.chk";
+    REQUIRE(Checkpoint::save(*s1, ck));
+    for (int t = 0; t < 400; ++t) s1->step();
+    const auto h1 = s1->stateHash();
+    const Real k1 = s1->capsules()[0].kStretch();
+    Simulation* s2 = nullptr;
+    mk(s2);
+    REQUIRE(Checkpoint::load(*s2, ck));
+    s2->step();
+    CHECK(s2->capsules()[1].q2dActive());
+    CHECK(s2->capsules()[1].q2dFilmTop() == doctest::Approx(3.0));
+    CHECK(s2->capsules()[2].q2dFilmTop() == doctest::Approx(s1->capsules()[2].q2dFilmTop()).epsilon(0.05));
+    for (int t = 1; t < 400; ++t) s2->step();
+    CHECK(s2->capsules()[0].kStretch() == doctest::Approx(k1));   // moduli not mapped twice
+    CHECK(s2->stateHash() == h1);
+    delete s1;
+    delete s2;
 }
