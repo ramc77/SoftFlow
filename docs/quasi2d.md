@@ -245,6 +245,7 @@ area as the 3D runs.
 | Free disc, R/H = 2, films 2/2 (b/H = 0.67) | U/u_D: 3D 0.999, SoftFlow 1.010 (+1.1 %), theory R>>H 0.978; sedimentation mobility -1.2 % |
 | Free disc, R/H = 2, films 1/1 (b/H = 0.83) | U/u_D: 3D 0.671, SoftFlow 0.696 (+3.7 %), theory R>>H 0.645; sedimentation mobility +0.7 % |
 | Free disc, R/H = 2, films 1/3 (b/H = 0.67) | U/u_D: 3D 0.839, SoftFlow 0.859 (+2.5 %), theory R>>H 0.813; sedimentation mobility +0.3 % |
+| Free disc, R/H = 3, films 1/1 (b/H = 0.83) | U/u_D: 3D 0.656, SoftFlow 0.674 (+2.6 %), theory R>>H 0.645; sedimentation mobility +0.5 % |
 | Post array, R/H = 0.5 | permeability 3D 0.6295, SoftFlow 0.6489 (+3.1 %) |
 | Post array, R/H = 1 | permeability 3D 0.7389, SoftFlow 0.7482 (+1.3 %) |
 | Post array, R/H = 2 | permeability 3D 0.7905, SoftFlow 0.7949 (+0.6 %) |
@@ -278,7 +279,7 @@ What this shows:
 - **Particles.** The free-disc speed and the sedimentation mobility match
   full 3D runs within 2.6 % for films of H/6 or more at any R/H tested.
   For thin films (H/12), SoftFlow is faster than 3D by 6 % at R = H,
-  3.7 % at R = 2H (see the table for R = 3H): the 3D rim layer slows a
+  3.7 % at R = 2H and 2.6 % at R = 3H (falling about as H/R): the 3D rim layer slows a
   squeezed particle less than the Brinkman term does. The 3D reference
   itself changes by 0.8 % at twice the resolution. At R = 4H the free-disc
   speed follows eq. (8) over all film thicknesses, from 3/2 (sheet at
