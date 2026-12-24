@@ -489,8 +489,34 @@ class SoftFlowSimulation:
         indent_depth: float = 0.4,
         is_rigid: bool = False,
         outline=None,
+        thickness: Optional[float] = None,
+        film: Optional[float] = None,
+        film_bottom: Optional[float] = None,
+        film_top: Optional[float] = None,
+        film_model: str = "fixed",
+        surface_tension: float = 0.0,
+        film_min: float = 0.02,
+        faces: bool = True,
+        plate_friction: float = 0.0,
     ) -> "SoftFlowSimulation":
         """Define a named particle (capsule) type with membrane properties.
+
+        **Quasi-2D (v2.0) 3D description.** With ``quasi2d()`` on, give the
+        particle's 3D thickness ``thickness`` = b (lattice units) and its
+        lubricating films to the plates: ``film`` (both films, symmetric),
+        or ``film_bottom`` / ``film_top`` (h1 + b + h2 = gap; one of them is
+        enough). ``film_model="bretherton"`` uses the Bretherton/Park-Homsy
+        film of a pancake droplet, h = 0.643 (gap/2) (3 Ca)^(2/3) with
+        Ca = mu U / ``surface_tension``, recomputed from the particle speed
+        (then b = gap - 2h and ``thickness`` is not needed).
+        With a thickness, every material input of this type is 3D:
+        ``k_stretch``/``G_s``/``eta_membrane`` are surface moduli of the
+        closed shell (``faces=True``: two faces and the rim band; ``False``:
+        rim band only), ``k_bend`` is the shell bending modulus, and
+        ``density`` is the 3D density (buoyancy uses the volume area x b).
+        ``plate_friction`` is a Coulomb coefficient against the plate the
+        particle rests on (load from ``quasi2d(gravity_normal=...)`` or
+        ``tilted_gravity``). See docs/quasi2d.md.
 
         ``outline`` (optional): closed rest outline as an (N, 2) array of
         points relative to the cell centre, in units of the particle radius
@@ -622,6 +648,35 @@ class SoftFlowSimulation:
                 raise ValueError("outline needs at least 3 points")
             mp.shape = _sc.CapsuleShape.CUSTOM
             mp.custom_outline = [_sc.Vec2d(x, y) for x, y in pts]
+
+        # v2.0 quasi-2D 3D description
+        if film_model not in ("fixed", "bretherton"):
+            raise ValueError("film_model must be 'fixed' or 'bretherton'")
+        if hasattr(_sc, "Quasi2DParticleParams"):
+            q = _sc.Quasi2DParticleParams()
+            if film is not None and (film_bottom is not None or film_top is not None):
+                raise ValueError("give either film (symmetric) or film_bottom/film_top")
+            if film_model == "bretherton":
+                if not surface_tension > 0:
+                    raise ValueError("film_model='bretherton' needs surface_tension > 0")
+                q.film_model = 1
+                q.surface_tension = float(surface_tension)
+            elif thickness is not None:
+                if not thickness > 0:
+                    raise ValueError("thickness must be > 0")
+                q.thickness = float(thickness)
+                if film is not None:
+                    q.film_bottom = q.film_top = float(film)
+                if film_bottom is not None:
+                    q.film_bottom = float(film_bottom)
+                if film_top is not None:
+                    q.film_top = float(film_top)
+            elif any(v is not None for v in (film, film_bottom, film_top)):
+                raise ValueError("films need a particle thickness (thickness=...)")
+            q.film_min = float(film_min)
+            q.faces = bool(faces)
+            q.plate_friction = float(plate_friction)
+            mp.q2d = q
 
         self._particle_types[name] = mp
         if name not in self._particle_type_ids:
@@ -785,44 +840,60 @@ class SoftFlowSimulation:
         enabled: bool = True,
         friction_coeff: float = 12.0,
         gap_inertia: bool = True,
-        plate_film: float = 0.0,
+        gravity_normal: float = 0.0,
+        footprint_update_interval: int = 1,
+        footprint_subrows: int = 4,
         keep_2d_lubrication: bool = False,
+        plate_film=None,
     ) -> "SoftFlowSimulation":
         """Switch on the quasi-2D (Hele-Shaw) mode (v2.0) with ONE call.
 
         The lattice then solves the gap-averaged flow between two plates a
-        distance ``gap`` (lattice units) apart:
+        distance ``gap`` = H (lattice units) apart:
 
-            rho (du/dt + 6/5 (u.grad)u) = -grad p + mu lap u - 12 mu/gap^2 u + f
+            rho (du/dt + 6/5 (u.grad)u) = -grad p + mu lap u - 12 mu/H^2 u + f
 
-        Everything that depends on it follows automatically: the implicit
-        plate friction acts on the fluid everywhere (inside capsules with
-        their own viscosity when a viscosity contrast is on), the particle-free
-        clog baseline, the dimensionless groups (``groups()`` adds gap,
-        Brinkman length, kappa, gap/d, Re_gap), the manifest, and the
-        lubrication model (the 2D-cylinder correction is switched off unless
-        ``keep_2d_lubrication``). ``plate_film > 0`` adds Couette drag of two
-        particle-plate films of that thickness, for particles squeezed by
-        the plates. Forces stay per unit depth: multiply by ``gap`` for 3D
-        forces. See docs/quasi2d.md.
+        Particles are 3D columns: give each particle type its 3D thickness
+        and films (``particle_type(..., thickness=b, film=h)``). Inside a
+        particle's footprint the plate friction is that of the two
+        lubricating films, every particle force is a 3D force divided by
+        the effective depth D (~ (H + b)/2), and the particle moves at
+        (H/D) times the depth-averaged velocity, which reproduces
+        lubrication theory exactly (docs/quasi2d.md). ``groups()`` reports
+        the column (beta = b/H, films, D) and the predicted free-disc speed.
+
+        ``gravity_normal``: gravity component normal to the plates (towards
+        the bottom plate), the load of ``plate_friction``. The 2D-cylinder
+        lubrication law is switched off unless ``keep_2d_lubrication``.
+        Fluid forces stay per unit depth (multiply by H for 3D forces).
         """
+        if plate_film is not None:
+            raise TypeError("quasi2d(plate_film=...) was replaced in v2.0 by the 3D column model: "
+                            "give particle_type(..., thickness=b, film=h) instead (docs/quasi2d.md)")
         if enabled and not gap > 0:
             raise ValueError("quasi2d: gap must be > 0")
         self._quasi2d = dict(enabled=enabled, gap=float(gap), friction_coeff=friction_coeff,
-                             gap_inertia=gap_inertia, plate_film=plate_film,
+                             gap_inertia=gap_inertia, gravity_normal=float(gravity_normal),
+                             footprint_update_interval=int(footprint_update_interval),
+                             footprint_subrows=int(footprint_subrows),
                              keep_2d_lubrication=keep_2d_lubrication)
         return self
 
     def tilted_gravity(self, g: float, tilt_deg: float, direction: str = "-y",
                        target: str = "capsules") -> "SoftFlowSimulation":  # apply_to of gravity()
-        """In-plane gravity of a tilted quasi-2D cell: |g_plane| = g sin(tilt).
+        """Gravity of a quasi-2D cell tilted by ``tilt_deg`` from horizontal.
 
-        ``direction`` is the in-plane downhill direction (``"-y"``, ``"+y"``,
-        ``"-x"``, ``"+x"``). Buoyancy uses (rho_particle - rho_fluid) A g.
+        In-plane component |g| sin(tilt) along ``direction`` (``"-y"``,
+        ``"+y"``, ``"-x"``, ``"+x"``), acting on (rho_p - rho_f) A b (3D
+        volume); the normal component g cos(tilt) loads the particle-plate
+        Coulomb friction (``particle_type(plate_friction=...)``).
+        Call after ``quasi2d()``.
         """
         import math
         gp = g * math.sin(math.radians(tilt_deg))
         vec = {"-y": (0.0, -gp), "+y": (0.0, gp), "-x": (-gp, 0.0), "+x": (gp, 0.0)}[direction]
+        if self._quasi2d:
+            self._quasi2d["gravity_normal"] = g * math.cos(math.radians(tilt_deg))
         return self.gravity(gx=vec[0], gy=vec[1], apply_to=target)
 
     def seed(self, value: int) -> "SoftFlowSimulation":

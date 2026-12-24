@@ -23,6 +23,13 @@ public:
     /// force field (explicit; uses the velocity of the previous step).
     void addGapInertia(LatticeField& field) const;
 
+    /// v2.0 3D columns: per-node footprint coverage phi and footprint
+    /// friction kappa_fp = sum phi_c kappa_in,c. The node friction becomes
+    /// (1 - phi) c_f nu_loc / H^2 + kappa_fp, and the gap-inertia term is
+    /// weighted by (1 - phi) (no Poiseuille profile inside a footprint).
+    /// Pass nullptrs to switch the columns off.
+    void setColumns(const Real* phi, const Real* kappa_fp) { phi_ = phi; kfp_ = kappa_fp; }
+
     /// Before collision, after computeMacroscopic(): make the velocity
     /// implicit in the friction and add F = -kappa rho u to the force field.
     void applyImplicitFriction(LatticeField& field, const Real* tau_local);
@@ -38,6 +45,13 @@ private:
     Quasi2DParams p_;
     Real tau_;
     std::vector<Real> ufx_, ufy_;   // velocity used in this step's friction
+    const Real* phi_ = nullptr;     // footprint coverage (v2.0 columns)
+    const Real* kfp_ = nullptr;     // footprint friction
+    Real nodeKappa(int n, const Real* tau_local) const {
+        const Real k_out = tau_local ? kappa(tau_local[n]) : kappa();
+        if (!phi_) return k_out;
+        return (1.0 - phi_[n]) * k_out + kfp_[n];
+    }
 };
 
 } // namespace softflow

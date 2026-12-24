@@ -25,6 +25,7 @@ Capsule::Capsule(int id, Vec2d center, Real radius, int num_nodes,
       aspect_ratio_(params.aspect_ratio),
       indent_depth_(params.indent_depth),
       is_rigid_(params.is_rigid),
+      q2d_params_(params.q2d),
       type_id_(type),
       id_(id),
       wlc_L_max_ratio_(params.wlc_L_max_ratio),
@@ -700,7 +701,8 @@ void Capsule::applyBuoyancyForce(Real gx, Real gy, Real rho_fluid) {
     Real delta_rho = density_ - rho_fluid;
     if (std::abs(delta_rho) < 1e-12) return;
 
-    Real A = area();
+    // v2.0 quasi-2D: 3D buoyancy (rho_p - rho_f) A b g divided by d_eff
+    Real A = area() * q2d_buoy_;
     Real inv_n = 1.0 / static_cast<Real>(num_nodes_);
     Real fx = delta_rho * A * gx * inv_n;
     Real fy = delta_rho * A * gy * inv_n;

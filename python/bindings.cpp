@@ -167,6 +167,17 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("nn_tau_min", &FluidParams::nn_tau_min)
         .def_readwrite("nn_tau_max", &FluidParams::nn_tau_max);
 
+    py::class_<Quasi2DParticleParams>(m, "Quasi2DParticleParams")
+        .def(py::init<>())
+        .def_readwrite("thickness", &Quasi2DParticleParams::thickness)
+        .def_readwrite("film_bottom", &Quasi2DParticleParams::film_bottom)
+        .def_readwrite("film_top", &Quasi2DParticleParams::film_top)
+        .def_readwrite("film_model", &Quasi2DParticleParams::film_model)
+        .def_readwrite("surface_tension", &Quasi2DParticleParams::surface_tension)
+        .def_readwrite("film_min", &Quasi2DParticleParams::film_min)
+        .def_readwrite("faces", &Quasi2DParticleParams::faces)
+        .def_readwrite("plate_friction", &Quasi2DParticleParams::plate_friction);
+
     py::class_<MembraneParams>(m, "MembraneParams")
         .def(py::init<>())
         .def_readwrite("model", &MembraneParams::model)
@@ -189,7 +200,8 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("aspect_ratio", &MembraneParams::aspect_ratio)
         .def_readwrite("indent_depth", &MembraneParams::indent_depth)
         .def_readwrite("custom_outline", &MembraneParams::custom_outline)
-        .def_readwrite("is_rigid", &MembraneParams::is_rigid);
+        .def_readwrite("is_rigid", &MembraneParams::is_rigid)
+        .def_readwrite("q2d", &MembraneParams::q2d);
 
     py::class_<RepulsionParams>(m, "RepulsionParams")
         .def(py::init<>())
@@ -301,8 +313,10 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("gap", &Quasi2DParams::gap)
         .def_readwrite("friction_coeff", &Quasi2DParams::friction_coeff)
         .def_readwrite("gap_inertia", &Quasi2DParams::gap_inertia)
-        .def_readwrite("plate_film", &Quasi2DParams::plate_film)
-        .def_readwrite("plate_film_max_coeff", &Quasi2DParams::plate_film_max_coeff)
+        .def_readwrite("footprint_update_interval", &Quasi2DParams::footprint_update_interval)
+        .def_readwrite("footprint_subrows", &Quasi2DParams::footprint_subrows)
+        .def_readwrite("gravity_normal", &Quasi2DParams::gravity_normal)
+        .def_readwrite("plate_friction_velocity", &Quasi2DParams::plate_friction_velocity)
         .def_readwrite("keep_2d_lubrication", &Quasi2DParams::keep_2d_lubrication);
 
     py::class_<SimulationParams>(m, "SimulationParams")
@@ -533,6 +547,18 @@ PYBIND11_MODULE(softflow_core, m) {
     // ═══════════════════════════════════════════════════════════════
 
     py::class_<Capsule>(m, "Capsule")
+        .def("q2dActive", &Capsule::q2dActive)
+        .def("q2dThickness", &Capsule::q2dThickness)
+        .def("q2dFilmBottom", &Capsule::q2dFilmBottom)
+        .def("q2dFilmTop", &Capsule::q2dFilmTop)
+        .def("q2dEffectiveDepth", &Capsule::q2dEffectiveDepth)
+        .def("q2dVelocityScale", &Capsule::q2dVelocityScale)
+        .def("q2dDepth", &Capsule::q2dDepth)
+        .def("q2dSlipCoeff", &Capsule::q2dSlipCoeff)
+        .def("q2dFrictionRate", &Capsule::q2dFrictionRate)
+        .def("kStretch", &Capsule::kStretch)
+        .def("shearModulus", &Capsule::shearModulus)
+        .def("kBend", &Capsule::kBend)
         .def("nodePosition", &Capsule::nodePosition, py::arg("k"))
         .def("nodeVelocity", &Capsule::nodeVelocity, py::arg("k"))
         .def("nodeForce", &Capsule::nodeForce, py::arg("k"))
@@ -1069,10 +1095,25 @@ PYBIND11_MODULE(softflow_core, m) {
             d["w_over_d_eff"] = g.w_over_d_eff;
             d["gap"] = g.gap; d["brinkman_length"] = g.brinkman_length; d["kappa"] = g.kappa;
             d["gap_over_d"] = g.gap_over_d; d["Re_gap"] = g.Re_gap;
+            if (g.q2d_d_eff > 0.0) {
+                d["thickness"] = g.q2d_thickness; d["beta"] = g.q2d_beta;
+                d["film_bottom"] = g.q2d_film_bottom; d["film_top"] = g.q2d_film_top;
+                d["d_eff"] = g.q2d_d_eff; d["depth"] = g.q2d_depth; d["velocity_scale"] = g.q2d_velocity_scale;
+                d["kappa_footprint"] = g.q2d_kappa_in; d["speed_ratio_theory"] = g.q2d_speed_ratio;
+            }
             return d;
         })
         .def("stateHash", &Simulation::stateHash)
         .def("isQuasi2D", &Simulation::isQuasi2D)
+        .def("footprintCoverage", [](const Simulation& s) {
+            const auto* q = s.quasi2dColumns();
+            py::array_t<Real> a({s.params().ny, s.params().nx});
+            auto r = a.mutable_unchecked<2>();
+            for (int y = 0; y < s.params().ny; ++y)
+                for (int x = 0; x < s.params().nx; ++x)
+                    r(y, x) = (q && q->anyActive()) ? q->coverage()[static_cast<size_t>(y) * s.params().nx + x] : 0.0;
+            return a;
+        })
         .def("effectiveSeed", &Simulation::effectiveSeed)
         .def("seedFor", [](const Simulation& s, const std::string& tag) { return s.rngRegistry().seedFor(tag); },
              py::arg("tag"))

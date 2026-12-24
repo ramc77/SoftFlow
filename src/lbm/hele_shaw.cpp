@@ -42,8 +42,9 @@ void HeleShawForcing::addGapInertia(LatticeField& field) const {
         // The lattice carries (u.grad)u with factor 1; the gap average has 6/5.
         const Real ax = ux[n] * dux_dx + uy[n] * dux_dy;
         const Real ay = ux[n] * duy_dx + uy[n] * duy_dy;
-        Fx[n] -= 0.2 * rho[n] * ax;
-        Fy[n] -= 0.2 * rho[n] * ay;
+        const Real wgt = phi_ ? (1.0 - phi_[n]) : 1.0;
+        Fx[n] -= 0.2 * wgt * rho[n] * ax;
+        Fy[n] -= 0.2 * wgt * rho[n] * ay;
     }
 }
 
@@ -57,13 +58,12 @@ void HeleShawForcing::applyImplicitFriction(LatticeField& field, const Real* tau
     const CellType* fl = field.cellTypeData();
     Real* Fx = field.FxData();
     Real* Fy = field.FyData();
-    const Real k0 = kappa();
 #ifdef _OPENMP
     #pragma omp parallel for schedule(static)
 #endif
     for (int n = 0; n < N; ++n) {
         if (fl[n] != CellType::FLUID) continue;
-        const Real k = tau_local ? kappa(tau_local[n]) : k0;
+        const Real k = nodeKappa(n, tau_local);
         // computeMacroscopic gave u* = (sum f c + F_other / 2) / rho.
         // With F = F_other - k rho u:  u = u* / (1 + k/2).
         const Real s = 1.0 / (1.0 + 0.5 * k);
@@ -81,13 +81,12 @@ void HeleShawForcing::postStepCorrection(LatticeField& field, const Real* tau_lo
     Real* ux = field.uxData();
     Real* uy = field.uyData();
     const CellType* fl = field.cellTypeData();
-    const Real k0 = kappa();
 #ifdef _OPENMP
     #pragma omp parallel for schedule(static)
 #endif
     for (int n = 0; n < N; ++n) {
         if (fl[n] != CellType::FLUID) continue;
-        const Real k = tau_local ? kappa(tau_local[n]) : k0;
+        const Real k = nodeKappa(n, tau_local);
         // u_c = (sum f c + F_other/2 - k rho u_f / 2) / rho  ->  implicit u
         ux[n] = (ux[n] + 0.5 * k * ufx_[n]) / (1.0 + 0.5 * k);
         uy[n] = (uy[n] + 0.5 * k * ufy_[n]) / (1.0 + 0.5 * k);

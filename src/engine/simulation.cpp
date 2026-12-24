@@ -158,11 +158,14 @@ Simulation::Simulation(const SimulationParams& params)
     // v2.0 quasi-2D (Hele-Shaw) mode
     if (params.quasi2d.enabled) {
         hele_shaw_ = std::make_unique<HeleShawForcing>(params.quasi2d, params.fluid.tau);
-        std::cout << "Quasi-2D mode: gap h = " << params.quasi2d.gap
-                  << ", plate friction kappa = c_f nu/h^2 = " << hele_shaw_->kappa()
-                  << ", Brinkman length h/sqrt(c_f) = " << hele_shaw_->brinkmanLength()
+        q2d_columns_ = std::make_unique<Quasi2DColumns>(
+            params.quasi2d, params.nx, params.ny, params.kinematicViscosity(), params.fluid.rho0,
+            params.fluid.boundary_type == BoundaryType::PERIODIC);
+        std::cout << "Quasi-2D mode: gap H = " << params.quasi2d.gap
+                  << ", plate friction kappa = c_f nu/H^2 = " << hele_shaw_->kappa()
+                  << ", Brinkman length H/sqrt(c_f) = " << hele_shaw_->brinkmanLength()
                   << (params.quasi2d.gap_inertia ? ", gap inertia 6/5 on" : "")
-                  << (params.quasi2d.plate_film > 0.0 ? ", particle-plate films on" : "") << std::endl;
+                  << "; particles with a 3D thickness are lubricated columns" << std::endl;
         if (hele_shaw_->brinkmanLength() < 1.0)
             std::cerr << "*** Quasi-2D: Brinkman length " << hele_shaw_->brinkmanLength()
                       << " < 1 lattice unit: side-wall layers are not resolved (refine the lattice "
@@ -560,6 +563,9 @@ void Simulation::step() {
     // 1. Clear all forces on membrane nodes
     capsules_.clearAllForces();
 
+    // 1b. v2.0 quasi-2D columns (new particles, films, footprints)
+    if (q2d_columns_) updateQuasi2DColumns();
+
     // 2. Compute membrane internal forces (stretch, bend, area, perimeter, viscous)
     if (profiling) profiler_.start(timer_membrane_);
     capsules_.computeAllMembraneForces();
@@ -613,8 +619,8 @@ void Simulation::step() {
         }
     }
 
-    // 3e. v2.0 quasi-2D particle-plate films
-    if (hele_shaw_ && params_.quasi2d.plate_film > 0.0) applyPlateFilmDrag();
+    // 3e. v2.0 quasi-2D particle-plate Coulomb friction (heavy particles)
+    if (q2d_columns_) q2d_columns_->applyPlateFriction(capsules_);
 
     // 4. Apply external forces to fluid (scaled during a declog pulse)
     if (profiling) profiler_.start(timer_body_force_);
@@ -728,6 +734,9 @@ void Simulation::step() {
     // 8. IBM: Interpolate fluid velocity to membrane nodes
     if (profiling) profiler_.start(timer_ibm_interp_);
     ibm_.interpolateVelocity(lbm_solver_->field(), capsules_);
+    // v2.0 quasi-2D: the lattice carries the column-averaged velocity; the
+    // particle itself moves at U = (H / d_eff) u_bar.
+    if (q2d_columns_) q2d_columns_->setNodeVelocities(capsules_, lbm_solver_->field());
     if (profiling) profiler_.stop(timer_ibm_interp_);
 
     // 9. Move membrane nodes with interpolated velocity
@@ -1012,20 +1021,16 @@ void Simulation::lbmStepWithForcing(LBMSolver& solver, const HeleShawForcing* hs
     if (hs) hs->postStepCorrection(solver.field(), solver.tauLocalData());
 }
 
-void Simulation::applyPlateFilmDrag() {
-    // Two Couette films of thickness h_film between particle and plates:
-    // drag per unit area mu v / h_film each. Per unit depth (divide by the
-    // gap) and per node (area A/N): coefficient 2 mu A / (N h_film gap).
-    const Real mu = params_.kinematicViscosity() * params_.fluid.rho0;
-    const Real hf = params_.quasi2d.plate_film;
-    const Real h = params_.quasi2d.gap;
-    for (int c = 0; c < capsules_.numCapsules(); ++c) {
-        auto& cap = capsules_[c];
-        const Real A = std::abs(cap.area());
-        Real xi = 2.0 * mu * A / (static_cast<Real>(cap.numNodes()) * hf * h);
-        if (xi > params_.quasi2d.plate_film_max_coeff) xi = params_.quasi2d.plate_film_max_coeff;
-        for (int k = 0; k < cap.numNodes(); ++k) cap.forces()[k] -= cap.nodeVelocity(k) * xi;
+void Simulation::updateQuasi2DColumns() {
+    const int added = q2d_columns_->configureNew(capsules_);
+    q2d_columns_->updateFilms(capsules_);
+    if (!q2d_columns_->anyActive()) { hele_shaw_->setColumns(nullptr, nullptr); return; }
+    const int every = std::max(1, params_.quasi2d.footprint_update_interval);
+    if (added > 0 || step_count_ % every == 0 || !footprint_ready_) {
+        q2d_columns_->rasterise(capsules_, lbm_solver_->field());
+        footprint_ready_ = true;
     }
+    hele_shaw_->setColumns(q2d_columns_->coverage().data(), q2d_columns_->footprintFriction().data());
 }
 
 Simulation::Groups Simulation::dimensionlessGroups() const {
@@ -1089,6 +1094,29 @@ Simulation::Groups Simulation::dimensionlessGroups() const {
         if (g.d_particle > 0.0) {
             g.gap_over_d = g.gap / g.d_particle;
             if (g.nu > 0.0) g.Re_gap = U * g.gap * g.gap / (g.nu * g.d_particle);
+        }
+        for (int c = 0; c < capsules_.numCapsules(); ++c) {
+            const auto& cap = capsules_[c];
+            Quasi2DColumns::Column col;
+            if (cap.q2dConfigured()) {
+                col.active = cap.q2dActive(); col.b = cap.q2dThickness(); col.h1 = cap.q2dFilmBottom();
+                col.h2 = cap.q2dFilmTop(); col.d_eff = cap.q2dEffectiveDepth(); col.depth = cap.q2dDepth();
+                col.velocity_scale = cap.q2dVelocityScale(); col.kappa_in = cap.q2dFrictionRate();
+            } else {
+                col = Quasi2DColumns::columnFor(cap.q2dParams(), g.gap, g.nu, params_.fluid.rho0, 0.0);
+            }
+            if (!col.active) continue;
+            g.q2d_thickness = col.b; g.q2d_beta = col.b / g.gap;
+            g.q2d_film_bottom = col.h1; g.q2d_film_top = col.h2; g.q2d_d_eff = col.d_eff; g.q2d_depth = col.depth;
+            g.q2d_velocity_scale = col.velocity_scale; g.q2d_kappa_in = col.kappa_in;
+            // Free disc in a uniform Darcy flow, R >> H (lubrication + Darcy,
+            // docs/quasi2d.md eq. (8)):
+            //   U / u_inf = 24 H z d_eff / (H^3 + 12 z d_eff^2 + h1^3 + h2^3),  z = h1 h2 / (h1 + h2).
+            const Real z = 1.0 / (1.0 / col.h1 + 1.0 / col.h2);
+            const Real H = g.gap;
+            g.q2d_speed_ratio = 24.0 * H * z * col.d_eff /
+                (H * H * H + 12.0 * z * col.d_eff * col.d_eff + col.h1 * col.h1 * col.h1 + col.h2 * col.h2 * col.h2);
+            break;
         }
     }
     return g;
@@ -1664,7 +1692,9 @@ void Simulation::writeSimulationConfig() const {
     f << "  \"quasi2d\": { \"enabled\": " << (params_.quasi2d.enabled ? "true" : "false")
       << ", \"gap\": " << params_.quasi2d.gap << ", \"friction_coeff\": " << params_.quasi2d.friction_coeff
       << ", \"gap_inertia\": " << (params_.quasi2d.gap_inertia ? "true" : "false")
-      << ", \"plate_film\": " << params_.quasi2d.plate_film
+      << ", \"footprint_update_interval\": " << params_.quasi2d.footprint_update_interval
+      << ", \"footprint_subrows\": " << params_.quasi2d.footprint_subrows
+      << ", \"gravity_normal\": " << params_.quasi2d.gravity_normal
       << ", \"keep_2d_lubrication\": " << (params_.quasi2d.keep_2d_lubrication ? "true" : "false") << " },\n";
     // ── v1.2 derived groups at t = 0 (Re/Ma from the particle-free baseline
     //    are not known yet; the batch runner adds measured values) ──
