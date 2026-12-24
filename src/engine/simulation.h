@@ -14,6 +14,8 @@
 #include "../coupling/viscosity_field.h"
 #include "../geometry/channel_builder.h"
 #include "../analysis/segregation_metrics.h"
+#include "../analysis/clog_monitor.h"
+#include "../core/rng_registry.h"
 #include "../ml/simple_nn.h"
 #include "../ml/training_data.h"
 #include "../io/vtk_writer.h"
@@ -139,6 +141,56 @@ public:
     AdhesionModel* adhesion() { return adhesion_.get(); }
     const AdhesionModel* adhesion() const { return adhesion_.get(); }
 
+    // ── v1.2: clogging analysis ──
+    /// Enable the C++ clog/passage monitor (call before initialize()).
+    void enableClogMonitor(const ClogMonitorParams& p);
+    ClogMonitor* clogMonitor() { return clog_monitor_.get(); }
+    const ClogMonitor* clogMonitor() const { return clog_monitor_.get(); }
+
+    /// Steady throat flux of a PARTICLE-FREE run with the same geometry and
+    /// driving (separate fluid solver; this simulation is not touched).
+    Real computeParticleFreeFlux(Real x, Real y0, Real y1, int max_steps = 200000,
+                                 Real tol = 1e-8) const;
+
+    /// Dimensionless groups of the current set-up (see docs/clogging.md).
+    struct Groups {
+        Real nu = 0, mu = 0;
+        Real U_channel = 0, U_throat = 0;    // mean channel speed, max speed at throat column
+        Real d_particle = 0;                 // mean capsule diameter
+        Real Re_channel = 0, Re_throat = 0;  // U d / nu
+        Real Ma_max = 0;                     // max |u| / c_s over the fluid
+        Real compressibility = 0;            // 3 |F| Lx / rho0 (density change carried by the body force)
+        Real Ca = 0;                         // mu U a / G_s (G_s of the first capsule's params)
+        Real Da = 0;                         // k_on d / U (bond formation during a throat crossing)
+        Real bell_ratio = 0;                 // mu U / F_crit (viscous force vs Bell force)
+        Real w_over_d = 0, w_over_d_eff = 0; // throat aperture over diameter (and over d + r_cut)
+    };
+    Groups dimensionlessGroups() const;
+
+    /// Seeds and random streams (one registry for the whole run).
+    RngRegistry& rngRegistry() { return rng_; }
+    const RngRegistry& rngRegistry() const { return rng_; }
+    uint64_t effectiveSeed() const { return params_.rng_seed; }
+
+    RepulsionForce& repulsion() { return repulsion_; }
+    const RepulsionForce& repulsion() const { return repulsion_; }
+    ImmersedBoundary& ibm() { return ibm_; }
+    const ImmersedBoundary& ibm() const { return ibm_; }
+
+    /// Hash of the full dynamic state (populations, nodes, bonds): equal
+    /// hashes = bit-identical runs. Used by the reproducibility tests.
+    uint64_t stateHash() const;
+
+    /// Wall positions seen by capsules (half-way bounce-back).
+    Real wallYBottom() const;
+    Real wallYTop() const;
+    int periodicNx() const {
+        return (params_.fluid.boundary_type == BoundaryType::PERIODIC) ? params_.nx : 0;
+    }
+
+    // Dynamic inserter RNG access (checkpoint).
+    std::vector<std::mt19937_64*> dynamicInserterRngs();
+
     // Segregation metrics access
     SegregationMetrics* segregationMetrics() { return seg_metrics_.get(); }
     const SegregationResults& lastSegregationResults() const { return last_seg_results_; }
@@ -221,6 +273,11 @@ private:
     std::unique_ptr<AdvectionDiffusion> advection_diffusion_;
     std::unique_ptr<ViscosityField> viscosity_field_;
     std::unique_ptr<SegregationMetrics> seg_metrics_;
+    std::unique_ptr<ClogMonitor> clog_monitor_;
+    ClogMonitorParams clog_params_;
+    bool clog_requested_ = false;
+    RngRegistry rng_;
+    bool seed_from_entropy_ = false;
     SegregationResults last_seg_results_;
 
     // ML
@@ -286,6 +343,12 @@ private:
     // Random source needed for include of <random> via mt19937_64.
     // Pulled in transitively by inserter.h, kept explicit here so
     // any future trim of insertion headers does not break compilation.
+
+    /// Add body force and gravity to the fluid of `solver` (scaled by the
+    /// declog multipliers). Shared by step() and the particle-free baseline.
+    void applyFluidDrive(LBMSolver& solver, Real body_scale, Real gravity_scale) const;
+    void validateParams() const;
+    void failOnNonFinite(const std::string& where);
 
     void writeOutput();
     void checkStability();

@@ -76,6 +76,34 @@ public:
 
     bool isRigid() const { return is_rigid_; }
 
+    // ── v1.2 accessors ──
+    Real restEdgeLength(int i) const { return rest_lengths_[i]; }
+    Real restPerimeter() const { return rest_perimeter_; }
+    Real restArea() const { return rest_area_; }
+    /// Relative area error (A - A0) / A0.
+    Real areaError() const { return (rest_area_ > 0.0) ? (area() - rest_area_) / rest_area_ : 0.0; }
+    /// Largest current edge length (membrane leaks once this exceeds ~1 lattice unit).
+    Real maxEdgeLength() const {
+        Real m = 0.0;
+        for (int i = 0; i < num_nodes_; ++i) m = std::max(m, minImageDiff(nodes_[next(i)], nodes_[i]).norm());
+        return m;
+    }
+    /// Kelvin-Voigt history (saved by the v5 checkpoint for bit-exact restarts).
+    const std::vector<Real>& prevLengths() const { return prev_lengths_; }
+    bool hasPrevLengths() const { return has_prev_lengths_; }
+    void setPrevLengths(const std::vector<Real>& v, bool has) {
+        if (static_cast<int>(v.size()) == num_nodes_) prev_lengths_ = v;
+        has_prev_lengths_ = has;
+    }
+    /// Unwrapped node positions (contiguous across the periodic seam).
+    std::vector<Vec2d> unwrappedPositions() const {
+        std::vector<Vec2d> uw(num_nodes_);
+        if (num_nodes_ == 0) return uw;
+        uw[0] = nodes_[0];
+        for (int k = 1; k < num_nodes_; ++k) uw[k] = uw[k - 1] + minImageDiff(nodes_[k], nodes_[k - 1]);
+        return uw;
+    }
+
     // Largest distance of a membrane node from the centroid (overlap tests
     // for non-circular shapes; effectiveRadius() would under-estimate it).
     Real boundingRadius() const {

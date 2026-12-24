@@ -11,7 +11,7 @@ void CapsuleSystem::addCapsule(Vec2d center, Real radius, int num_nodes,
 void CapsuleSystem::computeAllMembraneForces() {
     int n = static_cast<int>(capsules_.size());
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic)
+    #pragma omp parallel for schedule(static)
 #endif
     for (int i = 0; i < n; ++i) {
         capsules_[i].computeMembraneForces();

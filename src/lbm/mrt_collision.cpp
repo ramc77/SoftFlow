@@ -8,9 +8,10 @@
 
 namespace softflow {
 
-MRTCollision::MRTCollision(Real tau, Real se, Real s_eps, Real sq)
-    : tau_(tau), s_nu_(1.0 / tau), se_(se), s_eps_(s_eps), sq_(sq)
+MRTCollision::MRTCollision(Real tau, Real se, Real s_eps, Real sq, Real magic_lambda)
+    : tau_(tau), s_nu_(1.0 / tau), se_(se), s_eps_(s_eps), sq_(sq), lambda_(magic_lambda)
 {
+    if (lambda_ > 0.0) sq_ = sqFromLambda(tau_, lambda_);
 }
 
 // D2Q9 MRT collision with Guo forcing in moment space.
@@ -46,8 +47,8 @@ void MRTCollision::collide(LatticeField& field, const Real* tau_local) {
 
     const Real s1 = se_;
     const Real s2 = s_eps_;
-    const Real s4 = sq_;
-    const Real s6 = sq_;
+    const Real sq_global = sq_;
+    const Real lam = lambda_;
 
 #ifdef _OPENMP
     #pragma omp parallel for schedule(static)
@@ -57,6 +58,9 @@ void MRTCollision::collide(LatticeField& field, const Real* tau_local) {
 
         // stress relaxation rate = 1/tau (constant or local)
         const Real sn = tau_local ? 1.0 / tau_local[n] : s_nu_;
+        // Odd (energy-flux) modes: magic-parameter rate, per node for local tau.
+        const Real s4 = (lam > 0.0 && tau_local) ? sqFromLambda(tau_local[n], lam) : sq_global;
+        const Real s6 = s4;
 
         const Real r  = rhoPtr[n];
         const Real vx = uxPtr[n];

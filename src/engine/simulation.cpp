@@ -124,6 +124,24 @@ namespace softflow {
 
 Simulation::Simulation(const SimulationParams& params)
     : params_(params), repulsion_(params.repulsion) {
+    validateParams();
+
+    // v1.2: one canonical seed for every random stream. rng_seed = 0 means
+    // "not set": draw one from the OS once, use it, and record it in the
+    // manifest so the run can still be repeated.
+    if (params_.rng_seed == 0) {
+        std::random_device rd;
+        params_.rng_seed = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+        if (params_.rng_seed == 0) params_.rng_seed = 0x9e3779b97f4a7c15ull;
+        seed_from_entropy_ = true;
+        std::cout << "rng_seed was 0: using entropy seed " << params_.rng_seed
+                  << " (recorded in run_manifest.json)" << std::endl;
+    }
+    rng_.setMasterSeed(params_.rng_seed);
+
+    repulsion_.setTimeStep(params.dt);
+    ibm_.setWallRenormalization(params.ibm_wall_renormalization);
+
     lbm_solver_ = std::make_unique<LBMSolver>(params);
 
     // Enable periodic minimum-image for inter-capsule repulsion
@@ -145,7 +163,7 @@ Simulation::Simulation(const SimulationParams& params)
 
     // Cell adhesion
     if (params.adhesion.enabled) {
-        adhesion_ = std::make_unique<AdhesionModel>(params.adhesion);
+        adhesion_ = std::make_unique<AdhesionModel>(params.adhesion, rng_.seedFor("adhesion"));
     }
 
     // Advection-diffusion (scalar transport)
@@ -308,24 +326,7 @@ void Simulation::addCapsuleRandom(int count, Real x0, Real y0, Real x1, Real y1,
               << attempts << " attempts)" << std::endl;
 }
 
-namespace {
-
-// FNV-1a 64-bit. Used to derive a stable per-inserter seed from the
-// canonical params_.rng_seed and a string tag. Bit-exact across
-// platforms because it operates on raw byte streams with fixed
-// constants. Imported here (rather than in a shared utils header)
-// because Phase 1 has no other consumer; if a second use appears we
-// promote it to src/core/.
-uint64_t fnv1a64(const std::string& s, uint64_t seed) {
-    uint64_t h = seed ^ 0xcbf29ce484222325ull;       // standard FNV offset
-    for (unsigned char c : s) {
-        h ^= c;
-        h *= 0x100000001b3ull;                        // FNV prime
-    }
-    return h ? h : 0x9e3779b97f4a7c15ull;             // never return 0
-}
-
-}  // namespace
+// fnv1a64() now lives in core/rng_registry.h (v1.2).
 
 int Simulation::insertCapsules(insertion::IInserter& inserter,
                                const MembraneParams& mparams,
@@ -366,7 +367,7 @@ int Simulation::insertCapsules(insertion::IInserter& inserter,
     // entropy source (the tag's hash alone) so runs are still
     // reproducible — but the user is on the hook for setting
     // params_.rng_seed if they want cross-tag independence.
-    std::mt19937_64 rng(fnv1a64(seed_tag, params_.rng_seed));
+    std::mt19937_64 rng(rng_.seedFor("insert:" + seed_tag));
 
     auto placements = inserter.generate(ctx, rng);
 
@@ -406,7 +407,7 @@ void Simulation::registerDynamicInserter(
         min_gap,
         num_nodes,
         seed_tag,
-        std::mt19937_64(fnv1a64(seed_tag, params_.rng_seed)),
+        std::mt19937_64(rng_.seedFor("dynamic:" + seed_tag)),
     };
     dynamic_inserters_.push_back(std::move(entry));
 }
@@ -492,6 +493,33 @@ void Simulation::initialize() {
         capsules_.setPeriodicX(params_.nx);   // also applies to capsules added later
     }
 
+    // v1.2: obstacle ligand sites, clog monitor and its particle-free baseline
+    if (lubrication_ && channel_builder_) {
+        lubrication_->setObstacles(channel_builder_->getObstacles(),
+                                   params_.lubrication.obstacle_lubrication);
+    }
+    if (adhesion_) {
+        adhesion_->setObstacles(channel_builder_ ? channel_builder_->getObstacles()
+                                                 : std::vector<std::shared_ptr<Obstacle>>{});
+    }
+    if (clog_requested_) {
+        clog_monitor_ = std::make_unique<ClogMonitor>(clog_params_, params_.repulsion.r_cut,
+                                                      wallYBottom(), wallYTop(), periodicNx(),
+                                                      params_.output_dir);
+        if (channel_builder_) clog_monitor_->setObstacles(channel_builder_->getObstacles());
+        if (clog_params_.baseline_flux == 0.0) {
+            const Real q0 = computeParticleFreeFlux(clog_params_.throat_x, clog_params_.throat_y0,
+                                                    clog_params_.throat_y1,
+                                                    clog_params_.baseline_max_steps,
+                                                    clog_params_.baseline_tol);
+            clog_monitor_->setBaselineFlux(q0);
+            std::cout << "ClogMonitor: particle-free baseline throat flux Q0 = " << q0 << std::endl;
+            if (q0 == 0.0)
+                std::cerr << "*** ClogMonitor: Q0 = 0 (no driving force?). Clogs cannot be "
+                             "detected; set ClogMonitorParams::baseline_flux." << std::endl;
+        }
+    }
+
     step_count_ = 0;
 
     // Write simulation config JSON for reproducibility
@@ -526,8 +554,9 @@ void Simulation::step() {
     repulsion_.computeAll(capsules_, y_bot, y_top);
 
     if (channel_builder_) {
-        for (const auto& obs : channel_builder_->getObstacles()) {
-            repulsion_.computeObstacleRepulsion(capsules_, *obs);
+        const auto& obstacles = channel_builder_->getObstacles();
+        for (size_t k = 0; k < obstacles.size(); ++k) {
+            repulsion_.computeObstacleRepulsion(capsules_, *obstacles[k], static_cast<int>(k));
         }
     }
     if (profiling) profiler_.stop(timer_repulsion_);
@@ -546,14 +575,15 @@ void Simulation::step() {
         if (profiling) profiler_.start(timer_adhesion_);
         int periodic_nx = (params_.fluid.boundary_type == BoundaryType::PERIODIC)
                           ? params_.nx : 0;
-        adhesion_->update(capsules_, params_.dt, params_.ny, periodic_nx);
+        adhesion_->update(capsules_, params_.dt, y_bot, y_top, periodic_nx, params_.nx);
         if (profiling) profiler_.stop(timer_adhesion_);
     }
 
     // 3d. Capsule buoyancy (density != rho0 → net gravity on capsule)
     if (params_.fluid.apply_gravity_to_capsules) {
-        const Real gx = params_.fluid.gravity_x;
-        const Real gy = params_.fluid.gravity_y;
+        const Real gs = clog_monitor_ ? clog_monitor_->gravityScale() : 1.0;
+        const Real gx = params_.fluid.gravity_x * gs;
+        const Real gy = params_.fluid.gravity_y * gs;
         if (gx != 0.0 || gy != 0.0) {
             const Real rho0 = params_.fluid.rho0;
             for (int c = 0; c < capsules_.numCapsules(); ++c) {
@@ -562,38 +592,11 @@ void Simulation::step() {
         }
     }
 
-    // 4. Apply external forces to fluid
+    // 4. Apply external forces to fluid (scaled during a declog pulse)
     if (profiling) profiler_.start(timer_body_force_);
-    {
-        const Real bfx = params_.fluid.body_force_x;
-        const Real bfy = params_.fluid.body_force_y;
-        const Real gx  = params_.fluid.gravity_x;
-        const Real gy  = params_.fluid.gravity_y;
-        const bool has_body_force = (bfx != 0.0 || bfy != 0.0);
-        const bool has_gravity    = params_.fluid.apply_gravity_to_fluid &&
-                                    (gx != 0.0 || gy != 0.0);
-
-        if (has_body_force || has_gravity) {
-            auto& field = lbm_solver_->field();
-            const int N = field.size();
-#ifdef _OPENMP
-            #pragma omp parallel for schedule(static)
-#endif
-            for (int n = 0; n < N; ++n) {
-                if (field.cellTypeData()[n] == CellType::FLUID) {
-                    if (has_body_force) {
-                        field.FxData()[n] += bfx;
-                        field.FyData()[n] += bfy;
-                    }
-                    if (has_gravity) {
-                        Real rho = field.rhoData()[n];
-                        field.FxData()[n] += rho * gx;
-                        field.FyData()[n] += rho * gy;
-                    }
-                }
-            }
-        }
-    }
+    applyFluidDrive(*lbm_solver_,
+                    clog_monitor_ ? clog_monitor_->bodyForceScale() : 1.0,
+                    clog_monitor_ ? clog_monitor_->gravityScale() : 1.0);
     if (profiling) profiler_.stop(timer_body_force_);
 
     // 5. IBM: spread nodal forces to the lattice; rigid capsules additionally
@@ -689,6 +692,16 @@ void Simulation::step() {
         if (profiling) profiler_.stop(timer_scalar_);
     }
 
+    // 7d. v1.2 fail loudly: a non-finite marker must stop the run before it
+    // reaches the interpolation (cheap O(N_nodes) check every step).
+    for (int c = 0; c < capsules_.numCapsules(); ++c)
+        for (const auto& p : capsules_[c].positions())
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) {
+                failOnNonFinite("membrane node position");
+                c = capsules_.numCapsules();
+                break;
+            }
+
     // 8. IBM: Interpolate fluid velocity to membrane nodes
     if (profiling) profiler_.start(timer_ibm_interp_);
     ibm_.interpolateVelocity(lbm_solver_->field(), capsules_);
@@ -744,6 +757,11 @@ void Simulation::step() {
     // (c) capsule motion has settled before any insertion considers
     //     where the existing field is.
     runDynamicInserters();
+
+    // 10c. v1.2 clog / passage monitor
+    if (clog_monitor_) {
+        clog_monitor_->update(step_count_, capsules_, lbm_solver_->field(), adhesion_.get());
+    }
 
     // 11. ML data collection and surrogate training
     if (ml_data_ && ml_model_) {
@@ -854,6 +872,202 @@ void Simulation::finalize() {
     }
 }
 
+// ── v1.2 helpers ─────────────────────────────────────────────────────
+
+Real Simulation::wallYBottom() const {
+    return channel_builder_ ? channel_builder_->wallBottom() + 0.5 : 0.5;
+}
+Real Simulation::wallYTop() const {
+    return channel_builder_ ? channel_builder_->wallTop() - 0.5 : static_cast<Real>(params_.ny) - 1.5;
+}
+
+void Simulation::validateParams() const {
+    const auto& fl = params_.fluid;
+    // Parameter hygiene: options that no solver reads must not be set silently.
+    if (fl.use_pressure_bc || fl.inlet_pressure != 1.0 || fl.outlet_pressure != 1.0) {
+        throw std::invalid_argument(
+            "FluidParams::use_pressure_bc / inlet_pressure / outlet_pressure are not "
+            "implemented by any SoftFlow solver. Drive the flow with inlet_velocity "
+            "(INLET_OUTLET) or body_force_x (PERIODIC) instead.");
+    }
+    if (fl.tau <= 0.5) throw std::invalid_argument("FluidParams::tau must be > 0.5");
+    const auto& adh = params_.adhesion;
+    if (adh.enabled) {
+        if (adh.obstacle_adhesion && adh.obstacle_ligand_spacing <= 0.0)
+            throw std::invalid_argument("AdhesionParams::obstacle_ligand_spacing must be > 0");
+        if (adh.wall_adhesion && adh.wall_receptor_spacing <= 0.0)
+            throw std::invalid_argument("AdhesionParams::wall_receptor_spacing must be > 0");
+        if (!adh.wall_adhesion && !adh.obstacle_adhesion && adh.adhesion_matrix.empty())
+            std::cerr << "*** Simulation: adhesion is enabled but no bond type is possible "
+                         "(no adhesion_matrix, wall_adhesion and obstacle_adhesion are off)." << std::endl;
+    } else if (adh.obstacle_adhesion || adh.wall_adhesion) {
+        std::cerr << "*** Simulation: wall/obstacle adhesion is set but AdhesionParams::enabled "
+                     "is false; no bonds will form." << std::endl;
+    }
+    const auto& rep = params_.repulsion;
+    if (rep.static_friction_coeff >= 0.0 && rep.static_friction_coeff < rep.friction_coeff)
+        std::cerr << "*** Simulation: static_friction_coeff < friction_coeff (mu_s < mu) is "
+                     "unphysical; contacts will slide at mu_s." << std::endl;
+    if (params_.max_lattice_force > 0.0)
+        std::cerr << "*** Simulation: max_lattice_force > 0 clips forces and breaks momentum "
+                     "conservation (debugging only)." << std::endl;
+}
+
+void Simulation::applyFluidDrive(LBMSolver& solver, Real body_scale, Real gravity_scale) const {
+    const Real bfx = params_.fluid.body_force_x * body_scale;
+    const Real bfy = params_.fluid.body_force_y * body_scale;
+    const Real gx  = params_.fluid.gravity_x * gravity_scale;
+    const Real gy  = params_.fluid.gravity_y * gravity_scale;
+    const bool has_body_force = (bfx != 0.0 || bfy != 0.0);
+    const bool has_gravity    = params_.fluid.apply_gravity_to_fluid && (gx != 0.0 || gy != 0.0);
+    if (!has_body_force && !has_gravity) return;
+    auto& field = solver.field();
+    const int N = field.size();
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static)
+#endif
+    for (int n = 0; n < N; ++n) {
+        if (field.cellTypeData()[n] != CellType::FLUID) continue;
+        if (has_body_force) { field.FxData()[n] += bfx; field.FyData()[n] += bfy; }
+        if (has_gravity) {
+            const Real rho = field.rhoData()[n];
+            field.FxData()[n] += rho * gx;
+            field.FyData()[n] += rho * gy;
+        }
+    }
+}
+
+void Simulation::enableClogMonitor(const ClogMonitorParams& p) {
+    clog_params_ = p;
+    clog_params_.enabled = true;
+    clog_requested_ = true;
+}
+
+Real Simulation::computeParticleFreeFlux(Real x, Real y0, Real y1, int max_steps, Real tol) const {
+    // Same geometry, same collision model and driving, no capsules.
+    LBMSolver solver(params_);
+    if (channel_builder_) {
+        ChannelBuilder cb(*channel_builder_);
+        cb.setBoundaryType(params_.fluid.boundary_type);
+        cb.applyToField(solver.field());
+    }
+    solver.initialize();
+    if (channel_builder_ && params_.fluid.use_interpolated_bb)
+        solver.setObstacles(channel_builder_->getObstacles());
+    Real q_prev = 0.0, q = 0.0;
+    for (int s = 1; s <= max_steps; ++s) {
+        solver.field().clearForces();
+        applyFluidDrive(solver, 1.0, 1.0);
+        if (params_.fluid.non_newtonian_model != NonNewtonianModel::NONE) solver.updateNonNewtonianTau();
+        solver.field().computeMacroscopic();
+        solver.step();
+        if (s % 1000 == 0) {
+            q = ClogMonitor::throatFlux(solver.field(), x, y0, y1);
+            if (std::abs(q - q_prev) <= tol * std::max(std::abs(q), Real(1e-300))) break;
+            q_prev = q;
+        }
+    }
+    return ClogMonitor::throatFlux(solver.field(), x, y0, y1);
+}
+
+Simulation::Groups Simulation::dimensionlessGroups() const {
+    Groups g;
+    g.nu = params_.kinematicViscosity();
+    g.mu = g.nu * params_.fluid.rho0;
+    const auto& field = lbm_solver_->field();
+    const int nx = field.getNx(), ny = field.getNy();
+    Real sum = 0.0; int nf = 0; Real umax = 0.0;
+    for (int y = 0; y < ny; ++y)
+        for (int xi = 0; xi < nx; ++xi) {
+            const CellType ct = field.getCellType(xi, y);
+            if (ct == CellType::SOLID || ct == CellType::EMPTY) continue;
+            const Real ux = field.getUx(xi, y), uy = field.getUy(xi, y);
+            sum += ux; ++nf;
+            umax = std::max(umax, std::sqrt(ux * ux + uy * uy));
+        }
+    g.U_channel = nf ? sum / nf : 0.0;
+    g.Ma_max = umax * std::sqrt(3.0);
+    const Real F = std::sqrt(params_.fluid.body_force_x * params_.fluid.body_force_x +
+                             params_.fluid.body_force_y * params_.fluid.body_force_y);
+    const Real G = std::sqrt(params_.fluid.gravity_x * params_.fluid.gravity_x +
+                             params_.fluid.gravity_y * params_.fluid.gravity_y);
+    g.compressibility = 3.0 * (F + (params_.fluid.apply_gravity_to_fluid ? params_.fluid.rho0 * G : 0.0))
+                        * static_cast<Real>(params_.nx) / params_.fluid.rho0;
+    Real dsum = 0.0;
+    for (int c = 0; c < capsules_.numCapsules(); ++c) dsum += 2.0 * capsules_[c].effectiveRadius();
+    g.d_particle = capsules_.numCapsules() ? dsum / capsules_.numCapsules() : 0.0;
+    if (clog_monitor_) {
+        const auto& cp = clog_monitor_->params();
+        int ix = static_cast<int>(std::lround(cp.throat_x));
+        ix = ((ix % nx) + nx) % nx;
+        Real ut = 0.0;
+        for (int y = 0; y < ny; ++y) ut = std::max(ut, std::abs(field.getUx(ix, y)));
+        g.U_throat = ut;
+        const Real w = cp.throat_y1 - cp.throat_y0;
+        if (g.d_particle > 0.0) {
+            g.w_over_d = w / g.d_particle;
+            g.w_over_d_eff = w / (g.d_particle + params_.repulsion.r_cut);
+        }
+    }
+    const Real U = (g.U_throat > 0.0) ? g.U_throat : g.U_channel;
+    if (g.nu > 0.0) {
+        g.Re_channel = g.U_channel * g.d_particle / g.nu;
+        g.Re_throat = g.U_throat * g.d_particle / g.nu;
+    }
+    if (params_.membrane.G_s > 0.0) g.Ca = g.mu * U * 0.5 * g.d_particle / params_.membrane.G_s;
+    if (U > 0.0) g.Da = params_.adhesion.k_on * g.d_particle / U;
+    if (params_.adhesion.F_crit > 0.0) g.bell_ratio = g.mu * U / params_.adhesion.F_crit;
+    return g;
+}
+
+uint64_t Simulation::stateHash() const {
+    uint64_t h = 0xcbf29ce484222325ull;
+    auto mix = [&h](const void* p, size_t n) {
+        const unsigned char* b = static_cast<const unsigned char*>(p);
+        for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 0x100000001b3ull; }
+    };
+    const auto& field = lbm_solver_->field();
+    mix(field.fData(), sizeof(Real) * static_cast<size_t>(field.size()) * D2Q9::Q);
+    for (int c = 0; c < capsules_.numCapsules(); ++c) {
+        const auto& pos = capsules_[c].positions();
+        mix(pos.data(), sizeof(Vec2d) * pos.size());
+    }
+    if (adhesion_) {
+        for (const auto& b : adhesion_->getBonds()) {
+            mix(&b.a, sizeof(Anchor)); mix(&b.b, sizeof(Anchor)); mix(&b.rest_length, sizeof(Real));
+        }
+    }
+    return h;
+}
+
+std::vector<std::mt19937_64*> Simulation::dynamicInserterRngs() {
+    std::vector<std::mt19937_64*> v;
+    for (auto& e : dynamic_inserters_) v.push_back(&e.rng);
+    return v;
+}
+
+void Simulation::failOnNonFinite(const std::string& where) {
+    std::cerr << "*** FATAL: non-finite value (" << where << ") at step " << step_count_ << std::endl;
+    if (!params_.abort_on_nan) return;
+    const std::string cp = params_.output_dir + "/checkpoint_failed_" + std::to_string(step_count_) + ".sfck";
+    Checkpoint::save(*this, cp);
+    const std::string dump = params_.output_dir + "/failure_dump_" + std::to_string(step_count_) + ".txt";
+    std::ofstream d(dump);
+    d << "step " << step_count_ << "\nwhere " << where << "\n";
+    for (int c = 0; c < capsules_.numCapsules(); ++c) {
+        const auto& cap = capsules_[c];
+        bool bad = false;
+        for (int k = 0; k < cap.numNodes(); ++k) {
+            const Vec2d p = cap.nodePosition(k), f = cap.nodeForce(k);
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(f.x) || !std::isfinite(f.y)) bad = true;
+        }
+        d << "capsule " << c << " area_error " << cap.areaError() << " max_edge " << cap.maxEdgeLength()
+          << (bad ? " NONFINITE" : "") << "\n";
+    }
+    throw std::runtime_error("SoftFlow: non-finite value (" + where + ") at step " +
+                             std::to_string(step_count_) + "; wrote " + cp + " and " + dump);
+}
+
 // ── Stability monitoring ──────────────────────────────────────────
 void Simulation::checkStability() {
     const auto& field = lbm_solver_->field();
@@ -902,6 +1116,47 @@ void Simulation::checkStability() {
                 velocity_warning = true;
             }
         }
+    }
+
+    if (nan_detected) failOnNonFinite("fluid density/velocity");
+    // Membrane markers
+    Real worst_area_err = 0.0, worst_edge = 0.0;
+    for (int c = 0; c < capsules_.numCapsules(); ++c) {
+        const auto& cap = capsules_[c];
+        for (int k = 0; k < cap.numNodes(); ++k) {
+            const Vec2d p = cap.nodePosition(k);
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) failOnNonFinite("membrane node position");
+        }
+        if (cap.isRigid()) continue;
+        worst_area_err = std::max(worst_area_err, std::abs(cap.areaError()));
+        worst_edge = std::max(worst_edge, cap.maxEdgeLength());
+    }
+    if (worst_area_err > 0.01)
+        std::cerr << "*** STABILITY WARNING: capsule area error " << worst_area_err * 100.0
+                  << "% at step " << step_count_ << " (target < 1%; raise k_area)" << std::endl;
+    if (worst_edge > 1.0)
+        std::cerr << "*** STABILITY WARNING: largest membrane edge " << worst_edge
+                  << " lattice units at step " << step_count_
+                  << " (> 1: fluid leaks through the membrane; use more nodes)" << std::endl;
+    // Compressibility of the driving and Mach number
+    {
+        const Groups g = dimensionlessGroups();
+        if (g.compressibility > params_.max_compressibility)
+            std::cerr << "*** STABILITY WARNING: 3|F|Lx/rho0 = " << g.compressibility
+                      << " > " << params_.max_compressibility
+                      << " (density varies along the box during a clog; lower the body force)" << std::endl;
+        if (g.Ma_max > params_.max_mach)
+            std::cerr << "*** STABILITY WARNING: Ma = " << g.Ma_max << " > " << params_.max_mach
+                      << " at step " << step_count_ << std::endl;
+    }
+    // IBM momentum book-keeping
+    {
+        const auto& b = ibm_.lastBalance();
+        const Real lag = std::sqrt(b.lagrangian.norm2()), eul = std::sqrt(b.eulerian.norm2());
+        if (b.lost_markers > 0 || std::abs(lag - eul) > 1e-9 * std::max(lag, Real(1e-300)) + 1e-14)
+            std::cerr << "*** STABILITY NOTICE: IBM spread lost force: |F_lag| = " << lag
+                      << ", |F_fluid| = " << eul << ", markers with no fluid node: "
+                      << b.lost_markers << std::endl;
     }
 
     if (density_warning) {
@@ -1127,7 +1382,7 @@ void Simulation::writeSimulationConfig() const {
 
     f << std::setprecision(17);  // round-trip-safe doubles
     f << "{\n";
-    f << "  \"manifest_schema_version\": 1,\n";
+    f << "  \"manifest_schema_version\": 2,\n";
     f << "  \"timestamp_utc\": \"" << isoTimestamp() << "\",\n";
 
     // ── Build provenance ──
@@ -1149,6 +1404,9 @@ void Simulation::writeSimulationConfig() const {
 
     // ── Reproducibility seed ──
     f << "  \"rng_seed\": " << params_.rng_seed << ",\n";
+    f << "  \"rng_seed_from_entropy\": " << (seed_from_entropy_ ? "true" : "false") << ",\n";
+    f << "  \"rng_streams\": { \"adhesion\": " << rng_.seedFor("adhesion") << " },\n";
+    f << "  \"omp_num_threads_env\": \"" << (std::getenv("OMP_NUM_THREADS") ? std::getenv("OMP_NUM_THREADS") : "") << "\",\n";
 
     // ── Domain & timing ──
     f << "  \"domain\": { \"nx\": " << params_.nx
@@ -1162,6 +1420,7 @@ void Simulation::writeSimulationConfig() const {
     // ── FluidParams ──
     f << "  \"fluid\": {\n";
     f << "    \"tau\": " << fl.tau << ",\n";
+    f << "    \"mrt_lambda\": " << fl.mrt_lambda << ",\n";
     f << "    \"kinematic_viscosity\": " << params_.kinematicViscosity() << ",\n";
     f << "    \"rho0\": " << fl.rho0 << ",\n";
     f << "    \"inlet_velocity\": " << fl.inlet_velocity << ",\n";
@@ -1220,7 +1479,12 @@ void Simulation::writeSimulationConfig() const {
     // ── RepulsionParams ──
     f << "  \"repulsion\": {\n";
     f << "    \"epsilon\": " << rep.epsilon << ", \"sigma\": " << rep.sigma << ",\n";
-    f << "    \"r_cut\": " << rep.r_cut << ", \"power\": " << rep.power << "\n";
+    f << "    \"r_cut\": " << rep.r_cut << ", \"power\": " << rep.power << ",\n";
+    f << "    \"damping_normal\": " << rep.damping_normal << ", \"friction_coeff\": " << rep.friction_coeff << ",\n";
+    f << "    \"friction_model\": \"" << (rep.friction_model == 1 ? "CUNDALL_STRACK" : "KINETIC") << "\",\n";
+    f << "    \"static_friction_coeff\": " << repulsion_.staticFrictionCoeff()
+      << ", \"tangential_stiffness\": " << repulsion_.tangentialStiffness()
+      << ", \"tangential_damping\": " << rep.tangential_damping << "\n";
     f << "  },\n";
 
     // ── LubricationParams ──
@@ -1242,7 +1506,16 @@ void Simulation::writeSimulationConfig() const {
     f << "    \"wall_k_on\": " << adh.wall_k_on << ", \"wall_k_off\": " << adh.wall_k_off << ",\n";
     f << "    \"wall_k_bond\": " << adh.wall_k_bond << ",\n";
     f << "    \"wall_receptor_spacing\": " << adh.wall_receptor_spacing << ",\n";
-    f << "    \"adhesion_matrix_set\": " << (adh.adhesion_matrix.empty() ? "false" : "true") << "\n";
+    f << "    \"adhesion_matrix_set\": " << (adh.adhesion_matrix.empty() ? "false" : "true") << ",\n";
+    f << "    \"receptor_spacing\": " << adh.receptor_spacing
+      << ", \"max_bonds_per_receptor\": " << adh.max_bonds_per_receptor
+      << ", \"max_bonds_per_ligand\": " << adh.max_bonds_per_ligand << ",\n";
+    f << "    \"tension_only\": " << (adh.tension_only ? "true" : "false") << ",\n";
+    f << "    \"wall_k_off_catch\": " << adh.wall_k_off_catch << ", \"wall_k_off_slip\": " << adh.wall_k_off_slip << ",\n";
+    f << "    \"obstacle_adhesion\": " << (adh.obstacle_adhesion ? "true" : "false")
+      << ", \"obstacle_ligand_spacing\": " << adh.obstacle_ligand_spacing
+      << ", \"obstacle_k_on\": " << adh.obstacle_k_on << ", \"obstacle_k_off\": " << adh.obstacle_k_off
+      << ", \"obstacle_k_bond\": " << adh.obstacle_k_bond << "\n";
     f << "  },\n";
 
     // ── ScalarParams ──
@@ -1308,8 +1581,21 @@ void Simulation::writeSimulationConfig() const {
     f << "    \"enable_stability_checks\": " << (params_.enable_stability_checks ? "true" : "false") << ",\n";
     f << "    \"max_density_deviation\": " << params_.max_density_deviation << ",\n";
     f << "    \"max_velocity\": " << params_.max_velocity << ",\n";
-    f << "    \"stability_check_interval\": " << params_.stability_check_interval << "\n";
+    f << "    \"stability_check_interval\": " << params_.stability_check_interval << ",\n";
+    f << "    \"max_compressibility\": " << params_.max_compressibility << ",\n";
+    f << "    \"max_mach\": " << params_.max_mach << ",\n";
+    f << "    \"abort_on_nan\": " << (params_.abort_on_nan ? "true" : "false") << ",\n";
+    f << "    \"ibm_wall_renormalization\": " << (params_.ibm_wall_renormalization ? "true" : "false") << "\n";
     f << "  },\n";
+    // ── v1.2 derived groups at t = 0 (Re/Ma from the particle-free baseline
+    //    are not known yet; the batch runner adds measured values) ──
+    {
+        const Groups g = dimensionlessGroups();
+        f << "  \"derived\": { \"nu\": " << g.nu << ", \"compressibility\": " << g.compressibility
+          << ", \"d_particle\": " << g.d_particle << ", \"w_over_d\": " << g.w_over_d
+          << ", \"w_over_d_eff\": " << g.w_over_d_eff
+          << ", \"baseline_flux\": " << (clog_monitor_ ? clog_monitor_->baselineFlux() : 0.0) << " },\n";
+    }
     f << "  \"enable_profiling\": " << (params_.enable_profiling ? "true" : "false") << ",\n";
 
     // ── Setup-time counts ──

@@ -1,247 +1,213 @@
 #include "repulsion.h"
-#include <cmath>
 #include <algorithm>
+#include <cmath>
 
 namespace softflow {
 
-Vec2d RepulsionForce::pairForce(const Vec2d& pos_a, const Vec2d& vel_a,
-                                const Vec2d& pos_b, const Vec2d& vel_b) const {
-    Vec2d diff = pos_a - pos_b;     // points from b to a
-    diff.x = minImageDx(diff.x);    // periodic image in x
-    Real r = diff.norm();
-    if (r < 1e-15 || r >= params_.r_cut) return Vec2d{0.0, 0.0};
+RepulsionForce::RepulsionForce(const RepulsionParams& params) : params_(params) {
+    if (params_.friction_model != 0 && params_.friction_model != 1)
+        throw std::invalid_argument("RepulsionParams::friction_model must be 0 (KINETIC) or 1 (CUNDALL_STRACK)");
+}
 
-    Vec2d n = diff / r;             // unit normal pointing from b toward a
-    // Conservative power-law repulsion (the contact "spring"), shifted so
-    // that it vanishes continuously at r_cut and bounded for r < sigma/4:
-    //   F = epsilon * [ (sigma/r)^p - (sigma/r_cut)^p ].
+Real RepulsionForce::normalStiffness() const {
+    // Slope of the power-law repulsion at r = sigma: |dF/dr| = p eps / sigma.
+    return static_cast<Real>(params_.power) * params_.epsilon / std::max(params_.sigma, Real(1e-12));
+}
+
+Real RepulsionForce::tangentialStiffness() const {
+    return (params_.tangential_stiffness >= 0.0) ? params_.tangential_stiffness
+                                                 : (2.0 / 7.0) * normalStiffness();
+}
+
+Real RepulsionForce::staticFrictionCoeff() const {
+    return (params_.static_friction_coeff >= 0.0) ? params_.static_friction_coeff
+                                                  : params_.friction_coeff;
+}
+
+size_t RepulsionForce::numActiveContacts() const {
+    size_t n = 0;
+    for (const auto& h : hist_) n += h.size();
+    return n;
+}
+
+void RepulsionForce::ensureHistory(int ncaps) {
+    if (static_cast<int>(hist_.size()) < ncaps) hist_.resize(ncaps);
+}
+
+Real RepulsionForce::normalForce(Real r, Real v_n) const {
+    // Shifted, bounded power law: F = eps[(sigma/r)^p - (sigma/r_cut)^p].
     const Real ratio = params_.sigma / std::max(r, 0.25 * params_.sigma);
-    Real F_rep = params_.epsilon * (std::pow(ratio, params_.power)
-                                    - std::pow(params_.sigma / params_.r_cut, params_.power));
-    Real F_n = F_rep;
-    Vec2d F_t{0.0, 0.0};
-
-    if (params_.damping_normal > 0.0 || params_.friction_coeff > 0.0) {
-        Vec2d v_rel = vel_a - vel_b;
-        // Normal relative velocity (>0 separating, <0 approaching).
-        Real v_n = v_rel.x * n.x + v_rel.y * n.y;
-        // Normal viscoelastic damping; cohesionless => clamp total normal >= 0
-        // (a dashpot would otherwise pull the pair together while separating).
-        F_n = F_rep - params_.damping_normal * v_n;
-        if (F_n < 0.0) F_n = 0.0;
-        // Tangential Coulomb friction opposing the sliding direction, capped
-        // at mu * |F_n| by construction.
-        if (params_.friction_coeff > 0.0) {
-            Vec2d v_t = v_rel - n * v_n;   // tangential relative velocity
-            Real v_t_mag = v_t.norm();
-            if (v_t_mag > 1e-12) {
-                F_t = (v_t / v_t_mag) * (-params_.friction_coeff * F_n);
-            }
-        }
-    }
-    return n * F_n + F_t;
+    Real F = params_.epsilon * (std::pow(ratio, params_.power)
+                                - std::pow(params_.sigma / params_.r_cut, params_.power));
+    if (params_.damping_normal > 0.0) F -= params_.damping_normal * v_n;
+    return std::max(F, Real(0));   // cohesionless contact (adhesion is in AdhesionModel)
 }
 
-void RepulsionForce::computeInterCapsule(Capsule& ci, Capsule& cj) {
-    auto& pos_i = ci.positions();
-    auto& pos_j = cj.positions();
-    auto& vel_i = ci.velocities();
-    auto& vel_j = cj.velocities();
-    auto& f_i = ci.forces();
-    auto& f_j = cj.forces();
+Vec2d RepulsionForce::tangentialForce(History* hist, uint64_t k, const Vec2d& n,
+                                      const Vec2d& v_rel, Real F_n) {
+    const Real mu = params_.friction_coeff;
+    if (mu <= 0.0 && params_.tangential_damping <= 0.0) return {0.0, 0.0};
+    const Vec2d v_t = v_rel - n * v_rel.dot(n);
 
-    for (int a = 0; a < ci.numNodes(); ++a) {
-        for (int b = 0; b < cj.numNodes(); ++b) {
-            // pairForce(a,b) == -pairForce(b,a), so Newton's 3rd law holds.
-            Vec2d F = pairForce(pos_i[a], vel_i[a], pos_j[b], vel_j[b]);
-            f_i[a] += F;
-            f_j[b] -= F;
-        }
+    if (params_.friction_model == static_cast<int>(FrictionModel::KINETIC) || hist == nullptr) {
+        const Real vt = v_t.norm();
+        if (vt <= 1e-12 || mu <= 0.0) return {0.0, 0.0};
+        return v_t * (-mu * F_n / vt);
     }
+
+    // Cundall-Strack spring (Luding 2008, Sec. 2.3).
+    Spring& s = (*hist)[k];
+    s.stamp = stamp_;
+    // Rotate the stored spring into the current tangent plane, keeping |xi|.
+    const Real xi_mag = s.xi.norm();
+    Vec2d xi = s.xi - n * s.xi.dot(n);
+    const Real xi_t = xi.norm();
+    if (xi_t > 1e-15) xi = xi * (xi_mag / xi_t);
+    xi += v_t * dt_;
+
+    const Real kt = tangentialStiffness();
+    const Real gt = params_.tangential_damping;
+    Vec2d Ft = xi * (-kt) - v_t * gt;
+    const Real Ft_mag = Ft.norm();
+    const Real mu_s = staticFrictionCoeff();
+    if (Ft_mag > mu_s * F_n) {
+        // Sliding: |F_t| = mu F_n along the trial direction; reset the spring
+        // so that it is consistent with the sliding force.
+        const Vec2d t_hat = (Ft_mag > 1e-15) ? Ft / Ft_mag : Vec2d{0.0, 0.0};
+        Ft = t_hat * (mu * F_n);
+        xi = (kt > 0.0) ? (Ft + v_t * gt) * (-1.0 / kt) : Vec2d{0.0, 0.0};
+    }
+    s.xi = xi;
+    return Ft;
 }
 
-void RepulsionForce::computeWallRepulsion(Capsule& c, Real y_bottom, Real y_top) {
-    auto& pos = c.positions();
-    auto& vel = c.velocities();
-    auto& f = c.forces();
-    const Vec2d kStatic{0.0, 0.0};  // walls are stationary
-
-    // Reuse pairForce with a projected surface point directly below/above the
-    // node: the normal comes out as +y (bottom) or -y (top), and damping +
-    // friction against the (static) wall follow automatically.
-    for (int i = 0; i < c.numNodes(); ++i) {
-        f[i] += pairForce(pos[i], vel[i], Vec2d{pos[i].x, y_bottom}, kStatic);
-        f[i] += pairForce(pos[i], vel[i], Vec2d{pos[i].x, y_top}, kStatic);
-    }
+Vec2d RepulsionForce::pairForce(const Vec2d& pos_a, const Vec2d& vel_a,
+                                const Vec2d& pos_b, const Vec2d& vel_b,
+                                History* hist, uint64_t k) {
+    Vec2d diff = pos_a - pos_b;
+    diff.x = minImageDx(diff.x);
+    const Real r = diff.norm();
+    if (r < 1e-15 || r >= params_.r_cut) return {0.0, 0.0};
+    const Vec2d n = diff / r;                   // from b toward a
+    const Vec2d v_rel = vel_a - vel_b;
+    const Real F_n = normalForce(r, v_rel.dot(n));
+    return n * F_n + tangentialForce(hist, k, n, v_rel, F_n);
 }
 
-/// One-sided repulsion: force on target from source only.
-/// Thread-safe when each thread owns a unique target capsule.
-void RepulsionForce::computeOneSidedRepulsion(Capsule& target, const Capsule& source) {
-    auto& pos_t = target.positions();
-    auto& vel_t = target.velocities();
-    const auto& pos_s = source.positions();
-    const auto& vel_s = source.velocities();
-    auto& f_t = target.forces();
-
-    for (int a = 0; a < target.numNodes(); ++a) {
-        for (int b = 0; b < source.numNodes(); ++b) {
-            f_t[a] += pairForce(pos_t[a], vel_t[a], pos_s[b], vel_s[b]);
-        }
-    }
+Vec2d RepulsionForce::surfaceForce(Real r, const Vec2d& n, const Vec2d& vel,
+                                   History* hist, uint64_t k) {
+    if (r >= params_.r_cut) return {0.0, 0.0};
+    const Real F_n = normalForce(r, vel.dot(n));
+    return n * F_n + tangentialForce(hist, k, n, vel, F_n);
 }
 
 void RepulsionForce::computeAll(CapsuleSystem& system, Real y_bottom, Real y_top) {
-    int n = system.numCapsules();
-    if (n == 0) return;
-
-    // Use cell-list acceleration when there are enough capsules to benefit.
-    // The cell list reduces O(N_nodes^2) pair checks to O(N_nodes * avg_neighbors).
-    if (system.totalNodes() > 100) {
-        computeAllCellList(system, y_bottom, y_top);
-        return;
-    }
-
-#ifdef _OPENMP
-    // Parallel: one-sided force — each thread owns its target capsule.
-    // Doubles FLOPs vs Newton-3rd-law but eliminates write conflicts.
-    #pragma omp parallel for schedule(dynamic)
-    for (int i = 0; i < n; ++i) {
-        for (int j = 0; j < n; ++j) {
-            if (i == j) continue;
-            computeOneSidedRepulsion(system[i], system[j]);
-        }
-        computeWallRepulsion(system[i], y_bottom, y_top);
-    }
-#else
-    // Serial: use Newton's 3rd law (compute each pair once)
-    for (int i = 0; i < n; ++i) {
-        for (int j = i + 1; j < n; ++j) {
-            computeInterCapsule(system[i], system[j]);
-        }
-    }
-    for (int i = 0; i < n; ++i) {
-        computeWallRepulsion(system[i], y_bottom, y_top);
-    }
-#endif
-}
-
-void RepulsionForce::computeAllCellList(CapsuleSystem& system,
-                                         Real y_bottom, Real y_top) {
     const int ncaps = system.numCapsules();
-    const Real r_cut = params_.r_cut;
+    ensureHistory(ncaps);
+    // Expire contacts not touched in the previous step, then open a new step.
+    for (auto& h : hist_) {
+        for (auto it = h.begin(); it != h.end();) {
+            if (it->second.stamp != stamp_) it = h.erase(it); else ++it;
+        }
+    }
+    ++stamp_;
+    if (ncaps == 0) return;
 
-    // Build the cell list from current node positions.
-    // Cell size = r_cut so any interacting pair shares the same or adjacent cells.
-    cell_list_.build(system, r_cut, Lx_, y_bottom, y_top);
-
-    // One-sided, cell-list accelerated repulsion.
-    // Outer loop: iterate over each capsule (and each of its nodes).
-    // For each node, look up its cell and the 3x3 neighbor stencil,
-    // then only check nodes from OTHER capsules found in those cells.
-    //
-    // Thread safety: each thread owns capsule i and only writes to
-    // system[i].forces(), so no write conflicts occur.
+    cell_list_.build(system, params_.r_cut, Lx_, y_bottom, y_top);
 
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic)
+    #pragma omp parallel for schedule(static)
 #endif
     for (int i = 0; i < ncaps; ++i) {
         auto& cap_i = system[i];
         auto& pos_i = cap_i.positions();
         auto& vel_i = cap_i.velocities();
         auto& f_i = cap_i.forces();
+        History* hist = &hist_[i];
         const int nnodes_i = cap_i.numNodes();
 
         for (int a = 0; a < nnodes_i; ++a) {
-            int ci = cell_list_.cellIndex(pos_i[a]);
-            int cx = ci % cell_list_.ncx();
-            int cy = ci / cell_list_.ncx();
-
+            const int ci = cell_list_.cellIndex(pos_i[a]);
+            const int cx = ci % cell_list_.ncx();
+            const int cy = ci / cell_list_.ncx();
             int neighbors[9];
-            int nneigh = cell_list_.neighborCells(cx, cy, neighbors);
-
+            const int nneigh = cell_list_.neighborCells(cx, cy, neighbors);
             for (int nc = 0; nc < nneigh; ++nc) {
-                const auto& cell_nodes = cell_list_.cell(
-                    neighbors[nc] % cell_list_.ncx(),
-                    neighbors[nc] / cell_list_.ncx());
-
+                const auto& cell_nodes = cell_list_.cell(neighbors[nc] % cell_list_.ncx(),
+                                                         neighbors[nc] / cell_list_.ncx());
                 for (const auto& ref : cell_nodes) {
-                    if (ref.capsule == i) continue; // skip self-capsule
-
+                    if (ref.capsule == i) continue;
                     const Vec2d& pos_b = system[ref.capsule].nodePosition(ref.node);
                     const Vec2d vel_b = system[ref.capsule].nodeVelocity(ref.node);
-                    // one-sided: only write to target node a
-                    f_i[a] += pairForce(pos_i[a], vel_i[a], pos_b, vel_b);
+                    f_i[a] += pairForce(pos_i[a], vel_i[a], pos_b, vel_b, hist,
+                                        key(a, ref.capsule, ref.node));
                 }
             }
+            // Walls (stationary; outward normals +y bottom, -y top).
+            f_i[a] += surfaceForce(pos_i[a].y - y_bottom, Vec2d{0.0, 1.0}, vel_i[a], hist,
+                                   key(a, kWallBottom, 0));
+            f_i[a] += surfaceForce(y_top - pos_i[a].y, Vec2d{0.0, -1.0}, vel_i[a], hist,
+                                   key(a, kWallTop, 0));
         }
-
-        // Wall repulsion (always needed, independent of cell list)
-        computeWallRepulsion(cap_i, y_bottom, y_top);
     }
 }
 
-void RepulsionForce::computeObstacleRepulsion(CapsuleSystem& system, const Obstacle& obs) {
-    const Real r_cut = params_.r_cut;
-    const Real epsilon = params_.epsilon;
-    const Real sigma = params_.sigma;
-    const int power = params_.power;
-    const Real gamma_n = params_.damping_normal;
-    const Real mu = params_.friction_coeff;
+void RepulsionForce::computeObstacleRepulsion(CapsuleSystem& system, const Obstacle& obs,
+                                              int obstacle_index) {
     const int ncaps = system.numCapsules();
-
+    ensureHistory(ncaps);
+    const Real sigma = params_.sigma;
+    const int code = obstacleCode(obstacle_index);
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic)
+    #pragma omp parallel for schedule(static)
 #endif
     for (int c = 0; c < ncaps; ++c) {
         auto& pos = system[c].positions();
         auto& vel = system[c].velocities();
         auto& f = system[c].forces();
-
+        History* hist = &hist_[c];
         for (int i = 0; i < system[c].numNodes(); ++i) {
-            Real sd = obs.signedDistance(pos[i].x, pos[i].y);
-
-            // sd > 0: outside obstacle (normal repulsion + optional friction)
-            // sd < 0: INSIDE obstacle (pure emergency push-out)
-            if (sd >= r_cut) continue;  // too far away
-
-            // Outside: distance to the surface. Inside (sd < 0): use a fixed
-            // short distance so the push-out stays strong and outward.
-            Real r = (sd > 0.0) ? sd : 0.25 * sigma;
-            if (r < 0.05 * sigma) r = 0.05 * sigma;  // bound the force
-
-            Vec2d normal = obs.normalAt(pos[i].x, pos[i].y);
-            // Shifted, bounded power law: vanishes continuously at r_cut.
-            Real F_rep = epsilon * (std::pow(sigma / std::max(r, 0.25 * sigma), power)
-                                    - std::pow(sigma / r_cut, power));
-
+            const Real sd = obs.signedDistance(pos[i].x, pos[i].y);
+            if (sd >= params_.r_cut) continue;
+            const Vec2d normal = obs.normalAt(pos[i].x, pos[i].y);
             if (sd < 0.0) {
-                // Inside the obstacle: strong emergency push-out, no damping.
+                // Node inside the obstacle: strong outward push, no friction.
+                const Real F_rep = params_.epsilon * (std::pow(4.0, params_.power)
+                                   - std::pow(sigma / params_.r_cut, params_.power));
                 f[i] += normal * (F_rep * 10.0);
                 continue;
             }
-
-            // Outside contact: optional normal damping + Coulomb friction
-            // against the (static) obstacle surface.
-            Real F_n = F_rep;
-            Vec2d F_t{0.0, 0.0};
-            if (gamma_n > 0.0 || mu > 0.0) {
-                const Vec2d& v = vel[i];
-                Real v_n = v.x * normal.x + v.y * normal.y;
-                F_n = F_rep - gamma_n * v_n;
-                if (F_n < 0.0) F_n = 0.0;
-                if (mu > 0.0) {
-                    Vec2d v_t = v - normal * v_n;
-                    Real v_t_mag = v_t.norm();
-                    if (v_t_mag > 1e-12) {
-                        F_t = (v_t / v_t_mag) * (-mu * F_n);
-                    }
-                }
-            }
-            f[i] += normal * F_n + F_t;
+            f[i] += surfaceForce(sd, normal, vel[i], hist, key(i, code, 0));
         }
     }
+}
+
+// ── legacy entry points (no contact history) ─────────────────────────
+
+void RepulsionForce::computeInterCapsule(Capsule& ci, Capsule& cj) {
+    for (int a = 0; a < ci.numNodes(); ++a)
+        for (int b = 0; b < cj.numNodes(); ++b) {
+            const Vec2d F = pairForce(ci.positions()[a], ci.velocities()[a],
+                                      cj.positions()[b], cj.velocities()[b], nullptr, 0);
+            ci.forces()[a] += F;
+            cj.forces()[b] -= F;
+        }
+}
+
+void RepulsionForce::computeWallRepulsion(Capsule& c, Real y_bottom, Real y_top) {
+    for (int i = 0; i < c.numNodes(); ++i) {
+        c.forces()[i] += surfaceForce(c.positions()[i].y - y_bottom, Vec2d{0.0, 1.0},
+                                      c.velocities()[i], nullptr, 0);
+        c.forces()[i] += surfaceForce(y_top - c.positions()[i].y, Vec2d{0.0, -1.0},
+                                      c.velocities()[i], nullptr, 0);
+    }
+}
+
+void RepulsionForce::computeOneSidedRepulsion(Capsule& target, const Capsule& source) {
+    for (int a = 0; a < target.numNodes(); ++a)
+        for (int b = 0; b < source.numNodes(); ++b)
+            target.forces()[a] += pairForce(target.positions()[a], target.velocities()[a],
+                                            source.positions()[b], source.velocities()[b], nullptr, 0);
 }
 
 } // namespace softflow

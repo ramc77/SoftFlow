@@ -27,7 +27,8 @@ LBMSolver::LBMSolver(const SimulationParams& params)
             params.fluid.tau,
             params.fluid.mrt_se,
             params.fluid.mrt_s_eps,
-            params.fluid.mrt_sq);
+            params.fluid.mrt_sq,
+            params.fluid.mrt_lambda);
     }
 
     if (use_regularized_) {

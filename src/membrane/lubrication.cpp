@@ -32,6 +32,34 @@ void LubricationCorrection::computeAll(CapsuleSystem& capsules, int ny,
                                         int periodic_nx) {
     computeCapsulePairLubrication(capsules, periodic_nx);
     computeWallLubrication(capsules, ny);
+    if (obstacle_lub_ && !obstacles_.empty()) computeObstacleLubrication(capsules);
+}
+
+void LubricationCorrection::computeObstacleLubrication(CapsuleSystem& capsules) {
+    // Same 2D squeeze-film law as the walls, applied at the node closest to
+    // each obstacle surface, along the surface normal (obstacle at rest).
+    const int ncaps = capsules.numCapsules();
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static)
+#endif
+    for (int ci = 0; ci < ncaps; ++ci) {
+        auto& cap = capsules[ci];
+        const Real a = cap.effectiveRadius();
+        for (const auto& obs : obstacles_) {
+            int kb = -1;
+            Real hb = h_threshold_;
+            for (int k = 0; k < cap.numNodes(); ++k) {
+                const Vec2d p = cap.nodePosition(k);
+                const Real sd = obs->signedDistance(p.x, p.y);
+                if (sd > 0.0 && sd < hb) { hb = sd; kb = k; }
+            }
+            if (kb < 0) continue;
+            const Vec2d p = cap.nodePosition(kb);
+            const Vec2d n = obs->normalAt(p.x, p.y);
+            const Real v_n = cap.nodeVelocity(kb).dot(n);
+            cap.forces()[kb] -= n * (friction(a, hb) * v_n);
+        }
+    }
 }
 
 void LubricationCorrection::computeCapsulePairLubrication(
@@ -103,7 +131,7 @@ void LubricationCorrection::computeWallLubrication(CapsuleSystem& capsules,
     const Real y_top = static_cast<Real>(ny) - 1.5;
 
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic)
+    #pragma omp parallel for schedule(static)
 #endif
     for (int ci = 0; ci < ncaps; ++ci) {
         auto& cap = capsules[ci];
