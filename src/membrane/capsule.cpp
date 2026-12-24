@@ -294,8 +294,13 @@ void Capsule::moveNodes(Real dt) {
     if (periodic_nx_ > 0) {
         Real Lx = static_cast<Real>(periodic_nx_);
         for (int i = 0; i < num_nodes_; ++i) {
-            while (nodes_[i].x < 0.0)  nodes_[i].x += Lx;
-            while (nodes_[i].x >= Lx)  nodes_[i].x -= Lx;
+            // floor-based wrap: a blown-up (huge or non-finite) coordinate
+            // must reach the fail-loudly check of the next step instead of
+            // looping here for ever
+            if (!std::isfinite(nodes_[i].x)) continue;
+            if (nodes_[i].x < 0.0 || nodes_[i].x >= Lx)
+                nodes_[i].x -= Lx * std::floor(nodes_[i].x / Lx);
+            if (nodes_[i].x >= Lx) nodes_[i].x = 0.0;   // rounding at the seam
         }
     }
 }

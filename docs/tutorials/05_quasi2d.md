@@ -60,7 +60,7 @@ modelled on the cohesive-droplet hopper of Hoggarth et al. (2025).
 sim.obstacle("polygon", vertices=[...])          # 45-degree hopper walls
 sim.quasi2d(gap=12)
 sim.tilted_gravity(g=1e-3, tilt_deg=10, direction="-x", target="capsules")
-sim.particle_type("drop", model="skalak", G_s=0.3, density=0.8, thickness=10, film=1.0)
+sim.particle_type("drop", model="skalak", G_s=0.15, density=0.8, thickness=10, film=1.0)
 sim.clog_monitor(throat_x=200, throat_y=(y0, y1), surfaces=(0, 1),
                  criterion="passages", declog="gravity", declog_strength=-1.0)
 ```
@@ -69,15 +69,21 @@ sim.clog_monitor(throat_x=200, throat_y=(y0, y1), surfaces=(0, 1),
   cell. With `target="capsules"` only the particles feel it, through the 3D
   buoyancy (rho_particle - rho_fluid) A b: light droplets move up the slope.
   The normal part g cos(theta) loads `plate_friction`, if you give one.
+- `G_s` is a 3D shell modulus: the ring that SoftFlow solves gets
+  G_s (b + 2R) / D, about 2 G_s for these pancakes. A membrane that is too
+  stiff for the time step makes the run fail with a non-finite-node error,
+  so halve a 2D value when you give it as a 3D one.
 - There is no net fluid flux in a gravity-driven hopper, so the clog monitor
   uses the passage rule: an arch spanning the outlet and no passage for
   `clog_min_steps`. The declog pulse reverses gravity briefly.
 - Polygon obstacles are full obstacles since v1.2 (contact, adhesion,
   clog-monitor surfaces).
 
-The droplets drift slowly (about 0.002 lattice units per step) and reach the
-outlet after roughly 40,000 steps; the script runs 100,000 (about 15 minutes
-on 4 cores). This example is a starting point. To compare with the experiment, the
+The script runs 100,000 steps (about 8 minutes on 2 cores). In our run
+(seed 3) 8 droplets passed the outlet and one clog formed. The softer
+membrane lets the droplet area drift by 1-1.7 % late in the run (the
+stability check warns); add `k_area=1.0` to `particle_type` to hold it
+below 1 %. This example is a starting point. To compare with the experiment, the
 cohesion must be calibrated as a force per length (the experiment uses
 depletion attraction), and the outlet width scanned in units of the cohesive
 length.

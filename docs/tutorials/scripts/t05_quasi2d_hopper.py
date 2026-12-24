@@ -37,8 +37,9 @@ sim.quasi2d(gap=12)                                 # plates 1 diameter apart
 # points to -x, so buoyancy pushes the droplets toward +x, into the hopper.
 sim.tilted_gravity(g=1e-3, tilt_deg=10, direction="-x", target="capsules")
 # 3D droplets: pancakes of thickness 10 in the gap 12, films of 1 to each
-# plate; G_s is the 3D surface modulus, density the 3D density.
-sim.particle_type("drop", model="skalak", G_s=0.3, density=0.8, thickness=10, film=1.0)
+# plate; G_s is the 3D surface modulus (the ring gets G_s (b + 2R) / D,
+# about 2 G_s here), density the 3D density.
+sim.particle_type("drop", model="skalak", G_s=0.15, density=0.8, thickness=10, film=1.0)
 sim.region("feed", x=(10, 130), y=(8, NY - 8))
 sim.generate("drop", count=40, region="feed", radius=R, seed=11, min_gap=1.5)
 sim.interaction("particle-particle", style="dem", damping_normal=0.2,

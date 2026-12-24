@@ -26,8 +26,10 @@
 <polyline points='102.5,347.4 591.5,347.4' fill='none' stroke='#D55E00' stroke-width='2.0' stroke-dasharray='5,4'/>
 <rect x='138.2' y='310.4' width='10' height='10' fill='#D55E00'/>
 <rect x='342.0' y='329.4' width='10' height='10' fill='#D55E00'/>
+<rect x='545.8' y='336.8' width='10' height='10' fill='#D55E00'/>
 <circle cx='143.2' cy='293.4' r='4' fill='#D55E00'/>
 <circle cx='347.0' cy='322.1' r='4' fill='#D55E00'/>
+<circle cx='550.8' cy='333.1' r='4' fill='#D55E00'/>
 <polyline points='102.5,263.6 591.5,263.6' fill='none' stroke='#CC79A7' stroke-width='2.0' stroke-dasharray='5,4'/>
 <rect x='138.2' y='228.1' width='10' height='10' fill='#CC79A7'/>
 <rect x='342.0' y='246.0' width='10' height='10' fill='#CC79A7'/>
