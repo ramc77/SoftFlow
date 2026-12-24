@@ -7,9 +7,32 @@ of v1.2.
 
 ### Added
 - `sim.quasi2d(gap, ...)` (and `Simulation.enable_quasi2d`): gap-averaged
-  Brinkman-Hele-Shaw flow with plate friction c_f mu u / h^2 (c_f = 12),
-  applied implicitly in the Guo forcing; the 6/5 gap-inertia factor;
-  optional particle-plate film drag (`plate_film`).
+  Brinkman-Hele-Shaw flow with plate friction c_f mu u / H^2 (c_f = 12),
+  applied implicitly in the Guo forcing; the 6/5 gap-inertia factor.
+- 3D particles in the gap (`particle_type(..., thickness, film,
+  film_bottom, film_top, film_model, surface_tension, faces,
+  plate_friction)`, `MembraneParams.q2d`): each particle is a lubricated
+  column. Footprints are rasterised every step; inside them the plate
+  friction is that of the two films, particle forces are 3D forces divided
+  by the effective depth D, and the particle moves at H/D times the
+  depth-averaged footprint velocity plus the film-leakage slip. Exact
+  within lubrication theory for R >> H (free-disc speed, eq. 8 of
+  docs/quasi2d.md; limits 3/2 and 0).
+- 3D material inputs: shell moduli mapped to the ring ((b + 2R)/D with the
+  faces, b/D without; bending b/D), 3D buoyancy, Bretherton films for
+  pancake droplets, Coulomb friction against a plate
+  (`quasi2d(gravity_normal=...)`, set by `tilted_gravity`).
+- `pysoftflow.quasi2d`: lubrication theory (column numbers, free-disc speed,
+  dipole strength, mobility, Bretherton film, moduli and bond conversion)
+  and the point-dipole theory of confined-particle crystals.
+- `validation/v20_thinslab/`: independent D3Q19 TRT solver for full 3D
+  thin-slab reference runs, SoftFlow drivers, `run_all.sh`, `analyse.py`.
+- `Simulation.footprintCoverage()`; `groups()` adds the column numbers.
+
+### Removed (from the first v2.0 draft)
+- `quasi2d(plate_film=...)`: replaced by per-type films (raises a
+  TypeError that says so). Particle types without a thickness keep the
+  draft's depth-averaged-capsule behaviour and print a warning.
 - The clog monitor baseline, `groups()` (gap, Brinkman length, kappa,
   gap/d, Re_gap) and the manifest (`quasi2d` block) include the mode; the
   2D-cylinder lubrication law is switched off unless

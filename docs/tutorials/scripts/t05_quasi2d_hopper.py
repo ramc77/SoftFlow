@@ -32,11 +32,13 @@ sim.boundary(x="periodic", y="wall")
 sim.obstacle("polygon", vertices=[(XT - y0, 0), (XT, y0), (XT + 4, y0), (XT + 4, 0)])                  # 0
 sim.obstacle("polygon", vertices=[(XT - (NY - y1), NY), (XT + 4, NY), (XT + 4, y1), (XT, y1)])         # 1
 sim.fluid(tau=0.6)
-sim.quasi2d(gap=12, plate_film=1.0)                 # plates 1 diameter apart
+sim.quasi2d(gap=12)                                 # plates 1 diameter apart
 # Light droplets (density 0.8) in a cell tilted 10 degrees: in-plane gravity
 # points to -x, so buoyancy pushes the droplets toward +x, into the hopper.
 sim.tilted_gravity(g=1e-3, tilt_deg=10, direction="-x", target="capsules")
-sim.particle_type("drop", model="skalak", G_s=0.3, density=0.8)    # stiff
+# 3D droplets: pancakes of thickness 10 in the gap 12, films of 1 to each
+# plate; G_s is the 3D surface modulus, density the 3D density.
+sim.particle_type("drop", model="skalak", G_s=0.3, density=0.8, thickness=10, film=1.0)
 sim.region("feed", x=(10, 130), y=(8, NY - 8))
 sim.generate("drop", count=40, region="feed", radius=R, seed=11, min_gap=1.5)
 sim.interaction("particle-particle", style="dem", damping_normal=0.2,

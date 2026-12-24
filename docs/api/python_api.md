@@ -1207,10 +1207,27 @@ sim.groups()           # dict of dimensionless groups
 
 ```python
 sim.quasi2d(gap, *, enabled=True, friction_coeff=12.0, gap_inertia=True,
-            plate_film=0.0, keep_2d_lubrication=False)
+            gravity_normal=0.0, footprint_update_interval=1,
+            footprint_subrows=4, keep_2d_lubrication=False)
 ```
-Gap-averaged (Hele-Shaw / Brinkman) flow between plates `gap` apart. See
-[quasi2d.md](../quasi2d.md). `sim.core.isQuasi2D()` tells whether it is on.
+Gap-averaged (Hele-Shaw / Brinkman) flow between plates `gap` apart, with
+particles as 3D lubricated columns. See [quasi2d.md](../quasi2d.md).
+`sim.core.isQuasi2D()` tells whether it is on;
+`sim.core.footprintCoverage()` returns the (ny, nx) footprint coverage.
+
+### particle_type: 3D description (quasi-2D)
+
+```python
+sim.particle_type(name, ..., thickness=None, film=None, film_bottom=None,
+                  film_top=None, film_model="fixed", surface_tension=0.0,
+                  film_min=0.02, faces=True, plate_friction=0.0)
+```
+`thickness` b turns on the column model for the type; then `k_stretch`,
+`G_s`, `eta_membrane`, `k_bend` are 3D shell moduli and `density` is the 3D
+density. Films: `film` (both) or `film_bottom` / `film_top`
+(h1 + b + h2 = gap); `film_model="bretherton"` with `surface_tension` for
+pancake droplets. `plate_friction`: Coulomb coefficient against a plate
+(load from `gravity_normal`).
 
 ### tilted_gravity
 
@@ -1218,4 +1235,14 @@ Gap-averaged (Hele-Shaw / Brinkman) flow between plates `gap` apart. See
 sim.tilted_gravity(g, tilt_deg, direction="-y", target="capsules")
 ```
 In-plane gravity g sin(tilt) of a tilted cell; `direction` is one of
-`"-y"`, `"+y"`, `"-x"`, `"+x"`.
+`"-y"`, `"+y"`, `"-x"`, `"+x"`. In quasi-2D it also sets
+`gravity_normal = g cos(tilt)`.
+
+### pysoftflow.quasi2d
+
+Lubrication theory used by the model: `column(H, b, h1, h2)`,
+`disc_speed_ratio(H, h1, h2)`, `disc_dipole(H, h1, h2)`,
+`disc_mobility(H, h1, h2, R, mu)`, `bretherton_film(H, mu, U, gamma)`,
+`ring_moduli(...)`, `bond_params(...)`, and the point-dipole theory of
+confined-particle crystals `dipole_velocity`, `crystal_velocities`,
+`crystal_frequencies`.
