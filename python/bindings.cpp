@@ -629,6 +629,8 @@ PYBIND11_MODULE(softflow_core, m) {
         .def("numReceptors", &AdhesionModel::numReceptors, py::arg("capsules"), py::arg("capsule"))
         .def("receptorPositions", &AdhesionModel::receptorPositions, py::arg("capsules"), py::arg("capsule"))
         .def("wallSites", &AdhesionModel::wallSites, py::arg("wall"))
+        .def("obstacleSites", &AdhesionModel::obstacleSites, py::arg("obstacle"))
+        .def("anchorPosition", &AdhesionModel::anchorPosition, py::arg("capsules"), py::arg("anchor"))
         .def("getBonds", &AdhesionModel::getBonds, py::return_value_policy::reference_internal)
         .def("getNumBonds", &AdhesionModel::getNumBonds)
         .def("getClusterIds", &AdhesionModel::getClusterIds, py::return_value_policy::reference_internal)
@@ -698,6 +700,8 @@ PYBIND11_MODULE(softflow_core, m) {
              py::return_value_policy::reference_internal)
         .def("addRectPillar", &ChannelBuilder::addRectPillar,
              py::arg("x0"), py::arg("y0"), py::arg("x1"), py::arg("y1"),
+             py::return_value_policy::reference_internal)
+        .def("addPolygonPillar", &ChannelBuilder::addPolygonPillar, py::arg("vertices"),
              py::return_value_policy::reference_internal)
         .def("setBoundaryType", &ChannelBuilder::setBoundaryType, py::arg("bt"),
              py::return_value_policy::reference_internal)
@@ -1083,6 +1087,7 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("baseline_max_steps", &ClogMonitorParams::baseline_max_steps)
         .def_readwrite("baseline_tol", &ClogMonitorParams::baseline_tol)
         .def_readwrite("clog_flux_fraction", &ClogMonitorParams::clog_flux_fraction)
+        .def_readwrite("criterion", &ClogMonitorParams::criterion)
         .def_readwrite("clog_min_steps", &ClogMonitorParams::clog_min_steps)
         .def_readwrite("require_arch", &ClogMonitorParams::require_arch)
         .def_readwrite("search_radius", &ClogMonitorParams::search_radius)

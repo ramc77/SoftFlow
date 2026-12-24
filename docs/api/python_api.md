@@ -1113,3 +1113,88 @@ sim.run(30000)
   segregation, diagnostics, drug delivery, tumour growth).
 - [`docs/theory/`](../theory/) — discretisation and constitutive
   derivations referenced by each module.
+
+---
+
+## v1.2 additions
+
+### seed
+
+```python
+sim.seed(value: int)
+```
+Master seed for every random stream (adhesion, insertion, ...). Same seed and
+build: same result, for any number of threads. Without it an entropy seed is
+drawn and written to the manifest.
+
+### interaction (new keywords)
+
+| Keyword | Default | Meaning |
+|---|---|---|
+| `friction_model` | `"cundall_strack"` | or `"kinetic"` (v1.1 law) |
+| `static_friction_coeff` | = `friction_coeff` | mu_s, stick limit |
+| `tangential_stiffness` | auto (2/7 k_n) | k_t of the contact spring |
+| `tangential_damping` | 0 | gamma_t |
+
+### adhesion (new keywords)
+
+| Keyword | Default | Meaning |
+|---|---|---|
+| `receptor_spacing` | 1.0 | Arc length per receptor |
+| `max_bonds_per_receptor`, `max_bonds_per_ligand` | 1, 1 | Occupancy |
+| `tension_only` | True | Bonds pull only |
+| `obstacle_adhesion` | False | Ligands on obstacles |
+| `adhesive_obstacles` | all | Obstacle indices with ligands |
+| `obstacle_ligand_spacing` | 2.0 | Ligand spacing on obstacles |
+| `obstacle_k_on`, `obstacle_k_off`, `obstacle_k_bond` | -1 | -1 = wall values |
+| `wall_k_off_catch`, `wall_k_off_slip` | -1 | Catch-slip rates of surface bonds |
+
+`d_bond` must be at least the contact repulsion range `r_cut` (3.5 by
+default), or few bonds can form. `max_bonds_per_node` is ignored.
+
+### fluid, lubrication (new keywords)
+
+- `fluid(..., mrt_lambda=3/16)`: MRT odd-mode rate from the TRT magic
+  parameter (tau-independent wall position). `<= 0` gives the v1.1 rate.
+- `lubrication(..., obstacle_lubrication=True)`: capsule-obstacle gaps too.
+
+### stability
+
+```python
+sim.stability(max_mach=0.05, max_compressibility=0.01,
+              abort_on_nan=True, ibm_wall_renormalization=True)
+```
+
+### clog_monitor, clog_events, groups
+
+```python
+sim.clog_monitor(throat_x, throat_y=(y0, y1), surfaces=(a, b), *,
+                 baseline_flux=0.0, clog_flux_fraction=0.05, criterion="auto",
+                 clog_min_steps=2000, require_arch=True, contact_tol=-1.0,
+                 declog="body_force", declog_strength=-1.0, declog_steps=2000,
+                 declog_delay_steps=0, max_events=0, interval=1,
+                 flux_output_interval=100, upstream_window=-1.0,
+                 output_prefix="clog")
+sim.clog_events()      # list of dicts
+sim.groups()           # dict of dimensionless groups
+```
+
+`surfaces`: obstacle index k >= 0, -1 bottom wall, -2 top wall. `criterion`:
+`"flux"`, `"passages"` or `"auto"`. `declog`: `"none"`, `"body_force"`,
+`"gravity"`, `"both"`. See [clogging.md](../clogging.md).
+
+### Analysis and sweeps
+
+- `pysoftflow.analysis.clogging`: `read_events`, `read_passages`,
+  `read_flux`, `avalanche_sizes`, `clog_probability`, `exponential_check`,
+  `events_with_threshold`, `summarize_run`, `summarize_runs`,
+  `write_summary_csv`.
+- `pysoftflow.batch`: `grid`, `run_point`, `run_sweep`, `rebuild_summary`.
+- `pysoftflow.quicklook`: `render_frame`, `write_png`, `frames_to_movie`.
+
+### Low-level additions (`sim.core`)
+
+`stateHash()`, `effectiveSeed()`, `seedFor(tag)`, `numActiveContacts()`,
+`ibmSpreadBalance()`, `clogMonitor()`, `computeParticleFreeFlux(...)`,
+`dimensionlessGroups()`; `adhesion().anchorPosition(capsules, anchor)`,
+`obstacleSites(k)`, `wallSites(w)`, `receptorPositions(capsules, c)`.

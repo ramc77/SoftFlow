@@ -107,3 +107,35 @@ TEST_CASE("clog monitor: periodic passages use unwrapped centroids") {
     }
     CHECK(mon.totalPassages() == 3);
 }
+
+TEST_CASE("clog monitor: passage criterion for gravity-driven hoppers (Q0 = 0)") {
+    auto p = mp();
+    p.baseline_flux = 0.0;          // no fluid driving: auto -> passage criterion
+    p.criterion = 0;
+    p.declog_mode = 2;              // gravity pulse
+    ClogMonitor mon(p, 1.5, 0.5, 49.5, 0, "/tmp");
+    mon.setObstacles({pillar()});
+    LatticeField field(120, 51);    // fluid at rest
+    CapsuleSystem caps;
+    MembraneParams m;
+    caps.addCapsule(Vec2d{60.0, 32.0 + 3.3}, 2.9, 24, m, 0);
+    caps.addCapsule(Vec2d{60.0, 32.0 + 3.3 + 6.0}, 2.9, 24, m, 0);
+    caps.addCapsule(Vec2d{60.0, 32.0 + 3.3 + 12.0}, 2.9, 24, m, 0);
+    int step = 0;
+    bool pulsed = false;
+    for (; step < 40; ++step) {
+        mon.update(step, caps, field, nullptr);
+        if (mon.gravityScale() < 0.0) pulsed = true;
+    }
+    REQUIRE(mon.events().size() == 1);
+    CHECK(mon.events()[0].arch_size == 3);
+    CHECK(pulsed);
+    // A non-spanning pair with no passage is never a clog.
+    ClogMonitor mon2(p, 1.5, 0.5, 49.5, 0, "/tmp");
+    mon2.setObstacles({pillar()});
+    CapsuleSystem two;
+    two.addCapsule(Vec2d{60.0, 32.0 + 3.3}, 2.9, 24, m, 0);
+    two.addCapsule(Vec2d{60.0, 32.0 + 3.3 + 6.0}, 2.9, 24, m, 0);
+    for (int k = 0; k < 40; ++k) mon2.update(k, two, field, nullptr);
+    CHECK(mon2.events().empty());
+}

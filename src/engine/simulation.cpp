@@ -514,9 +514,12 @@ void Simulation::initialize() {
                                                     clog_params_.baseline_tol);
             clog_monitor_->setBaselineFlux(q0);
             std::cout << "ClogMonitor: particle-free baseline throat flux Q0 = " << q0 << std::endl;
-            if (q0 == 0.0)
-                std::cerr << "*** ClogMonitor: Q0 = 0 (no driving force?). Clogs cannot be "
-                             "detected; set ClogMonitorParams::baseline_flux." << std::endl;
+            if (std::abs(q0) < 1e-12 && clog_params_.criterion == 1)
+                std::cerr << "*** ClogMonitor: Q0 = 0 (no fluid driving) but criterion = flux; "
+                             "use criterion = passages (or auto) for gravity-driven runs." << std::endl;
+            else if (std::abs(q0) < 1e-12)
+                std::cout << "ClogMonitor: no net fluid flux; using the passage criterion "
+                             "(arch and no passage for clog_min_steps)." << std::endl;
         }
     }
 
@@ -897,6 +900,13 @@ void Simulation::validateParams() const {
             throw std::invalid_argument("AdhesionParams::obstacle_ligand_spacing must be > 0");
         if (adh.wall_adhesion && adh.wall_receptor_spacing <= 0.0)
             throw std::invalid_argument("AdhesionParams::wall_receptor_spacing must be > 0");
+        // Repulsion holds membranes roughly r_cut apart under light loads, so a
+        // capture distance shorter than that lets almost no bonds form.
+        if (adh.d_bond < 0.8 * params_.repulsion.r_cut)
+            std::cerr << "*** Simulation: adhesion d_bond = " << adh.d_bond << " is shorter than the "
+                         "contact repulsion range r_cut = " << params_.repulsion.r_cut
+                      << ". Membranes rest about r_cut apart, so few bonds can form; use "
+                         "d_bond >= r_cut or a shorter r_cut." << std::endl;
         if (!adh.wall_adhesion && !adh.obstacle_adhesion && adh.adhesion_matrix.empty())
             std::cerr << "*** Simulation: adhesion is enabled but no bond type is possible "
                          "(no adhesion_matrix, wall_adhesion and obstacle_adhesion are off)." << std::endl;
@@ -1009,13 +1019,20 @@ Simulation::Groups Simulation::dimensionlessGroups() const {
             g.w_over_d_eff = w / (g.d_particle + params_.repulsion.r_cut);
         }
     }
+    // Fluid still at rest (e.g. right after initialize()): use the mean throat
+    // speed of the particle-free baseline, Q0 / w, when the clog monitor has one.
+    if (clog_monitor_ && g.U_throat < 1e-9 && clog_monitor_->baselineFlux() > 0.0) {
+        const auto& cp = clog_monitor_->params();
+        const Real w = cp.throat_y1 - cp.throat_y0;
+        if (w > 0.0) g.U_throat = clog_monitor_->baselineFlux() / w;
+    }
     const Real U = (g.U_throat > 0.0) ? g.U_throat : g.U_channel;
     if (g.nu > 0.0) {
         g.Re_channel = g.U_channel * g.d_particle / g.nu;
         g.Re_throat = g.U_throat * g.d_particle / g.nu;
     }
     if (params_.membrane.G_s > 0.0) g.Ca = g.mu * U * 0.5 * g.d_particle / params_.membrane.G_s;
-    if (U > 0.0) g.Da = params_.adhesion.k_on * g.d_particle / U;
+    if (U > 1e-9) g.Da = params_.adhesion.k_on * g.d_particle / U;
     if (params_.adhesion.F_crit > 0.0) g.bell_ratio = g.mu * U / params_.adhesion.F_crit;
     return g;
 }
