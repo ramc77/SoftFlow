@@ -6,6 +6,7 @@
 #include "../lbm/mrt_collision.h"
 #include "../lbm/shan_chen.h"
 #include "../lbm/advection_diffusion.h"
+#include "../lbm/hele_shaw.h"
 #include "../membrane/capsule_system.h"
 #include "../membrane/repulsion.h"
 #include "../membrane/lubrication.h"
@@ -164,6 +165,9 @@ public:
         Real Da = 0;                         // k_on d / U (bond formation during a throat crossing)
         Real bell_ratio = 0;                 // mu U / F_crit (viscous force vs Bell force)
         Real w_over_d = 0, w_over_d_eff = 0; // throat aperture over diameter (and over d + r_cut)
+        // v2.0 quasi-2D (0 when off)
+        Real gap = 0, brinkman_length = 0, kappa = 0, gap_over_d = 0;
+        Real Re_gap = 0;                     // reduced Reynolds U h^2 / (nu d)
     };
     Groups dimensionlessGroups() const;
 
@@ -171,6 +175,10 @@ public:
     RngRegistry& rngRegistry() { return rng_; }
     const RngRegistry& rngRegistry() const { return rng_; }
     uint64_t effectiveSeed() const { return params_.rng_seed; }
+
+    /// v2.0 quasi-2D forcing (null when off).
+    const HeleShawForcing* heleShaw() const { return hele_shaw_.get(); }
+    bool isQuasi2D() const { return hele_shaw_ != nullptr; }
 
     RepulsionForce& repulsion() { return repulsion_; }
     const RepulsionForce& repulsion() const { return repulsion_; }
@@ -274,6 +282,7 @@ private:
     std::unique_ptr<ViscosityField> viscosity_field_;
     std::unique_ptr<SegregationMetrics> seg_metrics_;
     std::unique_ptr<ClogMonitor> clog_monitor_;
+    std::unique_ptr<HeleShawForcing> hele_shaw_;
     ClogMonitorParams clog_params_;
     bool clog_requested_ = false;
     RngRegistry rng_;
@@ -348,6 +357,10 @@ private:
     /// declog multipliers). Shared by step() and the particle-free baseline.
     void applyFluidDrive(LBMSolver& solver, Real body_scale, Real gravity_scale) const;
     void validateParams() const;
+    /// Quasi-2D plate films on capsule nodes (v2.0).
+    void applyPlateFilmDrag();
+    /// LBM step with the quasi-2D forcing around it (also used by the baseline solve).
+    void lbmStepWithForcing(LBMSolver& solver, const HeleShawForcing* hs) const;
     void failOnNonFinite(const std::string& where);
 
     void writeOutput();

@@ -334,6 +334,48 @@ struct ShanChenParams {
     Real tau_2 = 0.8;         // second component relaxation time
 };
 
+// ── v2.0: quasi-2D (Hele-Shaw) mode ──────────────────────────────────
+// The lattice solves the GAP-AVERAGED flow between two parallel plates a
+// distance `gap` apart (Brinkman-Hele-Shaw / "depth-averaged" model):
+//
+//   rho (du/dt + (6/5)(u.grad)u) = -grad p + mu lap u - (12 mu / gap^2) u + f
+//
+// The friction term -(12 mu/h^2) u is the plate drag of the parabolic
+// (Poiseuille) gap profile; with it the flow far from side walls obeys
+// Darcy's law u = -(h^2/12 mu) grad p, and the side-wall layers have the
+// Brinkman screening length h/sqrt(12). The inertial factor 6/5 is the
+// profile average of u^2 (Gondret & Rabaud, Phys. Fluids 9, 3267 (1997)).
+// The same model underlies the BEM of Nagel et al., J. Fluid Mech. 835,
+// 444 (2018) and Bet et al. (Hele-Shaw particle mobility, 2018).
+//
+// Numerics: the friction force is treated implicitly in the Guo forcing
+// (u = (sum f c + F/2) / (rho (1 + kappa/2)), kappa = c_f nu / h^2), so the
+// scheme is stable for any gap. With a local tau (viscosity contrast,
+// non-Newtonian) the local nu is used, so the interior of a capsule with
+// viscosity ratio lambda feels lambda times the plate friction.
+//
+// Everything else stays per unit depth (2D): membrane tensions, contact and
+// bond forces are line forces; multiply by the gap to compare with 3D forces
+// (see docs/quasi2d.md).
+struct Quasi2DParams {
+    bool enabled = false;
+    Real gap = 0.0;               // plate separation h (lattice units), > 0 when enabled
+    Real friction_coeff = 12.0;   // c_f: 12 = parabolic gap profile (Hele-Shaw)
+    bool gap_inertia = true;      // add the (6/5) profile factor of u.grad u
+    // Particle-plate lubrication films (particles squeezed by the plates,
+    // e.g. confined droplets/hydrogels): each film of thickness h_film
+    // exerts the Couette drag mu U / h_film per unit area (two films), as in
+    // Bet et al. 2018. In the per-depth 2D variables the force on a node is
+    //   F_i = -(2 mu / (h_film * gap)) * (A / N) * v_i.
+    // 0 = off (particles thinner than the gap, surrounded by fluid).
+    Real plate_film = 0.0;
+    Real plate_film_max_coeff = 1.0;  // explicit-stability cap on the per-node drag coefficient
+    // The 2D-cylinder squeeze-film law of LubricationParams does not hold
+    // between plates (the gap flow screens the in-plane singularity); it is
+    // switched off in quasi-2D unless this is set to true.
+    bool keep_2d_lubrication = false;
+};
+
 struct MLParams {
     bool enabled = false;
     int warmup_steps = 5000;       // full IBM steps before ML kicks in
@@ -384,6 +426,7 @@ struct SimulationParams {
     ScalarParams scalar;
     ShanChenParams shan_chen;
     MLParams ml;
+    Quasi2DParams quasi2d;   // v2.0
 
     // Output
     std::string output_dir = "output";

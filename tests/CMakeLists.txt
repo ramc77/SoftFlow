@@ -29,7 +29,7 @@ endfunction()
 # tests/verification/ in a follow-up commit. Each subdirectory is added
 # only if it carries its own CMakeLists.txt, so empty placeholders don't
 # break configure.
-foreach(sub IN ITEMS unit verification validation v12)
+foreach(sub IN ITEMS unit verification validation v12 v20)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${sub}/CMakeLists.txt)
         add_subdirectory(${sub})
     endif()

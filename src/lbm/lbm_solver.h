@@ -49,6 +49,7 @@ public:
     // Set spatially varying tau (for viscosity contrast)
     void setTauLocal(const Real* tau_local);
     bool hasLocalTau() const { return use_local_tau_; }
+    const Real* tauLocalData() const { return use_local_tau_ ? tau_local_.data() : nullptr; }
 
     // Non-Newtonian: update local tau from strain rate field
     void updateNonNewtonianTau();
