@@ -110,6 +110,39 @@ struct FluidParams {
     bool use_open_boundary = false;   // convective outlet BC
 };
 
+// ── v2.0: 3D description of a particle in a quasi-2D (Hele-Shaw) cell ──
+// The particle is a disc-like body (cylinder, pancake, squeezed droplet or
+// gel) of thickness `thickness` = b between plates a distance H apart,
+// separated from the bottom and top plates by lubricating films h1, h2
+// (h1 + b + h2 = H). All particle inputs are 3D:
+//   - membrane moduli (k_stretch, G_s, eta_membrane: N/m-like surface
+//     moduli; k_bend: bending modulus) are those of the 3D shell and are
+//     mapped to the in-plane ring (see Quasi2DColumns::mapModuli);
+//   - density is the 3D density (buoyancy uses the volume A b);
+//   - forces on the particle (contacts, bonds, gravity) are 3D forces
+//     divided by the effective depth d_eff = (H + b)/2 (see docs/quasi2d.md).
+// thickness = 0 keeps the v2.0-beta "depth-averaged capsule" (no films,
+// 2D per-depth inputs), with a warning.
+struct Quasi2DParticleParams {
+    Real thickness = 0.0;     // b (lattice units); 0 = not set
+    Real film_bottom = -1.0;  // h1 (< 0: symmetric, (H - b)/2)
+    Real film_top = -1.0;     // h2 (< 0: H - b - h1)
+    // Film model: 0 = fixed films (above), 1 = Bretherton/Park-Homsy films of
+    // a pancake droplet, h = 0.643 (H/2) (3 Ca)^(2/3), Ca = mu |U| / gamma,
+    // symmetric, recomputed from the particle speed (b = H - 2h).
+    int  film_model = 0;
+    Real surface_tension = 0.0;  // gamma for film_model = 1
+    Real film_min = 0.02;        // lower bound on a film (lattice units)
+    // Membrane moduli are those of a closed 3D shell (both faces and the
+    // rim). false: rim band only (open ring, e.g. a cell cortex modelled as
+    // a band, or a 2D-like membrane).
+    bool faces = true;
+    // Coulomb friction coefficient against the bottom plate, with the
+    // normal load (rho_p - rho_f) g_normal V (Quasi2DParams::gravity_normal);
+    // for heavy particles resting on the bottom plate.
+    Real plate_friction = 0.0;
+};
+
 struct MembraneParams {
     // Model selection
     MembraneModel model = MembraneModel::HOOKEAN;
@@ -163,6 +196,9 @@ struct MembraneParams {
 
     // Rigid body: no membrane deformation; IBM velocities projected to translation + rotation
     bool is_rigid = false;
+
+    // v2.0 quasi-2D: 3D thickness, films and material mapping (ignored in 2D)
+    Quasi2DParticleParams q2d;
 };
 
 // Contact repulsion between membrane nodes (and node-wall):
@@ -336,41 +372,41 @@ struct ShanChenParams {
 
 // ── v2.0: quasi-2D (Hele-Shaw) mode ──────────────────────────────────
 // The lattice solves the GAP-AVERAGED flow between two parallel plates a
-// distance `gap` apart (Brinkman-Hele-Shaw / "depth-averaged" model):
+// distance `gap` = H apart (Brinkman-Hele-Shaw / depth-averaged model):
 //
-//   rho (du/dt + (6/5)(u.grad)u) = -grad p + mu lap u - (12 mu / gap^2) u + f
+//   rho (du/dt + (6/5)(u.grad)u) = -grad p + mu lap u - (12 mu / H^2) u + f
 //
-// The friction term -(12 mu/h^2) u is the plate drag of the parabolic
-// (Poiseuille) gap profile; with it the flow far from side walls obeys
-// Darcy's law u = -(h^2/12 mu) grad p, and the side-wall layers have the
-// Brinkman screening length h/sqrt(12). The inertial factor 6/5 is the
-// profile average of u^2 (Gondret & Rabaud, Phys. Fluids 9, 3267 (1997)).
-// The same model underlies the BEM of Nagel et al., J. Fluid Mech. 835,
-// 444 (2018) and Cappello et al. (arXiv:1807.05158, 2018) for confined fibres.
+// (Gondret & Rabaud, Phys. Fluids 9, 3267 (1997); Nagel et al., J. Fluid
+// Mech. 835, 444 (2018) for confined particles). Far from walls the flow obeys
+// Darcy's law u = -(H^2/12 mu) grad p; side walls have a Brinkman layer of
+// width H/sqrt(12).
 //
-// Numerics: the friction force is treated implicitly in the Guo forcing
-// (u = (sum f c + F/2) / (rho (1 + kappa/2)), kappa = c_f nu / h^2), so the
-// scheme is stable for any gap. With a local tau (viscosity contrast,
-// non-Newtonian) the local nu is used, so the interior of a capsule with
-// viscosity ratio lambda feels lambda times the plate friction.
+// Particles are 3D columns (Quasi2DParticleParams): inside the footprint of
+// a particle the lattice carries the depth-averaged velocity of the column
+// (particle + two lubricating films). Lubrication theory of the films gives
+// (docs/quasi2d.md, section 1):
+//   - plate drag per area mu (1/h1 + 1/h2) U on the particle,
+//   - pressure acting over the effective depth d_eff = (H + b)/2,
+//   - column flux d_eff U (film leakage neglected; error <= 2 % for b >= H/2).
+// Dividing the particle force balance by d_eff puts it in lattice units:
+// footprint friction rate kappa_in = nu (1/h1 + 1/h2) H / d_eff^2, particle
+// forces F_3D / d_eff, and the particle moves at U = (H / d_eff) u_bar.
 //
-// Everything else stays per unit depth (2D): membrane tensions, contact and
-// bond forces are line forces; multiply by the gap to compare with 3D forces
-// (see docs/quasi2d.md).
+// Numerics: the friction is implicit in the Guo forcing (stable for any
+// kappa); the footprint is rasterised from the membrane polygon with
+// sub-cell coverage every `footprint_update_interval` steps.
 struct Quasi2DParams {
     bool enabled = false;
-    Real gap = 0.0;               // plate separation h (lattice units), > 0 when enabled
+    Real gap = 0.0;               // plate separation H (lattice units), > 0 when enabled
     Real friction_coeff = 12.0;   // c_f: 12 = parabolic gap profile (Hele-Shaw)
-    bool gap_inertia = true;      // add the (6/5) profile factor of u.grad u
-    // Particle-plate lubrication films (particles squeezed by the plates,
-    // e.g. confined droplets/hydrogels): each film of thickness h_film
-    // exerts the Couette drag mu U / h_film per unit area (two films), as in
-    // the thin-film limit of the gap friction of Nagel et al. 2018. In the
-    // per-depth 2D variables the force on a node is
-    //   F_i = -(2 mu / (h_film * gap)) * (A / N) * v_i.
-    // 0 = off (particles thinner than the gap, surrounded by fluid).
-    Real plate_film = 0.0;
-    Real plate_film_max_coeff = 1.0;  // explicit-stability cap on the per-node drag coefficient
+    bool gap_inertia = true;      // add the (6/5) profile factor of u.grad u (outside footprints)
+    int  footprint_update_interval = 1;   // steps between footprint rasterisations
+    int  footprint_subrows = 4;           // sub-rows per lattice row for the coverage
+    // Gravity component normal to the plates (towards the bottom plate),
+    // lattice units. Sets the load of the particle-plate Coulomb friction
+    // (Quasi2DParticleParams::plate_friction); tilted_gravity() sets it.
+    Real gravity_normal = 0.0;
+    Real plate_friction_velocity = 1e-5;  // regularisation speed of the Coulomb law
     // The 2D-cylinder squeeze-film law of LubricationParams does not hold
     // between plates (the gap flow screens the in-plane singularity); it is
     // switched off in quasi-2D unless this is set to true.

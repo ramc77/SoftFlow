@@ -76,6 +76,37 @@ public:
 
     bool isRigid() const { return is_rigid_; }
 
+    // ── v2.0 quasi-2D column state (set by Quasi2DColumns) ──
+    const Quasi2DParticleParams& q2dParams() const { return q2d_params_; }
+    bool q2dConfigured() const { return q2d_configured_; }
+    void setQ2DConfigured(bool v) { q2d_configured_ = v; }
+    /// Column active: thickness given, films, effective depth, velocity scale.
+    bool q2dActive() const { return q2d_active_; }
+    Real q2dThickness() const { return q2d_b_; }
+    Real q2dFilmBottom() const { return q2d_h1_; }
+    Real q2dFilmTop() const { return q2d_h2_; }
+    Real q2dEffectiveDepth() const { return q2d_deff_; }   // (H + b)/2
+    Real q2dDepth() const { return q2d_depth_; }           // D: F_lattice = F_3D / D
+    Real q2dVelocityScale() const { return q2d_vscale_; }  // H / D
+    Real q2dSlipCoeff() const { return q2d_slip_; }        // K / d_eff
+    Real q2dFrictionRate() const { return q2d_kappa_in_; }
+    Real q2dBuoyancyScale() const { return q2d_buoy_; }
+    void setQ2DColumn(bool active, Real b, Real h1, Real h2, Real d_eff, Real depth,
+                      Real vscale, Real slip, Real kappa_in, Real buoy) {
+        q2d_active_ = active; q2d_b_ = b; q2d_h1_ = h1; q2d_h2_ = h2; q2d_deff_ = d_eff;
+        q2d_depth_ = depth; q2d_vscale_ = vscale; q2d_slip_ = slip; q2d_kappa_in_ = kappa_in;
+        q2d_buoy_ = buoy;
+    }
+    /// Multiply the elastic moduli by the 3D -> ring factors (called once).
+    void scaleMembraneModuli(Real stretch_factor, Real bend_factor) {
+        k_stretch_ *= stretch_factor; G_s_ *= stretch_factor; eta_membrane_ *= stretch_factor;
+        k_bend_ *= bend_factor;
+        wlc_kBT_p_ *= stretch_factor; wlc_k_pow_ *= stretch_factor;
+    }
+    Real kStretch() const { return k_stretch_; }
+    Real shearModulus() const { return G_s_; }
+    Real kBend() const { return k_bend_; }
+
     // ── v1.2 accessors ──
     Real restEdgeLength(int i) const { return rest_lengths_[i]; }
     Real restPerimeter() const { return rest_perimeter_; }
@@ -179,6 +210,12 @@ private:
     Real         aspect_ratio_;
     Real         indent_depth_;
     bool         is_rigid_;
+
+    // v2.0 quasi-2D
+    Quasi2DParticleParams q2d_params_;
+    bool q2d_configured_ = false, q2d_active_ = false;
+    Real q2d_b_ = 0, q2d_h1_ = 0, q2d_h2_ = 0, q2d_deff_ = 0, q2d_depth_ = 0;
+    Real q2d_vscale_ = 1.0, q2d_slip_ = 0.0, q2d_kappa_in_ = 0.0, q2d_buoy_ = 1.0;
 
     int type_id_;
     int id_;

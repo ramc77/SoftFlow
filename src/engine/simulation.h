@@ -7,6 +7,7 @@
 #include "../lbm/shan_chen.h"
 #include "../lbm/advection_diffusion.h"
 #include "../lbm/hele_shaw.h"
+#include "../lbm/quasi2d_columns.h"
 #include "../membrane/capsule_system.h"
 #include "../membrane/repulsion.h"
 #include "../membrane/lubrication.h"
@@ -168,6 +169,10 @@ public:
         // v2.0 quasi-2D (0 when off)
         Real gap = 0, brinkman_length = 0, kappa = 0, gap_over_d = 0;
         Real Re_gap = 0;                     // reduced Reynolds U h^2 / (nu d)
+        // v2.0 3D columns (first particle with a 3D thickness; 0 when none)
+        Real q2d_thickness = 0, q2d_beta = 0, q2d_film_bottom = 0, q2d_film_top = 0;
+        Real q2d_d_eff = 0, q2d_depth = 0, q2d_velocity_scale = 0, q2d_kappa_in = 0;
+        Real q2d_speed_ratio = 0;            // lubrication theory U / u_inf of a free disc, R >> H
     };
     Groups dimensionlessGroups() const;
 
@@ -179,6 +184,8 @@ public:
     /// v2.0 quasi-2D forcing (null when off).
     const HeleShawForcing* heleShaw() const { return hele_shaw_.get(); }
     bool isQuasi2D() const { return hele_shaw_ != nullptr; }
+    /// v2.0 3D columns of the quasi-2D particles (null when quasi-2D is off).
+    const Quasi2DColumns* quasi2dColumns() const { return q2d_columns_.get(); }
 
     RepulsionForce& repulsion() { return repulsion_; }
     const RepulsionForce& repulsion() const { return repulsion_; }
@@ -283,6 +290,8 @@ private:
     std::unique_ptr<SegregationMetrics> seg_metrics_;
     std::unique_ptr<ClogMonitor> clog_monitor_;
     std::unique_ptr<HeleShawForcing> hele_shaw_;
+    std::unique_ptr<Quasi2DColumns> q2d_columns_;
+    bool footprint_ready_ = false;
     ClogMonitorParams clog_params_;
     bool clog_requested_ = false;
     RngRegistry rng_;
@@ -357,8 +366,8 @@ private:
     /// declog multipliers). Shared by step() and the particle-free baseline.
     void applyFluidDrive(LBMSolver& solver, Real body_scale, Real gravity_scale) const;
     void validateParams() const;
-    /// Quasi-2D plate films on capsule nodes (v2.0).
-    void applyPlateFilmDrag();
+    /// v2.0 quasi-2D: configure new particles, refresh films and footprints.
+    void updateQuasi2DColumns();
     /// LBM step with the quasi-2D forcing around it (also used by the baseline solve).
     void lbmStepWithForcing(LBMSolver& solver, const HeleShawForcing* hs) const;
     void failOnNonFinite(const std::string& where);

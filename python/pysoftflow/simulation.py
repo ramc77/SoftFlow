@@ -419,7 +419,9 @@ class Simulation:
     def enable_quasi2d(self, gap: float, **kwargs) -> "Simulation":
         """Quasi-2D (Hele-Shaw) mode in one call (v2.0); keyword arguments
         are the fields of ``Quasi2DParams`` (friction_coeff, gap_inertia,
-        plate_film, keep_2d_lubrication)."""
+        gravity_normal, footprint_update_interval, footprint_subrows,
+        keep_2d_lubrication). Particles get their 3D thickness and films in
+        ``MembraneParams.q2d`` (``Quasi2DParticleParams``)."""
         q = self._params.quasi2d
         q.enabled = True
         q.gap = float(gap)

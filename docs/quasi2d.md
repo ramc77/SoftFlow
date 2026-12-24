@@ -1,65 +1,155 @@
-# Quasi-2D (Hele-Shaw) mode (SoftFlow v2.0)
+# Quasi-2D (Hele-Shaw) mode with 3D particles (SoftFlow v2.0)
 
-Many clogging and droplet experiments are done between two plates a small
-distance h apart: Hele-Shaw cells, flat microfluidic chips, tilted hoppers of
-oil droplets. A plain 2D simulation describes infinitely long cylinders, not
-this geometry. SoftFlow v2.0 solves the **gap-averaged flow between the
-plates** with one switch:
+Droplets, gel discs, cells and capsules are often studied between two plates
+a small distance H apart: Hele-Shaw cells, flat microfluidic chips, tilted
+hoppers. A plain 2D simulation describes infinitely long cylinders, which
+is a different system. SoftFlow v2.0 solves the **gap-averaged flow between
+the plates**, and treats every particle as a **3D body of thickness b in
+the gap**, held off the plates by two lubricating films. All particle
+inputs are 3D: thickness, films, shell moduli, density, bond properties.
 
 ```python
-sim.quasi2d(gap=12)          # plate separation h in lattice units
+sim.quasi2d(gap=12)                                       # plates H = 12 apart
+sim.particle_type("disc", model="neo_hookean", G_s=0.02,  # 3D shell modulus
+                  thickness=9, film=1.5)                  # b = 9, two films of 1.5
 ```
 
-Everything else follows automatically: the plate friction acts on all fluid,
-inside and outside the capsules (also with a viscosity contrast), the clog
-monitor's particle-free baseline includes it, `groups()` reports the
-quasi-2D numbers, the manifest records the settings, and the 2D-cylinder
-lubrication law is switched off (it does not hold between plates).
+The particle then lags (or outruns) the fluid by the right amount, creates
+the dipolar flow disturbance of a confined particle, and feels its 3D
+weight, contacts and bonds, without any per-depth conversion by hand.
 
 | | |
 |:---:|:---:|
-| ![Quasi-2D clog demo](media/v20_clog_q2d.gif) | ![Brinkman profiles](media/v20_brinkman_profiles.svg) |
-| Throat w/d = 2.2 between plates h = d apart | Channel profiles vs the Brinkman solution |
+| ![Free disc speed](media/v20_disc_speed.svg) | ![Microfluidic crystal phonons](media/v20_crystal_dispersion.svg) |
+| Free disc speed: lubrication theory, full 3D runs and SoftFlow | Phonons of a 1D crystal of confined discs |
 
 ---
 
 ## 1. Model
 
-Averaging the Stokes-Navier equations over a parabolic (Poiseuille) profile
-across the gap gives the Brinkman-Hele-Shaw equation for the depth-averaged
-velocity **u** (Gondret & Rabaud, Phys. Fluids 9, 3267, 1997; the same
-Brinkman form is used for confined particles by Nagel et al., J. Fluid Mech.
-835, 444, 2018, and Cappello et al., 2018):
+### 1.1 Fluid: Brinkman-Hele-Shaw
 
-    rho (du/dt + 6/5 (u . grad) u) = -grad p + mu lap u - c_f mu / h^2 u + f
+Averaging the Stokes-Navier equations over the parabolic (Poiseuille)
+profile across the gap gives the Brinkman-Hele-Shaw equation for the
+depth-averaged velocity **u** (Gondret & Rabaud 1997):
 
-- **Plate friction** `c_f mu / h^2 u`, with `c_f = 12` for the parabolic
-  profile. Far from side walls and particles this gives Darcy flow,
-  u = f h^2 / (12 mu). Near walls the in-plane viscous term matters over the
-  Brinkman length h / sqrt(12).
-- **Gap inertia.** The profile makes the advective term 6/5 larger than in
-  2D. SoftFlow adds the extra 1/5 as an explicit force
-  -(1/5) rho (u . grad) u (`gap_inertia=True`).
-- **Implicit friction.** The friction rate kappa = c_f nu / h^2 can exceed 1
-  per step for small gaps. It is applied implicitly inside the Guo forcing:
-  the velocity used in the equilibrium is u = u* / (1 + kappa/2), and after
-  streaming u = (u_c + kappa u_f / 2) / (1 + kappa/2). This is stable for
-  any kappa (tested up to kappa ~ 2) and exact for steady Darcy flow.
-- **Particle-plate films (optional).** When particles fill the gap (droplets
-  or gels squeezed by the plates), a thin lubricating film of thickness
-  h_film sits between particle and each plate. Each film exerts the Couette
-  drag mu v / h_film per unit area. This is the thin-film limit of the gap
-  friction 2 mu U q' A with q' = 6 / (H (1 - beta^3)), beta = particle
-  thickness / H, of Nagel et al. (2018): for 1 - beta << 1, q' -> 1/h_film. In the per-depth variables
-  the force on a membrane node is F_i = -(2 mu / (h_film h)) (A / N) v_i.
-  Switch it on with `plate_film=h_film`.
+    rho (du/dt + 6/5 (u . grad) u) = -grad p + mu lap u - (12 mu / H^2) u + f      (1)
 
-### Units
+- **Plate friction** 12 mu / H^2 u. Far from walls and particles this is
+  Darcy flow, u = -(H^2 / 12 mu) grad p. Within the Brinkman length
+  H / sqrt(12) of a side wall or post the in-plane viscous term matters.
+  Validated against full 3D runs of post arrays (section 5).
+- **Gap inertia.** The profile makes the advective term 6/5 larger than
+  in 2D (`gap_inertia=True`, outside particle footprints).
+- **Implicit friction.** The friction rate can exceed 1 per step for small
+  gaps; it is implicit in the Guo forcing and stable for any value.
 
-All forces in SoftFlow 2D are per unit depth. In quasi-2D the depth is the
-gap: multiply a force by h to get the 3D force on a particle, and a flux by
-h to get the volume flux. Membrane moduli are in-plane tensions (force per
-length) as in 2D.
+### 1.2 Particles: lubricated 3D columns
+
+A particle is a disc-like body (pancake droplet, gel disc, flattened
+cell, capsule) of thickness b, separated from the bottom plate by a film
+h1 and from the top plate by a film h2 (h1 + b + h2 = H). It moves in the
+plane at velocity **U**. Lubrication theory of the films, with the pressure
+p(x, y) uniform across the gap, gives per unit footprint area:
+
+    plate drag on the particle:   -mu (1/h1 + 1/h2) U                              (2)
+    pressure force on it:         -(b + (h1 + h2)/2) grad p = -d_eff grad p,       (3)
+                                   d_eff = (H + b)/2
+    column volume flux:            d_eff U - ((h1^3 + h2^3) / (12 mu)) grad p      (4)
+
+(2) is the Couette shear of the two films (the friction coefficient
+2 mu / h of Uspal, Eral & Doyle 2013 for symmetric films); (3) collects
+the pressure on the rim (height b) and the share of the films' pressure
+load that their Poiseuille shear passes to the particle (half of each
+film); (4) is the particle and the Couette part of the films plus the
+Poiseuille leakage through the films.
+
+The lattice carries the depth-averaged velocity u_bar = flux / H.
+Eliminating grad p between (4) and the force balance of the particle,
+d_eff (-grad p) - mu (1/h1 + 1/h2) U + F_3D / A = 0, gives an exact
+lattice form of lubrication theory:
+
+    footprint friction rate     kappa_in = nu H / (z d_eff D)                       (5)
+    particle forces             F_lattice = F_3D / D                                (6)
+    particle velocity           U = (H / D) u_bar + (K / d_eff) F_lattice / A       (7)
+
+with z = h1 h2 / (h1 + h2), K = (h1^3 + h2^3) / (12 mu) and the effective
+depth D = d_eff + (h1^3 + h2^3) / (12 z d_eff). So inside a footprint the
+lattice gets the friction of the films instead of 12 nu / H^2, every force
+on the particle (contacts, bonds, gravity, plate friction) is a 3D force
+divided by D, and the particle moves at H / D times the depth-averaged
+velocity of its footprint, plus the extra slip that the film leakage
+allows under a net external force. The input power F_3D . U equals the
+power the depth-averaged fluid receives plus the leakage dissipation, so
+the mapping conserves energy.
+
+For a free disc (R >> H) in a uniform Darcy flow u_inf, (1)-(7) give
+
+    U / u_inf = 24 H z d_eff / (H^3 + 12 z d_eff^2 + h1^3 + h2^3)                    (8)
+
+with the right limits: **3/2** for a vanishing sheet at mid-gap (it moves
+with the centre-line velocity), **~12 z / H -> 0** when the films vanish
+(a particle that fills the gap is held by its films), and the dipolar
+disturbance
+
+    phi_d = zeta R^2 (u_inf . r) / r^2,   zeta = (H - kM) / (H + kM),               (9)
+    k = 12 mu / H^2,   M = (d_eff^2 z + (h1^3 + h2^3)/12) / mu
+
+(zeta = 1 for a fixed post; zeta = 1 - u_d / u_inf for a droplet filling
+the gap, the form used by Beatus, Tlusty & Bar-Ziv 2006). These formulas
+are in `pysoftflow.quasi2d` (`disc_speed_ratio`, `disc_dipole`,
+`disc_mobility`), and `groups()["speed_ratio_theory"]` reports (8).
+
+**How the membrane moves.** The rigid motion of a particle (translation
+and rotation) is taken from the depth-averaged velocity of its footprint
+interior, times H / D. Its deformation velocity comes from the
+immersed-boundary interpolation at the nodes, also times H / D. (The
+interpolated velocity at the rim itself mixes in the outer fluid, whose
+tangential velocity jumps across the rim of a confined particle.)
+
+**Footprints** are rasterised from the membrane polygon with sub-cell
+coverage (`footprint_subrows`, default 4 sub-rows per row) every
+`footprint_update_interval` steps (default 1). Overlapping footprints in
+contact share their friction by coverage.
+
+### 1.3 Materials in 3D units
+
+When a particle type has a `thickness`, its material inputs are 3D:
+
+| Input | 3D meaning | What SoftFlow uses |
+|---|---|---|
+| `k_stretch`, `G_s`, `eta_membrane` | surface moduli of the closed shell | ring modulus x (b + 2R) / D (`faces=True`), x b / D (`faces=False`) |
+| `k_bend` | shell bending modulus | x b / D (in-plane bending of the rim band) |
+| `density` | 3D density | buoyancy (rho_p - rho_f) A b g / D |
+| contact, bond and gravity forces | 3D forces | / D |
+
+The stretch factor (b + 2R) / D is the energy equivalence for the
+dominant (elliptical) in-plane deformation of a pancake shell: its two
+faces (area pi R^2 each) and its rim band (height b) store an energy
+proportional to (2 R + b), which a ring of modulus G_ring stores per
+depth D. It is exact for small elliptical deformations of a thin pancake
+and approximate for large ones. With `faces=False` only the rim band
+counts (an open band or a cortex-like ring). `pysoftflow.quasi2d.ring_moduli`
+gives the numbers.
+
+**Bonds.** A 2D receptor site on the rim stands for n = sigma b s bonds
+(sigma bonds per area, site spacing s). `pysoftflow.quasi2d.bond_params`
+converts 3D bond stiffness and Bell force into the SoftFlow inputs
+(k_bond = n k_3D / D, F_crit = n F_crit,3D / D); the lumped site uses
+equal load sharing.
+
+### 1.4 Droplet films (Bretherton) and plate friction
+
+- `film_model="bretherton"`: a pancake droplet of surface tension gamma
+  moving at U carries films h = 0.643 (H/2) (3 Ca)^(2/3), Ca = mu U / gamma
+  (Bretherton 1961; Park & Homsy 1984), recomputed every step from the
+  particle speed; b = H - 2h. Valid for Ca below about 1e-2. The droplet's
+  in-plane shape still comes from its membrane model; SoftFlow has no
+  constant-tension interface model yet.
+- `plate_friction=mu_p`: a particle heavier (or lighter) than the fluid
+  that rests on a plate feels Coulomb friction mu_p |rho_p - rho_f| g_n A b,
+  with g_n from `quasi2d(gravity_normal=...)` or `tilted_gravity()`. It is
+  regularised below `plate_friction_velocity` (dynamic friction only).
 
 ---
 
@@ -67,79 +157,99 @@ length) as in 2D.
 
 ```python
 sim.quasi2d(gap, *, enabled=True, friction_coeff=12.0, gap_inertia=True,
-            plate_film=0.0, keep_2d_lubrication=False)
+            gravity_normal=0.0, footprint_update_interval=1,
+            footprint_subrows=4, keep_2d_lubrication=False)
+sim.particle_type(name, ..., thickness=None, film=None, film_bottom=None,
+                  film_top=None, film_model="fixed", surface_tension=0.0,
+                  film_min=0.02, faces=True, plate_friction=0.0)
 sim.tilted_gravity(g, tilt_deg, direction="-y", target="capsules")
 ```
 
 | Option | Default | Meaning |
 |---|---|---|
-| `gap` | (required) | Plate separation h, lattice units |
-| `friction_coeff` | 12 | c_f; 12 = parabolic gap profile |
-| `gap_inertia` | True | Add the 6/5 inertia factor |
-| `plate_film` | 0 | Film thickness h_film for squeezed particles (0 = off) |
-| `keep_2d_lubrication` | False | Keep the 2D-cylinder squeeze-film law |
+| `gap` | (required) | Plate separation H, lattice units |
+| `thickness` | None | Particle thickness b (3D); turns on the column model for the type |
+| `film` | (H - b)/2 | Both films (symmetric) |
+| `film_bottom`, `film_top` | | Asymmetric films h1, h2 (one is enough) |
+| `film_model` | `"fixed"` | `"bretherton"`: speed-dependent droplet films |
+| `faces` | True | Shell moduli include the two faces |
+| `plate_friction` | 0 | Coulomb coefficient against the plate the particle rests on |
+| `gravity_normal` | 0 | Gravity component normal to the plates (load of the plate friction) |
 
-`tilted_gravity` sets the in-plane gravity of a cell tilted by `tilt_deg`:
-|g_plane| = g sin(theta), acting on the particle-fluid density difference.
-This is the drive of the cohesive-droplet hopper of Hoggarth et al.
+`tilted_gravity` sets the in-plane gravity g sin(theta) and, in quasi-2D,
+the normal component g cos(theta).
 
-The low-level class API has the same switch:
+`sim.groups()` adds `gap`, `brinkman_length`, `kappa`, `gap_over_d`,
+`Re_gap = U H^2 / (nu d)` and, for the first particle with a thickness,
+`thickness`, `beta = b / H`, `film_bottom`, `film_top`, `d_eff`, `depth`
+(D), `velocity_scale` (H / D), `kappa_footprint` and `speed_ratio_theory`
+(eq. 8).
 
-```python
-from pysoftflow.simulation import Simulation
-sim = Simulation(nx=320, ny=96)
-sim.enable_quasi2d(gap=12, plate_film=1.0)
-```
+Low-level API: `MembraneParams.q2d` (`Quasi2DParticleParams`) and
+`Simulation.enable_quasi2d(gap, ...)`; `Simulation.footprintCoverage()`
+returns the footprint coverage field.
 
-`sim.groups()` adds `gap`, `brinkman_length`, `kappa`, `gap_over_d` and
-`Re_gap = U h^2 / (nu d)` (the reduced Reynolds number that sets inertia in
-a Hele-Shaw cell).
+**Particle types without a thickness** keep the depth-averaged-capsule
+behaviour of the first v2.0 draft (2D per-depth inputs, plate friction
+everywhere) and print a warning. `quasi2d(plate_film=...)` from that draft
+was removed; give the films per particle type instead.
 
 ---
 
 ## 3. Choosing parameters
 
-- **Driving force.** For the same speed, quasi-2D needs a larger force,
-  f ~ 12 mu U / h^2. The pressure drop across a clog is about f Lx, so keep
-  3 f Lx / rho0 below 0.01 (`groups()["compressibility"]`). A lower
-  viscosity (tau closer to 0.5) helps: in the clog demo tau = 0.6 with
-  h = 12 gives U_throat ~ 0.01 at f = 1e-5.
-- **Gap vs particle size.** h/d ~ 1 for droplets or discs that touch both
-  plates (use `plate_film`); h/d > 1 for particles that float between the
-  plates.
-- **Resolution.** The Brinkman boundary layer h/sqrt(12) should span at least
-  2-3 lattice units (h >= 8) for side-wall profiles to be accurate (error
-  0.5 % at h = 4, 0.09 % at h = 10).
+- **Gap and films.** H >= 6 lattice units keeps the Brinkman length
+  H / sqrt(12) >= 1.7. Films can be thinner than a lattice unit: they
+  enter only through (5)-(7).
+- **Particle size.** The column model is exact for R >> H; see section 5
+  for the error at R = H and R = 2H against full 3D runs.
+- **Driving force.** For the same speed quasi-2D needs a larger force,
+  f ~ 12 mu U / H^2. Keep `groups()["compressibility"]` below 0.01.
+- **Reynolds number.** In a Hele-Shaw cell inertia is set by
+  `Re_gap = U H^2 / (nu d)`; keep it below ~1 unless inertia is wanted.
 
 ---
 
-## 4. Validation
+## 4. Units
 
-`validation/v20_quasi2d.py` and `tests/v20/test_quasi2d.cpp`:
-
-| Check | Result |
-|---|---|
-| Darcy flow u = f h^2 / (12 mu), BGK and MRT, tau = 0.7 and 1.3, h = 3 and 8 | relative error ~1e-11 |
-| Brinkman channel profile, h = 4, 10, 20, 40 | max relative error 4.9e-3, 8.8e-4, 2.5e-4, 1.3e-4 |
-| Spin-down of a uniform flow, u(t) = u0 exp(-kappa t) | within 8e-4, monotonic at kappa ~ 1.9 |
-| Squeezed capsule with plate films, speed ratio vs h_film | 0.50, 0.67, 0.80, 0.89, 0.94, 0.97 for h_film = 0.25 ... 8 (1.0 without films) |
-
-![Plate-film drag](media/v20_plate_film.svg)
+Fluid forces in the lattice are per unit depth H (multiply a fluid force
+or a flux by H for 3D). Particle forces are 3D forces divided by D; the
+3D inputs you give (moduli, densities, bonds) are converted for you.
+`sim.units(...)` converts lattice values to SI as in 2D.
 
 ---
 
-## 5. Limits
+## 5. Validation
 
-- The model assumes a parabolic profile across the gap. It is accurate when
-  in-plane lengths are larger than h; within about h of a particle or wall
-  edge the true 3D flow differs.
-- A particle thinner than the gap that sits at mid-plane moves faster than the
-  depth-averaged fluid. That effect is not modelled: capsules follow the
-  depth-averaged velocity (or lag it, with `plate_film`).
-- Particle-particle contacts and adhesion stay 2D (per unit depth), and the
-  meniscus forces of real droplets are not included.
-- The gap is uniform. A varying gap h(x, y) (for example a tapered cell) is
-  not yet supported.
+Scripts: `validation/v20_thinslab/` (an independent D3Q19 TRT solver for
+full 3D thin-slab runs, the matching SoftFlow drivers, and
+`analyse.py`), `validation/v20_quasi2d.py` and `tests/v20/`. The 3D
+solver puts the plates exactly half-way between nodes (TRT, Lambda = 3/16;
+plane Poiseuille flow exact to 1e-11 for any number of nodes, also for a
+film one node thick). Each 3D free-disc speed comes from two fixed-disc
+runs (applied pressure gradient; disc translating through fluid at rest),
+combined by linearity.
+
+RESULTS_TABLE
+
+---
+
+## 6. What is not modelled
+
+- **Non-disc shapes across the gap.** A sphere smaller than the gap has a
+  film thickness that varies over its footprint; the column model takes
+  uniform films. Spheres need an equivalent-disc calibration (not provided).
+- **Rim layer at R ~ H.** Within about H of the rim the 3D flow is not a
+  lubrication flow; this sets the error at R ~ H in section 5.
+- **Out-of-plane motion.** Particles keep their films; they do not migrate
+  across the gap, tilt or touch a plate (use `plate_friction` for
+  particles resting on a plate).
+- **Particle-particle lubrication.** The gap flow screens the 2D squeeze
+  film, so the 2D-cylinder law is off; contacts are the usual repulsion and
+  friction (3D forces / D).
+- **Interfaces.** Droplets need a membrane model for their in-plane shape;
+  meniscus forces and Marangoni effects are not included.
+- **Uniform gap.** A varying gap H(x, y) is not supported yet.
 
 ## References
 
@@ -147,8 +257,18 @@ a Hele-Shaw cell).
   Hele-Shaw cell, Phys. Fluids 9, 3267 (1997).
 - M. Nagel, P.-T. Brun, H. Berthet, A. Lindner, F. Gallaire, C. Duprat,
   Oscillations of confined fibres transported in microchannels,
-  J. Fluid Mech. 835, 444 (2018), arXiv:1805.00267.
-- J. Cappello, M. Bechert, C. Duprat, O. du Roure, F. Gallaire, A. Lindner,
-  Transport of flexible fibers in confined microchannels, arXiv:1807.05158 (2018).
-- J. Hoggarth et al., arXiv:2512.21410 (2025), cohesive droplets in a tilted
-  quasi-2D hopper.
+  J. Fluid Mech. 835, 444 (2018).
+- W. E. Uspal, H. B. Eral, P. S. Doyle, Engineering particle trajectories
+  in microfluidic flows using particle shape, Nat. Commun. 4, 2666 (2013).
+- T. Beatus, T. Tlusty, R. Bar-Ziv, Phonons in a one-dimensional
+  microfluidic crystal, Nature Phys. 2, 743 (2006).
+- F. P. Bretherton, The motion of long bubbles in tubes, J. Fluid Mech.
+  10, 166 (1961).
+- C.-W. Park, G. M. Homsy, Two-phase displacement in Hele Shaw cells:
+  theory, J. Fluid Mech. 139, 291 (1984).
+- I. Ginzburg, F. Verhaeghe, D. d'Humieres, Two-relaxation-time lattice
+  Boltzmann scheme, Commun. Comput. Phys. 3, 427 (2008).
+- A. J. C. Ladd, Numerical simulations of particulate suspensions via a
+  discretized Boltzmann equation, J. Fluid Mech. 271, 285 (1994).
+- Z. Guo, C. Zheng, B. Shi, Discrete lattice effects on the forcing term in
+  the lattice Boltzmann method, Phys. Rev. E 65, 046308 (2002).

@@ -24,6 +24,7 @@ set(SOFTFLOW_SOURCES
     lbm/free_surface.cpp
     lbm/lbm_solver.cpp
     lbm/hele_shaw.cpp
+    lbm/quasi2d_columns.cpp
     lbm/shan_chen.cpp
     coupling/immersed_boundary.cpp
     coupling/viscosity_field.cpp

@@ -2,10 +2,14 @@
 //  1. Darcy: uniform forcing, no side walls -> u = F h^2 / (12 mu).
 //  2. Brinkman channel: profile u(y) = U_D [1 - cosh(k y')/cosh(k W/2)], k = sqrt(12)/h.
 //  3. Spin-down: free decay at rate kappa = 12 nu / h^2; stable for kappa >> 1.
-//  4. Particle-plate films slow a capsule down relative to the fluid.
+//  4. 3D columns: lubrication numbers of Quasi2DColumns::columnFor and their limits.
+//  5. A free disc in a periodic box moves at the speed of the full 3D
+//     thin-slab reference run (validation/v20_thinslab), within 1 %.
+//  6. Moduli and buoyancy mapping; legacy capsules without a thickness.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "engine/simulation.h"
+#include "lbm/quasi2d_columns.h"
 #include <cmath>
 
 using namespace softflow;
@@ -26,6 +30,24 @@ SimulationParams base(int nx, int ny, Real tau, Real gap, bool periodic_y) {
     p.enable_stability_checks = false;
     p.rng_seed = 1;
     return p;
+}
+
+MembraneParams disc(Real H, Real h1, Real h2) {
+    MembraneParams mp;
+    mp.model = MembraneModel::HOOKEAN;
+    mp.k_stretch = 0.02;
+    mp.k_bend = 0.05;
+    mp.k_area = 0.5;
+    mp.q2d.thickness = H - h1 - h2;
+    mp.q2d.film_bottom = h1;
+    mp.q2d.film_top = h2;
+    return mp;
+}
+
+// Exact free-disc speed, R >> H (docs/quasi2d.md eq. 8).
+Real speedRatio(Real H, Real h1, Real h2) {
+    const Real b = H - h1 - h2, z = h1 * h2 / (h1 + h2), d = 0.5 * (H + b);
+    return 24.0 * H * z * d / (H * H * H + 12.0 * z * d * d + h1 * h1 * h1 + h2 * h2 * h2);
 }
 
 }  // namespace
@@ -99,27 +121,102 @@ TEST_CASE("quasi-2D: spin-down decays at kappa and stays stable for kappa >> 1")
     }
 }
 
-TEST_CASE("quasi-2D: particle-plate films make a capsule lag the fluid") {
-    auto run = [](Real film) {
-        auto p = base(120, 40, 0.8, 8.0, true);
-        p.fluid.body_force_x = 2e-6;
-        p.quasi2d.plate_film = film;
+TEST_CASE("quasi-2D columns: lubrication numbers and limits") {
+    const Real H = 12.0, nu = 1.0 / 6.0;
+    Quasi2DParticleParams q;
+    q.thickness = 6.0;                                 // symmetric films of 3
+    auto c = Quasi2DColumns::columnFor(q, H, nu, 1.0, 0.0);
+    CHECK(c.active);
+    CHECK(c.h1 == doctest::Approx(3.0));
+    CHECK(c.d_eff == doctest::Approx(9.0));
+    // D = d_eff + (h1^3 + h2^3)/(12 z d_eff) = 9 + 54 / (12 * 1.5 * 9)
+    CHECK(c.depth == doctest::Approx(9.0 + 54.0 / 162.0));
+    CHECK(c.velocity_scale == doctest::Approx(H / c.depth));
+    CHECK(c.kappa_in == doctest::Approx(nu * H / (1.5 * 9.0 * c.depth)));
+    CHECK(c.buoyancy_scale == doctest::Approx(6.0 / c.depth));
+    // Free-disc speed limits: a vanishing sheet at mid-gap moves at 3/2 u_inf.
+    CHECK(speedRatio(H, 6.0 - 1e-9, 6.0 - 1e-9) == doctest::Approx(1.5).epsilon(1e-6));
+    CHECK(speedRatio(H, 1e-4, 1e-4) < 1e-3);
+    // Asymmetric films and errors
+    q.film_bottom = 1.0;
+    c = Quasi2DColumns::columnFor(q, H, nu, 1.0, 0.0);
+    CHECK(c.h2 == doctest::Approx(5.0));
+    q.thickness = 13.0;
+    CHECK_THROWS(Quasi2DColumns::columnFor(q, H, nu, 1.0, 0.0));
+    // Bretherton films
+    Quasi2DParticleParams d;
+    d.film_model = 1;
+    d.surface_tension = 0.01;
+    const Real U = 1e-3, mu = nu;
+    c = Quasi2DColumns::columnFor(d, H, nu, 1.0, U);
+    const Real hB = 0.643 * 0.5 * H * std::pow(3.0 * mu * U / 0.01, 2.0 / 3.0);
+    CHECK(c.h1 == doctest::Approx(hB));
+    CHECK(c.b == doctest::Approx(H - 2.0 * hB));
+    // Legacy: no thickness -> inactive
+    CHECK_FALSE(Quasi2DColumns::columnFor(Quasi2DParticleParams{}, H, nu, 1.0, 0.0).active);
+}
+
+TEST_CASE("quasi-2D columns: free disc matches the 3D thin-slab reference") {
+    // Periodic box L = 72, R_eff = 11.9416 (the voxel disc of the 3D run),
+    // H = 12, films 3 / 3, tau = 1, body force 1e-6. 3D reference speed
+    // (validation/v20_thinslab, slab3d, run R12_f3_3): 8.8799e-5.
+    auto p = base(72, 72, 1.0, 12.0, true);
+    p.fluid.collision_model = CollisionModel::MRT;
+    p.fluid.body_force_x = 1e-6;
+    p.quasi2d.gap_inertia = false;
+    Simulation sim(p);
+    sim.addCapsule(Vec2d{35.5, 35.5}, 11.941643, 0, disc(12.0, 3.0, 3.0), 0);
+    sim.initialize();
+    for (int t = 0; t < 6000; ++t) sim.step();
+    Real U = 0.0;
+    const auto& cap = sim.capsules()[0];
+    for (int k = 0; k < cap.numNodes(); ++k) U += cap.nodeVelocity(k).x;
+    U /= cap.numNodes();
+    MESSAGE("free disc: U = " << U << ", 3D reference 8.8799e-5, R >> H theory "
+            << speedRatio(12.0, 3.0, 3.0) * 7.2e-5);
+    CHECK(std::abs(U / 8.8799e-5 - 1.0) < 0.01);
+    CHECK(sim.capsules()[0].q2dActive());
+    const auto g = sim.dimensionlessGroups();
+    CHECK(g.q2d_beta == doctest::Approx(0.5));
+    CHECK(g.q2d_speed_ratio == doctest::Approx(speedRatio(12.0, 3.0, 3.0)));
+}
+
+TEST_CASE("quasi-2D columns: moduli mapping, buoyancy and legacy capsules") {
+    auto p = base(64, 64, 1.0, 12.0, true);
+    Simulation sim(p);
+    auto mp = disc(12.0, 1.5, 1.5);       // b = 9
+    mp.q2d.faces = true;
+    sim.addCapsule(Vec2d{20.0, 32.0}, 8.0, 0, mp, 0);
+    MembraneParams legacy;
+    legacy.k_stretch = 0.02;
+    sim.addCapsule(Vec2d{46.0, 32.0}, 8.0, 0, legacy, 1);
+    sim.initialize();
+    sim.step();
+    const auto& c0 = sim.capsules()[0];
+    const auto& c1 = sim.capsules()[1];
+    const Real D = c0.q2dDepth();
+    CHECK(c0.kStretch() == doctest::Approx(0.02 * (9.0 + 2.0 * c0.effectiveRadius()) / D));
+    CHECK(c0.kBend() == doctest::Approx(0.05 * 9.0 / D));
+    CHECK(c0.q2dBuoyancyScale() == doctest::Approx(9.0 / D));
+    CHECK_FALSE(c1.q2dActive());
+    CHECK(c1.kStretch() == doctest::Approx(0.02));
+}
+
+TEST_CASE("quasi-2D off reproduces the 2D solver bit for bit") {
+    // Same set-up with the quasi-2D block present but disabled, and with
+    // 3D particle parameters that must be ignored in 2D.
+    auto mk = [](bool with_q2d_fields) {
+        auto p = base(60, 40, 0.8, 8.0, false);
+        p.quasi2d.enabled = false;
+        p.fluid.body_force_x = 1e-5;
         Simulation sim(p);
         MembraneParams mp;
-        mp.model = MembraneModel::SKALAK;
-        mp.G_s = 0.05;
-        sim.addCapsule(Vec2d{30.0, 20.0}, 6.0, 0, mp, 0);
+        mp.k_stretch = 0.05;
+        if (with_q2d_fields) { mp.q2d.thickness = 4.0; mp.q2d.film_bottom = 2.0; }
+        sim.addCapsule(Vec2d{20.0, 20.0}, 6.0, 0, mp, 0);
         sim.initialize();
-        for (int t = 0; t < 3000; ++t) sim.step();
-        const Real x0 = sim.capsules()[0].centroid().x;
-        for (int t = 0; t < 2000; ++t) sim.step();
-        const Real dx = sim.capsules()[0].centroid().x - x0;
-        const Real uf = sim.lbmSolver().field().getUx(100, 5);
-        return std::pair<Real, Real>{dx / 2000.0, uf};
+        for (int t = 0; t < 500; ++t) sim.step();
+        return sim.stateHash();
     };
-    auto [u0, uf0] = run(0.0);
-    auto [u1, uf1] = run(0.5);
-    MESSAGE("no film: U_p/U_f = " << u0 / uf0 << "; film 0.5: U_p/U_f = " << u1 / uf1);
-    CHECK(std::abs(u0 / uf0 - 1.0) < 0.05);   // force-free disc moves with the Darcy flow
-    CHECK(u1 / uf1 < 0.9 * (u0 / uf0));
+    CHECK(mk(false) == mk(true));
 }
