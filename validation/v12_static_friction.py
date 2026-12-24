@@ -66,7 +66,7 @@ pl.line(ratios, kin, "v1.1 kinetic law", color="#0072B2").scatter(ratios, kin, c
 pl.line(ratios, cs, "v1.2 Cundall-Strack", color="#D55E00").scatter(ratios, cs, color="#D55E00")
 pl.note("Above 1 the v1.1 force flips sign every step, averages to zero,")
 pl.note("and the capsule slides freely. Cundall-Strack holds it (spring stretch ~0.05).")
-pl.save(f"{MEDIA}/v12_static_friction.svg")
+pl.save(f"{MEDIA}/v12_static_friction_incline.svg")
 print("CS", [round(x, 3) for x in cs])
 print("kin", [round(x, 3) for x in kin])
 print("pred", [round(x, 3) for x in pred])

@@ -121,7 +121,7 @@ the version you used. Full list: [`docs/clogging.md`](docs/clogging.md) and
 | **Bonds between capsules and to a pillar** | **Adhesion independent of the mesh** |
 | ![Bonds](docs/media/v12_adhesion_snapshot.png) | ![Mesh](docs/media/v12_adhesion_mesh.svg) |
 | **Static friction on an incline** | **MRT wall position vs tau** |
-| ![Friction](docs/media/v12_static_friction.svg) | ![MRT](docs/media/v12_mrt_wall.svg) |
+| ![Friction](docs/media/v12_static_friction_incline.svg) | ![MRT](docs/media/v12_mrt_wall.svg) |
 
 ### Choose a version
 

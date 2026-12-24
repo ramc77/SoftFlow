@@ -121,7 +121,7 @@ history map, the trial force is -k_t xi - gamma_t v_t, and it is capped at
 mu_s |F_n| (sliding at mu |F_n|). Contacts that are not touched in a step are
 dropped. The default k_t is 2/7 of the normal contact stiffness.
 
-![Incline test](media/v12_static_friction.svg)
+![Incline test](media/v12_static_friction_incline.svg)
 
 | Option (`sim.interaction(..., style="dem")`) | Default | Meaning |
 |---|---|---|
