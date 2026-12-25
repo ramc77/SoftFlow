@@ -244,7 +244,7 @@ def assemble(work):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i",
                     os.path.join(work, "parts.txt"), "-c", "copy", "-movflags", "+faststart", mp4],
                    check=True)
-    gif = os.path.join(HERE, "softflow_demo.gif")
+    gif = os.path.join(HERE, "softflow_demo_v2.0.1.gif")
     pal = os.path.join(work, "palette.png")
     flt = "fps=8,scale=640:-1:flags=lanczos"
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", mp4, "-vf",

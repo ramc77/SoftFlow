@@ -14,7 +14,7 @@ capsules past posts, platelet margination, drug release from carriers,
 adhesion and clustering, clogging at a throat (v1.2) and pancake droplets in
 a Hele-Shaw gap (v2.0, quasi-2D).
 
-[![Demo video: six SoftFlow features in turn](docs/images/softflow_demo.gif)](docs/videos/softflow_demo.mp4)
+[![Demo video: six SoftFlow features in turn](docs/images/softflow_demo_v2.0.1.gif)](docs/videos/softflow_demo.mp4)
 
 *Click the animation for the full-quality video. Every segment is a short
 run set up with the Python API in
