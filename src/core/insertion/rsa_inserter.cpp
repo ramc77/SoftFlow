@@ -110,12 +110,6 @@ std::vector<Placement> PoissonDiskInserter::generate(
     const int  gy   = std::max(1, static_cast<int>(std::ceil(Ly / cell)));
     std::vector<int> grid(static_cast<std::size_t>(gx) * gy, -1);
 
-    auto gridIndex = [&](Vec2d p) {
-        const int ix = std::clamp(static_cast<int>((p.x - lo.x) / cell), 0, gx - 1);
-        const int iy = std::clamp(static_cast<int>((p.y - lo.y) / cell), 0, gy - 1);
-        return iy * gx + ix;
-    };
-
     // Working overlap context (includes our own placements).
     InsertionContext local = ctx;
 

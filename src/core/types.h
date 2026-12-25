@@ -55,6 +55,14 @@ enum class CellType : int {
                  // then converted to FLUID. Used for dam-break / gravity-driven flow.
 };
 
+/// Nodes the fluid solver collides and forces: ordinary fluid and the
+/// Zou-He inlet/outlet columns.  The inlet/outlet nodes get their missing
+/// populations reconstructed after streaming and are then collided like
+/// any fluid node (Zou & He, Phys. Fluids 9, 1591, 1997).
+inline bool isFluidNode(CellType c) {
+    return c == CellType::FLUID || c == CellType::INLET || c == CellType::OUTLET;
+}
+
 enum class BoundaryType : int {
     INLET_OUTLET = 0,   // Zou-He inlet (left) + outlet (right)
     PERIODIC = 1,       // Periodic in x-direction, flow driven by body force

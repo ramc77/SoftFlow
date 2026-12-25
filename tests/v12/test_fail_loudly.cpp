@@ -31,9 +31,20 @@ TEST_CASE("fail loudly: a NaN node aborts the run with a checkpoint and dump") {
     CHECK(dump.good());
 }
 
-TEST_CASE("parameter hygiene: unimplemented pressure BC options are rejected") {
+TEST_CASE("parameter hygiene: pressure BC options that would be ignored are rejected") {
     SimulationParams p;
     p.output_dir = "/tmp/sf_v12_hyg";
-    p.fluid.inlet_pressure = 1.01;
+    p.fluid.inlet_pressure = 1.01;          // without use_pressure_bc
     CHECK_THROWS_AS(Simulation{p}, std::invalid_argument);
+
+    SimulationParams q;
+    q.output_dir = "/tmp/sf_v12_hyg";
+    q.fluid.use_open_boundary = true;       // convective outlet: not implemented
+    CHECK_THROWS_AS(Simulation{q}, std::invalid_argument);
+
+    SimulationParams r;
+    r.output_dir = "/tmp/sf_v12_hyg";
+    r.fluid.boundary_type = BoundaryType::PERIODIC;
+    r.fluid.use_pressure_bc = true;          // needs INLET_OUTLET
+    CHECK_THROWS_AS(Simulation{r}, std::invalid_argument);
 }

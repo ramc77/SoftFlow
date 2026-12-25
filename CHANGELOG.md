@@ -2,23 +2,65 @@
 
 ## v2.0.1
 
-Fixes the v2.0 wheel. Also includes the corrected static-friction
-incline plot, the front-page gallery and architecture diagram, and the
-README upgrade command (documentation and media only).
+Fixes open channels, scalar transport and the wheel. Results change for
+runs with an inlet/outlet channel and for scalar transport at small
+diffusivity; periodic and closed flows without a scalar are unchanged. Also
+includes the corrected static-friction incline plot, the front-page gallery
+and architecture diagram, and the README upgrade command (documentation and
+media only).
 
 ### Fixed
-- Packaging: the wheel did not contain the native module, so
+- **Inlet and outlet columns are collided and forced.** They were skipped
+  by every collision operator and by the body force, so the Zou-He
+  reconstruction worked on populations that never relaxed. A channel with
+  `inlet_velocity = 0.01` (120 × 32, tau = 0.8) carried 43 % more flow than
+  prescribed and its mid-channel profile was 42 % off the parabola (L2);
+  the pressure drop was 2.3 times the Poiseuille value. Now the flow rate is
+  within 0.4 %, the mid-channel profile within 0.2 % and the pressure drop
+  within 0.4 %. The reconstructed populations carry the Guo-forced momentum
+  ρu − F/2, so a body force at the boundary columns is consistent too.
+  The Shan–Chen stencil at these columns gives a neighbour outside the
+  domain the local pseudopotential, so a uniform fluid feels no force there.
+- **Concentrations stay non-negative at small diffusivity.** For D < 1/6
+  the scalar BGK collision over-relaxes, and a one-node pulse at D = 0.01
+  reached −8.5 % of its height (−11 % at D = 0.002; −8.6 % for a pulse
+  advected at cell Péclet 1.5). The collision now limits the update only
+  at nodes where it would go negative and keeps Σ g = C, so mass is
+  conserved to round-off and nothing is clipped. Smooth fields change by
+  about 1e-4 of their peak (where the far tails were negative), and the
+  variance of a diffusing pulse still follows 2Dt.
+- **Packaging:** the wheel did not contain the native module, so
   `import softflow_core` (and every simulation) failed after
   `pip install .` or `pip install -e .` unless PYTHONPATH pointed at a
   build folder. CMake now installs `softflow_core` at the wheel root.
+- **Wheels are portable.** Release builds used `-march=native`, so a wheel
+  could stop with "illegal instruction" on another CPU. New option
+  `SOFTFLOW_NATIVE_ARCH`: ON for local CMake builds (unchanged), OFF for
+  pip / scikit-build-core builds.
+- `run_manifest.json` names the `RBC` and `CUSTOM` capsule shapes (they
+  were written as `UNKNOWN`); two build warnings removed.
 
 ### Added
+- **Pressure-driven channels**: `use_pressure_bc` with `inlet_pressure` and
+  `outlet_pressure` (Python: `fluid(inlet_density=..., outlet_density=...)`)
+  give a density inlet and a density outlet; the driving pressure difference
+  is (ρ_in − ρ_out)/3. Under vertical gravity both densities follow the
+  hydrostatic profile ρ_ref exp(3 g_y (y − y_c)), so a channel at rest stays
+  at rest (|u| < 1e-9). Before, these options raised an error.
 - `tests/wheel_smoke.py`: checks an installed copy from outside the
   repository with PYTHONPATH unset (imports both modules, runs the
   quasi-2D Darcy benchmark).
 - `.github/workflows/install-check.yml`: on Linux and macOS, builds the
   wheel, installs it and an editable copy into fresh environments, and
   runs the smoke check.
+- `tests/verification/test_hydrostatic_open.cpp` (rest state under gravity
+  with a pressure or velocity inlet, pressure-driven Poiseuille, velocity
+  inlet flow rate and profile) and `test_scalar_positivity.cpp`.
+
+### Changed
+- `use_open_boundary` (convective outlet) raises an error: no solver
+  implements it, and it was ignored silently. `inlet_pressure` /
+  `outlet_pressure` without `use_pressure_bc` still raise an error.
 
 ## v2.0
 

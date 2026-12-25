@@ -101,13 +101,17 @@ struct FluidParams {
     Real top_wall_velocity = 0.0;    // moving top wall (Couette)
     Real bottom_wall_velocity = 0.0; // moving bottom wall
     bool use_interpolated_bb = false; // Bouzidi interpolated bounce-back
-    // NOT IMPLEMENTED in any solver (v1.1 and v1.2). Kept only so old
-    // scripts still load; since v1.2 Simulation throws if any of the three
-    // is changed from its default, instead of silently ignoring it.
+    // Pressure-driven channel (INLET_OUTLET only): a density inlet
+    // rho = inlet_pressure and a density outlet rho = outlet_pressure in
+    // place of the velocity inlet and outlet_density.  Lattice pressure is
+    // p = rho/3, so the driving pressure difference is
+    // (inlet_pressure - outlet_pressure)/3.  Under vertical gravity both
+    // densities follow rho_ref exp(3 g_y (y - y_c)) along the boundary.
     bool use_pressure_bc = false;
     Real inlet_pressure = 1.0;
     Real outlet_pressure = 1.0;
-    bool use_open_boundary = false;   // convective outlet BC
+    // Convective outlet: NOT implemented in 2.0; Simulation throws if set.
+    bool use_open_boundary = false;
 };
 
 // ── v2.0: 3D description of a particle in a quasi-2D (Hele-Shaw) cell ──
