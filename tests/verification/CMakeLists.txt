@@ -15,3 +15,5 @@ softflow_add_test(test_capsule_shear_convergence test_capsule_shear_convergence.
 # (Mardia & Jupp) treatment of the centroid + variance on the periodic ring,
 # which removes the periodic-wrap pollution that previously parked the test.
 softflow_add_test(test_taylor_dispersion test_taylor_dispersion.cpp)
+softflow_add_test(test_scalar_positivity        test_scalar_positivity.cpp)
+softflow_add_test(test_hydrostatic_open         test_hydrostatic_open.cpp)

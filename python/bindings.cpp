@@ -457,7 +457,9 @@ PYBIND11_MODULE(softflow_core, m) {
         .def("setInletVelocity", &ZouHeBoundary::setInletVelocity, py::arg("ux"))
         .def("setOutletDensity", &ZouHeBoundary::setOutletDensity, py::arg("rho"))
         .def("getInletVelocity", &ZouHeBoundary::getInletVelocity)
-        .def("getOutletDensity", &ZouHeBoundary::getOutletDensity);
+        .def("getOutletDensity", &ZouHeBoundary::getOutletDensity)
+        .def("setInletDensity", &ZouHeBoundary::setInletDensity, py::arg("rho"))
+        .def("getInletDensity", &ZouHeBoundary::getInletDensity);
 
     py::class_<BounceBack>(m, "BounceBack")
         .def(py::init<>())
