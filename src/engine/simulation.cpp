@@ -860,20 +860,23 @@ void Simulation::step() {
     }
     if (profiling) profiler_.stop(timer_output_);
 
-    // 15. Checkpoint
-    if (params_.checkpoint_interval > 0 &&
-        step_count_ > 0 && step_count_ % params_.checkpoint_interval == 0) {
-        std::string cp_file = params_.output_dir + "/checkpoint_" +
-                              std::to_string(step_count_) + ".sfck";
-        Checkpoint::save(*this, cp_file);
-    }
-
-    // 16. Custom callback
+    // 15. Custom callback
     if (step_callback_) {
         step_callback_(*this, step_count_);
     }
 
     step_count_++;
+
+    // 16. Checkpoint, after the step is complete (callback included): the
+    // file name and the step stored in it are the number of completed
+    // steps, so a restart continues with the same step index as the
+    // uninterrupted run. (Before v2.0.1 the file was written one step
+    // early and labelled with the index of the step in progress.)
+    if (params_.checkpoint_interval > 0 && step_count_ % params_.checkpoint_interval == 0) {
+        std::string cp_file = params_.output_dir + "/checkpoint_" +
+                              std::to_string(step_count_) + ".sfck";
+        Checkpoint::save(*this, cp_file);
+    }
 }
 
 void Simulation::run(int num_steps) {
@@ -933,7 +936,22 @@ void Simulation::validateParams() const {
             "in SoftFlow 2.0. Use the density outlet (outlet_density, or "
             "outlet_pressure with use_pressure_bc).");
     }
-    if (fl.tau <= 0.5) throw std::invalid_argument("FluidParams::tau must be > 0.5");
+    if (!(fl.tau > 0.5) || !std::isfinite(fl.tau))   // also rejects NaN
+        throw std::invalid_argument("FluidParams::tau must be a finite number > 0.5");
+    if (!(params_.dt > 0.0) || !std::isfinite(params_.dt))
+        throw std::invalid_argument("SimulationParams::dt must be a finite number > 0");
+    // Intervals used as a divisor (step % interval) must be positive when the
+    // feature that reads them is on.
+    if (fl.viscosity_contrast && fl.viscosity_update_interval <= 0)
+        throw std::invalid_argument("FluidParams::viscosity_update_interval must be > 0");
+    if (params_.ml.enabled && params_.ml.retrain_interval <= 0)
+        throw std::invalid_argument("MLParams::retrain_interval must be > 0");
+    if (params_.enable_stability_checks && params_.stability_check_interval < 0)
+        throw std::invalid_argument("SimulationParams::stability_check_interval must be >= 0");
+    for (int v : {params_.output_interval, params_.checkpoint_interval, params_.metrics_interval,
+                  params_.vtk_dump_every, params_.csv_dump_every, params_.probe_dump_every,
+                  params_.stats_dump_every})
+        if (v < 0) throw std::invalid_argument("output and checkpoint intervals must be >= 0 (0 = off)");
     const auto& adh = params_.adhesion;
     if (adh.enabled) {
         if (adh.obstacle_adhesion && adh.obstacle_ligand_spacing <= 0.0)

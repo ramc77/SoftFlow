@@ -41,6 +41,7 @@ from torch_geometric.loader import DataLoader
 from torch_geometric.nn import MessagePassing, global_max_pool, global_mean_pool
 
 from .graph_extraction import ParticleGraph
+from .metrics import roc_auc as _auc
 
 __all__ = ["ClogGNN", "graphs_to_pyg", "train_clog_gnn", "fit_and_score", "GNNTrainResult"]
 
@@ -142,19 +143,6 @@ class GNNTrainResult:
     val_balanced_acc: float  # mean per-class recall (imbalance-robust)
     val_auc: float
     history: list[tuple[int, float, float]]  # (epoch, train_loss, val_acc)
-
-
-def _auc(y_true: np.ndarray, scores: np.ndarray) -> float:
-    """Area under the ROC curve via rank statistic (no sklearn dependency)."""
-    pos = scores[y_true == 1]
-    neg = scores[y_true == 0]
-    if pos.size == 0 or neg.size == 0:
-        return float("nan")
-    order = np.argsort(scores)
-    ranks = np.empty_like(order, dtype=float)
-    ranks[order] = np.arange(1, scores.size + 1)
-    r_pos = ranks[y_true == 1].sum()
-    return float((r_pos - pos.size * (pos.size + 1) / 2) / (pos.size * neg.size))
 
 
 def train_clog_gnn(

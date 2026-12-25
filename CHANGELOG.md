@@ -2,12 +2,13 @@
 
 ## v2.0.1
 
-Fixes open channels, scalar transport and the wheel. Results change for
-runs with an inlet/outlet channel and for scalar transport at small
-diffusivity; periodic and closed flows without a scalar are unchanged. Also
-includes the corrected static-friction incline plot, the front-page gallery
-and architecture diagram, and the README upgrade command (documentation and
-media only).
+Fixes open channels, scalar transport and the wheel, and seven defects
+found in an independent review of v2.0. Results change for runs with an
+inlet/outlet channel and for scalar transport at small diffusivity;
+periodic and closed flows without a scalar are unchanged (the review fixes
+change no results). Also includes the corrected static-friction incline
+plot, the front-page gallery and architecture diagram, and the README
+upgrade command (documentation and media only).
 
 ### Fixed
 - **Inlet and outlet columns are collided and forced.** They were skipped
@@ -39,6 +40,24 @@ media only).
   pip / scikit-build-core builds.
 - `run_manifest.json` names the `RBC` and `CUSTOM` capsule shapes (they
   were written as `UNKNOWN`); two build warnings removed.
+- Automatic checkpoints are written after the step is complete and named
+  by the number of completed steps (they were written one step early and
+  labelled with the step in progress, so a restart continued one step off).
+- Quasi-2D: films raised to `film_min` now make the particle thinner, so
+  h1 + b + h2 = H still holds; `film_min` above H/4 (Bretherton films) or
+  two films that do not fit in the gap are rejected.
+- Parameter checks reject NaN `tau`, `dt <= 0`, zero viscosity or ML
+  update intervals and negative output intervals.
+- `pysoftflow.ml`: ROC AUC uses mid-ranks for tied scores (new
+  `pysoftflow.ml.metrics.roc_auc`).
+- `pysoftflow.batch.run_sweep` refuses two points that map to the same run
+  folder instead of overwriting one with the other.
+- `sim.interaction(...)`: a warning when particle-particle, particle-wall
+  and particle-obstacle set different values, since one contact law
+  applies to all surfaces.
+- Column theory text: the thin-film limit of the free-disc speed is
+  24 z / H (was printed as 12 z / H), and 0 <= zeta <= 1 for every column
+  (zeta = 1 - U/u_inf is a special case).
 
 ### Added
 - **Pressure-driven channels**: `use_pressure_bc` with `inlet_pressure` and
@@ -47,6 +66,9 @@ media only).
   is (ρ_in − ρ_out)/3. Under vertical gravity both densities follow the
   hydrostatic profile ρ_ref exp(3 g_y (y − y_c)), so a channel at rest stays
   at rest (|u| < 1e-9). Before, these options raised an error.
+- `tests/python/test_v201_fixes.py` and a film-limit case in
+  `tests/v20/test_quasi2d.cpp`.
+- `docs/known_limitations.md`.
 - `tests/wheel_smoke.py`: checks an installed copy from outside the
   repository with PYTHONPATH unset (imports both modules, runs the
   quasi-2D Darcy benchmark).

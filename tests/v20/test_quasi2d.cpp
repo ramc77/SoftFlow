@@ -262,3 +262,17 @@ TEST_CASE("quasi-2D columns: checkpoint restart is bit-exact, fixed and Brethert
     delete s1;
     delete s2;
 }
+
+TEST_CASE("quasi-2D columns: films raised to film_min keep h1 + b + h2 = H") {
+    Quasi2DParticleParams q;
+    q.thickness = 12.0;              // fills the gap: films 0 -> film_min
+    const auto c = Quasi2DColumns::columnFor(q, 12.0, 0.1, 1.0, 0.0);
+    CHECK(c.h1 == doctest::Approx(q.film_min));
+    CHECK(c.h2 == doctest::Approx(q.film_min));
+    CHECK(c.h1 + c.b + c.h2 == doctest::Approx(12.0));
+    q.film_min = 7.0;                // two films of 7 do not fit in 12
+    CHECK_THROWS_AS(Quasi2DColumns::columnFor(q, 12.0, 0.1, 1.0, 0.0), std::invalid_argument);
+    Quasi2DParticleParams d;
+    d.film_model = 1; d.surface_tension = 0.05; d.film_min = 4.0;   // > H/4
+    CHECK_THROWS_AS(Quasi2DColumns::columnFor(d, 12.0, 0.1, 1.0, 1e-3), std::invalid_argument);
+}

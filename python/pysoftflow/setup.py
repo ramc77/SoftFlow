@@ -2994,7 +2994,25 @@ class SoftFlowSimulation:
         if self._ibm_config:
             p.ibm_iterations = self._ibm_config.get("iterations", 1)
 
-        # Repulsion from interactions
+        # Repulsion from interactions. The engine has one contact law
+        # (RepulsionParams) for every surface: when the interactions set
+        # different values, the last one listed below wins, so say so.
+        _seen = {}
+        for pair_name in ("particle-particle", "particle-wall", "particle-obstacle"):
+            inter = self._interactions.get(pair_name)
+            if not inter or inter.get("style") not in ("morse", "dem"):
+                continue
+            for key, val in inter.items():
+                if key == "style":
+                    continue
+                if key in _seen and _seen[key][1] != val:
+                    import warnings
+                    warnings.warn(
+                        f"interaction '{pair_name}' sets {key}={val!r}, but "
+                        f"'{_seen[key][0]}' set {key}={_seen[key][1]!r}: SoftFlow uses one "
+                        f"contact law for all surfaces, so {key}={val!r} applies to all of them",
+                        UserWarning, stacklevel=3)
+                _seen[key] = (pair_name, val)
         rp = p.repulsion
         for pair_name in ("particle-particle", "particle-wall", "particle-obstacle"):
             if pair_name in self._interactions:

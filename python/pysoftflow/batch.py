@@ -106,9 +106,16 @@ def run_sweep(build: Callable, points: Iterable[Dict], root: str, steps: int,
         json.dump(dict(points=points, seeds=list(seeds), steps=steps,
                        target_events=target_events), f, indent=2)
     jobs = []
+    names = {}
     for p in points:
+        name = _point_name(p)
+        if name in names and names[name] != p:
+            raise ValueError(
+                f"sweep points {names[name]} and {p} both map to the run folder '{name}' "
+                "(folder names keep 6 significant digits); change the values or the axis names")
+        names[name] = p
         for s in seeds:
-            d = os.path.join(root, "runs", f"{_point_name(p)}_s{s}")
+            d = os.path.join(root, "runs", f"{name}_s{s}")
             jobs.append((build, p, d, s, steps, target_events))
     if workers > 1:
         import multiprocessing as mp

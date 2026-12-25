@@ -24,6 +24,9 @@ Quasi2DColumns::Column Quasi2DColumns::columnFor(const Quasi2DParticleParams& q,
     const Real hmin = std::max(q.film_min, Real(1e-6));
     Real b, h1, h2;
     if (q.film_model == 1) {
+        if (hmin > 0.25 * H)
+            throw std::invalid_argument("quasi-2D particle: film_min " + std::to_string(hmin) +
+                                        " is more than a quarter of the gap " + std::to_string(H));
         const Real h = std::clamp(brethertonFilm(H, nu * rho0, speed, q.surface_tension), hmin, 0.25 * H);
         h1 = h2 = h;
         b = H - 2.0 * h;
@@ -40,8 +43,14 @@ Quasi2DColumns::Column Quasi2DColumns::columnFor(const Quasi2DParticleParams& q,
         else if (q.film_top >= 0.0)      { h2 = q.film_top;    h1 = free - h2; }
         else                             { h1 = h2 = 0.5 * free; }
         if (h1 < 0.0 || h2 < 0.0) throw std::invalid_argument("quasi-2D particle: negative film thickness");
+        if (2.0 * hmin >= H)
+            throw std::invalid_argument("quasi-2D particle: two films of film_min " + std::to_string(hmin) +
+                                        " do not fit in the gap " + std::to_string(H));
+        // Films thinner than film_min are raised to film_min; the particle
+        // gets thinner by the same amount, so that h1 + b + h2 = H still holds.
         h1 = std::max(h1, hmin);
         h2 = std::max(h2, hmin);
+        b = H - h1 - h2;
     } else {
         throw std::invalid_argument("quasi-2D particle: film_model must be 0 (fixed) or 1 (Bretherton)");
     }

@@ -88,15 +88,19 @@ For a free disc (R >> H) in a uniform Darcy flow u_inf, (1)-(7) give
     U / u_inf = 24 H z d_eff / (H^3 + 12 z d_eff^2 + h1^3 + h2^3)                    (8)
 
 with the right limits: **3/2** for a vanishing sheet at mid-gap (it moves
-with the centre-line velocity), **~12 z / H -> 0** when the films vanish
+with the centre-line velocity), **~24 z / H -> 0** when the films vanish
 (a particle that fills the gap is held by its films), and the dipolar
 disturbance
 
     phi_d = zeta R^2 (u_inf . r) / r^2,   zeta = (H - kM) / (H + kM),               (9)
     k = 12 mu / H^2,   M = (d_eff^2 z + (h1^3 + h2^3)/12) / mu
 
-(zeta = 1 for a fixed post; zeta = 1 - u_d / u_inf for a droplet filling
-the gap, the form used by Beatus, Tlusty & Bar-Ziv 2006). These formulas
+(z = h1 h2 / (h1 + h2), so 24 z / H = 12 h / H for two films h).
+zeta = 1 for a fixed post and 0 <= zeta <= 1 for any column that fits the
+gap. zeta = 1 - u_d / u_inf, the form used by Beatus, Tlusty & Bar-Ziv
+2006 for a squeezed droplet, is a special case: a disc can outrun the Darcy
+flow and still have zeta > 0 (b = H/2 with films H/4: U/u_inf = 1.2,
+zeta = 1/15). These formulas
 are in `pysoftflow.quasi2d` (`disc_speed_ratio`, `disc_dipole`,
 `disc_mobility`), and `groups()["speed_ratio_theory"]` reports (8).
 

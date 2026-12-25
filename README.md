@@ -211,6 +211,7 @@ Ubuntu are in [`INSTALL.md`](INSTALL.md), including troubleshooting.**
 | **[`docs/api/python_api.md`](docs/api/python_api.md)** | Full reference for every `sim.X()` method |
 | [`docs/clogging.md`](docs/clogging.md) | v1.2 clogging features, models, tests, the 20 review items |
 | [`docs/quasi2d.md`](docs/quasi2d.md) | v2.0 quasi-2D model, parameters, validation |
+| [`docs/known_limitations.md`](docs/known_limitations.md) | What v2.0.1 fixed from the v2.0 review, and the limits still open |
 | [`validation/`](validation/) | Scripts that make every plot and movie on this page |
 | [`examples/README.md`](examples/README.md) | Five canonical runnable demos |
 | [`docs/theory/`](docs/theory/) | LBM, IBM, ADR, adhesion, lubrication, membrane derivations |

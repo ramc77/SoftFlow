@@ -72,7 +72,7 @@ def disc_speed_ratio(H: float, h1: float, h2: float) -> float:
 
         U / u_inf = 24 H z d_eff / (H^3 + 12 z d_eff^2 + h1^3 + h2^3).
 
-    Limits: 3/2 for a vanishing sheet at mid-gap; 12 z / H -> 0 as the films
+    Limits: 3/2 for a vanishing sheet at mid-gap; 24 z / H -> 0 as the films
     vanish (a particle that fills the gap is held by its films)."""
     b = H - h1 - h2
     z = h1 * h2 / (h1 + h2)
@@ -82,8 +82,10 @@ def disc_speed_ratio(H: float, h1: float, h2: float) -> float:
 
 def disc_dipole(H: float, h1: float, h2: float) -> float:
     """Dipole strength zeta of a free disc: the depth-averaged disturbance is
-    zeta R^2 grad((u_inf . r) / r^2) (zeta = 1 for a fixed post, 0 for a disc
-    that does not disturb the flow, < 0 when it outruns the fluid)."""
+    zeta R^2 grad((u_inf . r) / r^2). zeta = 1 for a fixed post and
+    0 <= zeta <= 1 for every column with h1 + b + h2 = H. A disc can outrun
+    the Darcy flow and still have zeta > 0 (b = H/2, films H/4: U/u_inf = 1.2,
+    zeta = 1/15), so zeta = 1 - U/u_inf is not a general relation."""
     b = H - h1 - h2
     z = h1 * h2 / (h1 + h2)
     d = 0.5 * (H + b)
