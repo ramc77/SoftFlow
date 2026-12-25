@@ -11,6 +11,50 @@
 
 namespace softflow {
 
+namespace {
+
+// Linear (first-order) ADE equilibrium, w_q C (1 + 3 c_q.u).
+inline Real scalarEq(int q, Real C, Real ux, Real uy) {
+    return D2Q9::w[q] * C * (1.0 + 3.0 * (D2Q9::cx[q] * ux + D2Q9::cy[q] * uy));
+}
+
+// BGK collision p = g_eq + a (g - g_eq), a = 1 - 1/tau_s, that never makes a
+// population negative.  For tau_s < 1 (D < 1/6) the plain update over-
+// relaxes, and at a steep front a population, and then C, can go below
+// zero.  Only at nodes where that would happen:
+//   1. the non-hydrodynamic part of g - g_eq is dropped and only the flux
+//      part is kept, r_q = 3 a w_q c_q.J with J = sum_q c_q (g_q - g_eq_q),
+//      so the diffusive flux, and D, are unchanged;
+//   2. if a population is still negative, r is scaled by the largest
+//      theta <= 1 that keeps every population >= 0 (local extra diffusion).
+// Both steps keep sum_q p_q = C, so mass is conserved to round-off and
+// nothing is clipped.  Needs g_eq >= 0, i.e. 3 |c_q.u| <= 1.
+inline void collideNonNegative(const Real* g, Real* p, Real C, Real ux, Real uy, Real a) {
+    Real ge[D2Q9::Q];
+    bool negative = false;
+    for (int q = 0; q < D2Q9::Q; ++q) {
+        ge[q] = scalarEq(q, C, ux, uy);
+        p[q] = ge[q] + a * (g[q] - ge[q]);
+        negative |= p[q] < 0.0;
+    }
+    if (!negative || C <= 0.0) return;
+
+    Real Jx = 0.0, Jy = 0.0;
+    for (int q = 0; q < D2Q9::Q; ++q) {
+        Jx += D2Q9::cx[q] * (g[q] - ge[q]);
+        Jy += D2Q9::cy[q] * (g[q] - ge[q]);
+    }
+    Real r[D2Q9::Q], theta = 1.0;
+    for (int q = 0; q < D2Q9::Q; ++q) {
+        r[q] = a * 3.0 * D2Q9::w[q] * (D2Q9::cx[q] * Jx + D2Q9::cy[q] * Jy);
+        if (ge[q] + r[q] < 0.0) theta = std::min(theta, std::max(Real(0.0), ge[q]) / -r[q]);
+    }
+    if (theta < 1.0) theta *= 1.0 - 1e-12;   // stay above zero after rounding
+    for (int q = 0; q < D2Q9::Q; ++q) p[q] = ge[q] + theta * r[q];
+}
+
+}  // namespace
+
 AdvectionDiffusion::AdvectionDiffusion(int nx, int ny,
                                        const ScalarParams& params)
     : nx_(nx), ny_(ny),
@@ -90,12 +134,13 @@ void AdvectionDiffusion::step(const LatticeField& fluid_field) {
 
 void AdvectionDiffusion::collideAndStream(int species,
                                            const LatticeField& fluid_field) {
-    const Real omega_s = 1.0 / tau_s_[species];
+    const Real a_s = 1.0 - 1.0 / tau_s_[species];
     const Real C_inlet = inlet_concentration_[species];
     Real* post = g_tmp_[species].data();   // post-collision populations
     Real* g    = g_[species].data();
 
-    // ── Pass 1: collision (BGK, linear equilibrium) at every non-solid node ──
+    // ── Pass 1: collision (BGK, linear equilibrium, non-negative) at every
+    //    non-solid node ──
 #ifdef _OPENMP
     #pragma omp parallel for collapse(2) schedule(static)
 #endif
@@ -113,11 +158,7 @@ void AdvectionDiffusion::collideAndStream(int species,
             }
 
             const int n = idx(x, y) * D2Q9::Q;
-            for (int q = 0; q < D2Q9::Q; ++q) {
-                Real eu = D2Q9::cx[q] * ux + D2Q9::cy[q] * uy;
-                Real g_eq = D2Q9::w[q] * C * (1.0 + 3.0 * eu);
-                post[n + q] = g[n + q] - omega_s * (g[n + q] - g_eq);
-            }
+            collideNonNegative(g + n, post + n, C, ux, uy, a_s);
         }
     }
 
