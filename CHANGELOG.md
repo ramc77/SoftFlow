@@ -1,6 +1,10 @@
 # Changelog
 
-## v2.0.1 (unreleased)
+## v2.0.1
+
+Fixes the v2.0 wheel. Also includes the corrected static-friction
+incline plot, the front-page gallery and architecture diagram, and the
+README upgrade command (documentation and media only).
 
 ### Fixed
 - Packaging: the wheel did not contain the native module, so

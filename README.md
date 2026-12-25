@@ -127,12 +127,13 @@ the version you used. Full list: [`docs/clogging.md`](docs/clogging.md) and
 
 | Version | Get it |
 |---|---|
-| **v2.0** (quasi-2D mode) | `git checkout v2.0` |
+| **v2.0.1** (v2.0 with the wheel fix) | `git checkout v2.0.1` |
+| v2.0 (quasi-2D mode) | `git checkout v2.0` |
 | **v1.2** (clogging fixes) | `git checkout v1.2` |
 | v1.1 | `git checkout v1.1` |
 | v1.0 (first release) | `git checkout v1.0` |
 
-To upgrade an existing copy to the latest version (v2.0):
+To upgrade an existing copy to the latest version (v2.0.1):
 
 ```bash
 git fetch --tags && git checkout main && git pull && pip install -e ".[dev]"
@@ -140,7 +141,7 @@ git fetch --tags && git checkout main && git pull && pip install -e ".[dev]"
 
 To stay on an earlier release, check out its tag instead, for example
 `git checkout v1.2`. The quasi-2D mode is off unless you call
-`sim.quasi2d(...)`, so v1.2 scripts run unchanged on v2.0.
+`sim.quasi2d(...)`, so v1.2 scripts run unchanged on v2.0 and v2.0.1.
 
 ---
 
