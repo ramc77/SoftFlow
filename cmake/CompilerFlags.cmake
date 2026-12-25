@@ -12,6 +12,16 @@
 # -DSOFTFLOW_STRICT_FP=ON, which drops -ffast-math and -march=native.
 
 option(SOFTFLOW_STRICT_FP "Portable IEEE floating point (no fast-math, no -march=native)" OFF)
+# -march=native tunes the code for the CPU that compiles it, and the binary
+# may then stop with "illegal instruction" on another CPU.  Wheels built by
+# pip / scikit-build-core run elsewhere, so they default to the portable
+# baseline; a local CMake build keeps the native tuning.
+if(SKBUILD)
+    set(_softflow_native_default OFF)
+else()
+    set(_softflow_native_default ON)
+endif()
+option(SOFTFLOW_NATIVE_ARCH "Tune for this machine's CPU (-march=native)" ${_softflow_native_default})
 set(SOFTFLOW_CXX_FLAGS "" CACHE INTERNAL "Resolved compile flags for run_manifest.json")
 
 function(softflow_add_flag)
@@ -51,8 +61,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
             softflow_add_flag(-ffp-contract=off)
         elseif(SOFTFLOW_APPLE_SILICON)
             softflow_add_flag(-mcpu=apple-m1 -ffast-math -fno-finite-math-only)
-        else()
+        elseif(SOFTFLOW_NATIVE_ARCH)
             softflow_add_flag(-march=native -ffast-math -fno-finite-math-only)
+        else()
+            softflow_add_flag(-ffast-math -fno-finite-math-only)
         endif()
     else()
         softflow_add_flag(-O2)
