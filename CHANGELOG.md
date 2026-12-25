@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.0.1 (unreleased)
+
+### Fixed
+- Packaging: the wheel did not contain the native module, so
+  `import softflow_core` (and every simulation) failed after
+  `pip install .` or `pip install -e .` unless PYTHONPATH pointed at a
+  build folder. CMake now installs `softflow_core` at the wheel root.
+
+### Added
+- `tests/wheel_smoke.py`: checks an installed copy from outside the
+  repository with PYTHONPATH unset (imports both modules, runs the
+  quasi-2D Darcy benchmark).
+- `.github/workflows/install-check.yml`: on Linux and macOS, builds the
+  wheel, installs it and an editable copy into fresh environments, and
+  runs the smoke check.
+
 ## v2.0
 
 Adds the quasi-2D (Hele-Shaw) mode. With the mode off, results are those

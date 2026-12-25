@@ -1,0 +1,53 @@
+# Install checks: build the wheel, install it into a fresh virtual
+# environment, and run tests/wheel_smoke.py from outside the repository with
+# PYTHONPATH unset; then do the same for an editable install. Catches a wheel
+# that ships without the native module softflow_core.
+name: install-check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  install:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.10", "3.12"]
+    env:
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: OpenMP runtime (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libomp
+
+      - name: Build the wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir dist .
+          python -m zipfile -l dist/*.whl | grep -E 'softflow_core.*\.(so|dylib)'
+
+      - name: Wheel in a clean environment
+        run: |
+          python -m venv "$RUNNER_TEMP/venv-wheel"
+          "$RUNNER_TEMP/venv-wheel/bin/pip" install dist/*.whl
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH "$RUNNER_TEMP/venv-wheel/bin/python" "$GITHUB_WORKSPACE/tests/wheel_smoke.py"
+
+      - name: Editable install in a clean environment
+        run: |
+          python -m venv "$RUNNER_TEMP/venv-edit"
+          "$RUNNER_TEMP/venv-edit/bin/pip" install -e .
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH "$RUNNER_TEMP/venv-edit/bin/python" "$GITHUB_WORKSPACE/tests/wheel_smoke.py"
