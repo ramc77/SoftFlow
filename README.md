@@ -66,6 +66,29 @@ The diagram is drawn by [`docs/images/make_diagrams.py`](docs/images/make_diagra
 ## What's new
 
 
+### v2.0.1: fixes for open channels, scalars and installs
+
+v2.0.1 corrects v2.0 without new physics. **Results change for channels
+with an inlet and an outlet, and for scalar transport at small
+diffusivity**; periodic and closed flows without a scalar give the same
+results as v2.0. Re-run studies of those two kinds.
+
+- **Open channels:** the inlet and outlet columns are now collided and
+  forced. A velocity-inlet channel had carried 43 % more flow than
+  prescribed; flow rate, profile and pressure drop are now within 0.4 %.
+  Pressure-driven channels (`use_pressure_bc`) are new.
+- **Scalars:** concentrations stay non-negative at small diffusivity, with
+  mass conserved to round-off.
+- **Installs:** the wheel now contains the native module, pip builds are
+  portable, and a check on Linux and macOS installs each version from
+  scratch (`tests/wheel_smoke.py`).
+- **Seven review fixes:** automatic checkpoints, the quasi-2D film limit,
+  parameter checks, ROC AUC with ties, sweep folder names, a warning for
+  conflicting contact settings, and the column-theory formulas.
+
+Details are in the [changelog](CHANGELOG.md). The issues that are still
+open are in [`docs/known_limitations.md`](docs/known_limitations.md).
+
 ### v2.0: quasi-2D (Hele-Shaw) mode with 3D particles
 
 One call switches the simulation to the gap-averaged flow between two
@@ -297,6 +320,11 @@ bit-exact. For identical results on another machine, build with
   non-Newtonian rheology beyond that is out of scope.
 - **Single-species chemistry** (or a small number); full reaction
   networks are not supported.
+- **Known issues from the v2.0 review** that are still open (open-end and
+  periodic-y boundaries in the immersed boundary and contacts, scalar inlet
+  values, contact forces that depend on the membrane resolution) are listed
+  in [`docs/known_limitations.md`](docs/known_limitations.md), with how to
+  stay clear of them.
 - **Patient-specific geometries** require a polygon-mask import
   step (the engine accepts polygon domains, but no DICOM/STL
   importer ships in this release).
