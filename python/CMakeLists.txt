@@ -11,10 +11,12 @@ endif()
 pybind11_add_module(softflow_core bindings.cpp)
 target_link_libraries(softflow_core PRIVATE softflow)
 
-# pip install / wheel (scikit-build-core): install the compiled module at the
-# top of site-packages, next to the pysoftflow package, which imports it as
-# `softflow_core`.  Without this rule the wheel held only the Python files
-# and `import pysoftflow` failed outside a build directory.
+# Wheel and editable installs (pip install ., pip install -e .; scikit-build-core
+# sets SKBUILD): put the extension at the wheel root, next to the pysoftflow
+# package, so that `import softflow_core` works from site-packages with no
+# PYTHONPATH. A plain `cmake --install` leaves it alone.
 if(SKBUILD)
-    install(TARGETS softflow_core LIBRARY DESTINATION .)
+    install(TARGETS softflow_core
+            LIBRARY DESTINATION .
+            RUNTIME DESTINATION .)
 endif()

@@ -2,9 +2,12 @@
 
 ## v2.0.1
 
-Fixes open channels, scalar transport and installation. Results change for
+Fixes open channels, scalar transport and the wheel. Results change for
 runs with an inlet/outlet channel and for scalar transport at small
-diffusivity; periodic and closed flows without a scalar are unchanged.
+diffusivity; periodic and closed flows without a scalar are unchanged. Also
+includes the corrected static-friction incline plot, the front-page gallery
+and architecture diagram, and the README upgrade command (documentation and
+media only).
 
 ### Fixed
 - **Inlet and outlet columns are collided and forced.** They were skipped
@@ -26,10 +29,10 @@ diffusivity; periodic and closed flows without a scalar are unchanged.
   conserved to round-off and nothing is clipped. Smooth fields change by
   about 1e-4 of their peak (where the far tails were negative), and the
   variance of a diffusing pulse still follows 2Dt.
-- **`pip install` and wheels include the compiled module.** The wheel held
-  only the Python files, so `import pysoftflow` failed outside a CMake
-  build directory. `tests/wheel_smoke.py` and the `wheel` workflow build,
-  install and run the package outside the checkout.
+- **Packaging:** the wheel did not contain the native module, so
+  `import softflow_core` (and every simulation) failed after
+  `pip install .` or `pip install -e .` unless PYTHONPATH pointed at a
+  build folder. CMake now installs `softflow_core` at the wheel root.
 - **Wheels are portable.** Release builds used `-march=native`, so a wheel
   could stop with "illegal instruction" on another CPU. New option
   `SOFTFLOW_NATIVE_ARCH`: ON for local CMake builds (unchanged), OFF for
@@ -44,6 +47,12 @@ diffusivity; periodic and closed flows without a scalar are unchanged.
   is (ρ_in − ρ_out)/3. Under vertical gravity both densities follow the
   hydrostatic profile ρ_ref exp(3 g_y (y − y_c)), so a channel at rest stays
   at rest (|u| < 1e-9). Before, these options raised an error.
+- `tests/wheel_smoke.py`: checks an installed copy from outside the
+  repository with PYTHONPATH unset (imports both modules, runs the
+  quasi-2D Darcy benchmark).
+- `.github/workflows/install-check.yml`: on Linux and macOS, builds the
+  wheel, installs it and an editable copy into fresh environments, and
+  runs the smoke check.
 - `tests/verification/test_hydrostatic_open.cpp` (rest state under gravity
   with a pressure or velocity inlet, pressure-driven Poiseuille, velocity
   inlet flow rate and profile) and `test_scalar_positivity.cpp`.

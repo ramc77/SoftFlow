@@ -78,6 +78,9 @@ or directly with `cmake --build build`.
 ```bash
 python -c "import pysoftflow; print('SoftFlow', pysoftflow.__version__, 'OK')"
 
+# Check that the native module is installed (quasi-2D Darcy benchmark, 1 s)
+env -u PYTHONPATH python tests/wheel_smoke.py
+
 # Run the Poiseuille smoke test (10 s)
 python examples/01_poiseuille_lbm/run.py --smoke
 ```
@@ -125,6 +128,9 @@ pip install -e ".[dev]"
 
 ```bash
 python -c "import pysoftflow; print('SoftFlow', pysoftflow.__version__, 'OK')"
+
+# Check that the native module is installed (quasi-2D Darcy benchmark, 1 s)
+env -u PYTHONPATH python tests/wheel_smoke.py
 python examples/01_poiseuille_lbm/run.py --smoke
 ```
 
