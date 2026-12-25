@@ -16,6 +16,8 @@ diffusivity; periodic and closed flows without a scalar are unchanged.
   within 0.4 %, the mid-channel profile within 0.2 % and the pressure drop
   within 0.4 %. The reconstructed populations carry the Guo-forced momentum
   ρu − F/2, so a body force at the boundary columns is consistent too.
+  The Shan–Chen stencil at these columns gives a neighbour outside the
+  domain the local pseudopotential, so a uniform fluid feels no force there.
 - **Concentrations stay non-negative at small diffusivity.** For D < 1/6
   the scalar BGK collision over-relaxes, and a one-node pulse at D = 0.01
   reached −8.5 % of its height (−11 % at D = 0.002; −8.6 % for a pulse

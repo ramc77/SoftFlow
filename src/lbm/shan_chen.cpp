@@ -76,12 +76,20 @@ void ShanChen::computeForce(LatticeField& field) {
                 if (periodic_x) {
                     if (xn < 0) xn += nx;
                     if (xn >= nx) xn -= nx;
-                } else {
-                    // Non-periodic (CLOSED, INLET_OUTLET): skip out-of-bounds
-                    if (xn < 0 || xn >= nx) continue;
                 }
                 // Clamp in y
                 if (yn < 0 || yn >= ny) continue;
+
+                // Non-periodic x (CLOSED, INLET_OUTLET): a neighbour outside
+                // the domain takes the local psi (zero normal gradient), like
+                // a neutral wall.  Skipping it would leave an unbalanced
+                // streamwise force at the boundary columns even at uniform
+                // density, and those columns are now collided and forced.
+                if (!periodic_x && (xn < 0 || xn >= nx)) {
+                    Fx += D2Q9::w[q] * psi_here * D2Q9::cx[q];
+                    Fy += D2Q9::w[q] * psi_here * D2Q9::cy[q];
+                    continue;
+                }
 
                 if (field.getCellType(xn, yn) == CellType::SOLID) {
                     // Solid nodes: use local density for neutral wetting (90° contact)
