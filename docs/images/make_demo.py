@@ -5,7 +5,7 @@
     python docs/images/make_demo.py --segment clogging --work DIR   # one segment
     python docs/images/make_demo.py --assemble --work DIR           # video only
 
-Writes docs/videos/softflow_demo.mp4 (full quality), docs/images/softflow_demo.gif
+Writes docs/videos/softflow_demo.mp4 (full quality), docs/images/softflow_demo_v2.0.1.gif
 (README animation) and docs/images/softflow_demo_{1,2,3}.png (stills). Every
 segment is set up with the public Python API; the drawing helpers come from
 make_media.py. Needs the built engine (SOFTFLOW_BUILD or ./build) and ffmpeg.
