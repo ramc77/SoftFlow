@@ -68,6 +68,8 @@ const char* capsuleShapeName(softflow::CapsuleShape cs) {
         case CS::ELLIPSE:   return "ELLIPSE";
         case CS::BICONCAVE: return "BICONCAVE";
         case CS::FIBER:     return "FIBER";
+        case CS::CUSTOM:    return "CUSTOM";
+        case CS::RBC:       return "RBC";
     }
     return "UNKNOWN";
 }
@@ -916,11 +918,20 @@ Real Simulation::wallYTop() const {
 void Simulation::validateParams() const {
     const auto& fl = params_.fluid;
     // Parameter hygiene: options that no solver reads must not be set silently.
-    if (fl.use_pressure_bc || fl.inlet_pressure != 1.0 || fl.outlet_pressure != 1.0) {
+    if (!fl.use_pressure_bc && (fl.inlet_pressure != 1.0 || fl.outlet_pressure != 1.0)) {
         throw std::invalid_argument(
-            "FluidParams::use_pressure_bc / inlet_pressure / outlet_pressure are not "
-            "implemented by any SoftFlow solver. Drive the flow with inlet_velocity "
-            "(INLET_OUTLET) or body_force_x (PERIODIC) instead.");
+            "FluidParams::inlet_pressure / outlet_pressure are read only with "
+            "use_pressure_bc = true (density inlet and density outlet).");
+    }
+    if (fl.use_pressure_bc && fl.boundary_type != BoundaryType::INLET_OUTLET) {
+        throw std::invalid_argument(
+            "FluidParams::use_pressure_bc needs boundary_type = INLET_OUTLET.");
+    }
+    if (fl.use_open_boundary) {
+        throw std::invalid_argument(
+            "FluidParams::use_open_boundary (convective outlet) is not implemented "
+            "in SoftFlow 2.0. Use the density outlet (outlet_density, or "
+            "outlet_pressure with use_pressure_bc).");
     }
     if (fl.tau <= 0.5) throw std::invalid_argument("FluidParams::tau must be > 0.5");
     const auto& adh = params_.adhesion;
@@ -966,7 +977,7 @@ void Simulation::applyFluidDrive(LBMSolver& solver, Real body_scale, Real gravit
     #pragma omp parallel for schedule(static)
 #endif
     for (int n = 0; n < N; ++n) {
-        if (field.cellTypeData()[n] != CellType::FLUID) continue;
+        if (!isFluidNode(field.cellTypeData()[n])) continue;
         if (has_body_force) { field.FxData()[n] += bfx; field.FyData()[n] += bfy; }
         if (has_gravity) {
             const Real rho = field.rhoData()[n];

@@ -44,6 +44,16 @@ LBMSolver::LBMSolver(const SimulationParams& params)
         moving_wall_->setPeriodicX(periodic_x_);
     }
 
+    // Open boundaries: pressure (density) inlet, and the hydrostatic
+    // profile of both prescribed densities under vertical gravity.
+    if (params.fluid.use_pressure_bc) {
+        boundary_.setInletMode(ZouHeBoundary::InletMode::PRESSURE);
+        boundary_.setInletDensity(params.fluid.inlet_pressure);
+        boundary_.setOutletDensity(params.fluid.outlet_pressure);
+    }
+    if (params.fluid.apply_gravity_to_fluid && params.fluid.gravity_y != 0.0)
+        boundary_.setHydrostatic(params.fluid.gravity_y);
+
     // Halfway bounce-back must reflect across periodic boundaries too.
     bounce_back_.setPeriodic(periodic_x_, params.fluid.periodic_y);
 
@@ -254,7 +264,7 @@ void LBMSolver::updateNonNewtonianTau() {
     #pragma omp parallel for schedule(static)
 #endif
     for (int n = 0; n < N; ++n) {
-        if (flags[n] != CellType::FLUID) {
+        if (!isFluidNode(flags[n])) {
             tau_local_[n] = params_.fluid.tau;
             continue;
         }

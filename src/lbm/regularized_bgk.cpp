@@ -32,7 +32,7 @@ void RegularizedBGK::collide(LatticeField& field, const Real* tau_local) {
     #pragma omp parallel for schedule(static)
 #endif
     for (int n = 0; n < N; ++n) {
-        if (flags[n] != CellType::FLUID) continue;
+        if (!isFluidNode(flags[n])) continue;
 
         const Real omega = tau_local ? 1.0 / tau_local[n] : omega_;
 

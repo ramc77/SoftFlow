@@ -324,6 +324,7 @@ class SoftFlowSimulation:
         viscosity: Optional[float] = None,
         inlet_velocity: Optional[float] = None,
         outlet_density: Optional[float] = None,
+        inlet_density: Optional[float] = None,
         pressure: Optional[float] = None,
         use_mrt: bool = False,
         collision: str = "bgk",
@@ -348,6 +349,11 @@ class SoftFlowSimulation:
             Inlet velocity for inlet/outlet BCs.
         outlet_density : float, optional
             Outlet density for inlet/outlet BCs.
+        inlet_density : float, optional
+            Pressure-driven channel (inlet/outlet BCs): a density inlet in
+            place of the velocity inlet. The driving pressure difference is
+            ``(inlet_density - outlet_density) / 3`` in lattice units. Under
+            vertical gravity both densities follow the hydrostatic profile.
         pressure : float, optional
             Reference pressure (stored for future use).
         use_mrt : bool
@@ -394,6 +400,10 @@ class SoftFlowSimulation:
             config["inlet_velocity"] = inlet_velocity
         if outlet_density is not None:
             config["outlet_density"] = outlet_density
+        if inlet_density is not None:
+            if inlet_velocity is not None:
+                raise ValueError("fluid(): give inlet_velocity or inlet_density, not both")
+            config["inlet_density"] = float(inlet_density)
         if pressure is not None:
             config["pressure"] = pressure
 
@@ -2759,6 +2769,9 @@ class SoftFlowSimulation:
                              f"(tau={tau:.3f}, nu={nu:.4f}, collision={coll})")
             if "inlet_velocity" in fc:
                 lines.append(f"                inlet_velocity={fc['inlet_velocity']}")
+            if "inlet_density" in fc:
+                lines.append(f"                inlet_density={fc['inlet_density']}, "
+                             f"outlet_density={fc.get('outlet_density', 1.0)}")
             if self._fluid_phases > 1:
                 lines.append(f"  Phases:       {self._fluid_phases} (Shan-Chen G={self._shan_chen_G})")
         else:
@@ -2914,6 +2927,10 @@ class SoftFlowSimulation:
                 fp.inlet_velocity = fc["inlet_velocity"]
             if "outlet_density" in fc:
                 fp.outlet_density = fc["outlet_density"]
+            if "inlet_density" in fc:
+                fp.use_pressure_bc = True
+                fp.inlet_pressure = fc["inlet_density"]
+                fp.outlet_pressure = fc.get("outlet_density", 1.0)
 
         # Collision model
         coll = fc.get("collision", "bgk")

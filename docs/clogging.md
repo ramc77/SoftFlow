@@ -195,7 +195,7 @@ Statistics (`pysoftflow.analysis.clogging`):
 | IBM next to solids | Kernel weights renormalised over fluid nodes (`ibm_wall_renormalization`), so no force is lost into solids; the spread balance is logged |
 | Capsule-obstacle lubrication | `lubrication(obstacle_lubrication=True)` via the obstacle signed distance |
 | Membrane integrity | Warnings when the area error exceeds 1 % or an edge exceeds 1 lattice unit; `w_over_d_eff` uses d + r_cut |
-| Parameter hygiene | `inlet_pressure`, `outlet_pressure`, `use_pressure_bc` were never used by a solver and now raise an error; settings that do nothing print warnings |
+| Parameter hygiene | `inlet_pressure` and `outlet_pressure` without `use_pressure_bc` raise an error (2.0.1 implements the pressure inlet/outlet); settings that do nothing print warnings |
 | Performance | IBM stencil buffers are members, reused every step |
 | Polygon obstacles | Now real obstacles (contact, lubrication, adhesion, interpolated bounce-back, clog-monitor surfaces); v1.1 only marked their cells solid |
 | Fail loudly | A non-finite value writes a final checkpoint and `failure_dump_*.txt`, then raises (`sim.stability(abort_on_nan=True)`, the default). `-ffast-math` had removed every NaN check in v1.1; the build now adds `-fno-finite-math-only` |
@@ -252,8 +252,9 @@ role. State the version you used.
 - `simulation.Simulation.initialize()` now fills an all-True adhesion matrix
   when adhesion is on and none is given (v1.1 formed no capsule-capsule
   bonds in that case).
-- Setting `inlet_pressure`, `outlet_pressure` or `use_pressure_bc` raises an
-  error, because no solver ever used them.
+- Setting `inlet_pressure` or `outlet_pressure` without `use_pressure_bc`
+  raises an error. (In v1.2 and v2.0 any of the three did, because no solver
+  used them; 2.0.1 implements the pressure inlet/outlet.)
 - Checkpoints from v1.1 (version <= 4) cannot restart adhesion runs.
 - For a bit-identical result on another machine, build with
   `-DSOFTFLOW_STRICT_FP=ON` (no fast-math, no `-march=native`, no FMA

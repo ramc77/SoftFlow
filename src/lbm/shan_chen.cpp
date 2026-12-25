@@ -62,7 +62,7 @@ void ShanChen::computeForce(LatticeField& field) {
     #endif
     for (int y = 1; y < ny - 1; ++y) {
         for (int x = 0; x < nx; ++x) {
-            if (field.getCellType(x, y) != CellType::FLUID) continue;
+            if (!isFluidNode(field.getCellType(x, y))) continue;
 
             Real psi_here = psi(field.getRho(x, y));
             Real Fx = 0.0, Fy = 0.0;
