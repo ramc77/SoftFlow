@@ -1,5 +1,56 @@
 # Changelog
 
+## v2.0.1
+
+Fixes open channels, scalar transport and installation. Results change for
+runs with an inlet/outlet channel and for scalar transport at small
+diffusivity; periodic and closed flows without a scalar are unchanged.
+
+### Fixed
+- **Inlet and outlet columns are collided and forced.** They were skipped
+  by every collision operator and by the body force, so the Zou-He
+  reconstruction worked on populations that never relaxed. A channel with
+  `inlet_velocity = 0.01` (120 × 32, tau = 0.8) carried 43 % more flow than
+  prescribed and its mid-channel profile was 42 % off the parabola (L2);
+  the pressure drop was 2.3 times the Poiseuille value. Now the flow rate is
+  within 0.4 %, the mid-channel profile within 0.2 % and the pressure drop
+  within 0.4 %. The reconstructed populations carry the Guo-forced momentum
+  ρu − F/2, so a body force at the boundary columns is consistent too.
+- **Concentrations stay non-negative at small diffusivity.** For D < 1/6
+  the scalar BGK collision over-relaxes, and a one-node pulse at D = 0.01
+  reached −8.5 % of its height (−11 % at D = 0.002; −8.6 % for a pulse
+  advected at cell Péclet 1.5). The collision now limits the update only
+  at nodes where it would go negative and keeps Σ g = C, so mass is
+  conserved to round-off and nothing is clipped. Smooth fields change by
+  about 1e-4 of their peak (where the far tails were negative), and the
+  variance of a diffusing pulse still follows 2Dt.
+- **`pip install` and wheels include the compiled module.** The wheel held
+  only the Python files, so `import pysoftflow` failed outside a CMake
+  build directory. `tests/wheel_smoke.py` and the `wheel` workflow build,
+  install and run the package outside the checkout.
+- **Wheels are portable.** Release builds used `-march=native`, so a wheel
+  could stop with "illegal instruction" on another CPU. New option
+  `SOFTFLOW_NATIVE_ARCH`: ON for local CMake builds (unchanged), OFF for
+  pip / scikit-build-core builds.
+- `run_manifest.json` names the `RBC` and `CUSTOM` capsule shapes (they
+  were written as `UNKNOWN`); two build warnings removed.
+
+### Added
+- **Pressure-driven channels**: `use_pressure_bc` with `inlet_pressure` and
+  `outlet_pressure` (Python: `fluid(inlet_density=..., outlet_density=...)`)
+  give a density inlet and a density outlet; the driving pressure difference
+  is (ρ_in − ρ_out)/3. Under vertical gravity both densities follow the
+  hydrostatic profile ρ_ref exp(3 g_y (y − y_c)), so a channel at rest stays
+  at rest (|u| < 1e-9). Before, these options raised an error.
+- `tests/verification/test_hydrostatic_open.cpp` (rest state under gravity
+  with a pressure or velocity inlet, pressure-driven Poiseuille, velocity
+  inlet flow rate and profile) and `test_scalar_positivity.cpp`.
+
+### Changed
+- `use_open_boundary` (convective outlet) raises an error: no solver
+  implements it, and it was ignored silently. `inlet_pressure` /
+  `outlet_pressure` without `use_pressure_bc` still raise an error.
+
 ## v2.0
 
 Adds the quasi-2D (Hele-Shaw) mode. With the mode off, results are those
