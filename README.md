@@ -9,16 +9,21 @@ particles in microfluidic channels.**
 
 ## Demo
 
-Soft (orange) and stiff (green) capsules of equal size flowing past obstacles,
-simulated with SoftFlow 1.1.
+Six features in one video, simulated with SoftFlow 2.0.1: soft and stiff
+capsules past posts, platelet margination, drug release from carriers,
+adhesion and clustering, clogging at a throat (v1.2) and pancake droplets in
+a Hele-Shaw gap (v2.0, quasi-2D).
 
-[![Demo video: soft and stiff capsules flowing past obstacles](docs/images/softflow_demo.gif)](https://github.com/ramc77/SoftFlow/releases/download/v1.1/softflow_v1.1_demo.mp4)
+[![Demo video: six SoftFlow features in turn](docs/images/softflow_demo.gif)](docs/videos/softflow_demo.mp4)
 
-*Click the animation for the full-quality video.*
+*Click the animation for the full-quality video. Every segment is a short
+run set up with the Python API in
+[`docs/images/make_demo.py`](docs/images/make_demo.py). The v1.1 demo video
+stays on the [v1.1 release](https://github.com/ramc77/SoftFlow/releases/tag/v1.1).*
 
-| Start | Middle | End |
+| Deformability | Clogging (v1.2) | Quasi-2D (v2.0) |
 |:---:|:---:|:---:|
-| ![Capsules at the start](docs/images/softflow_screenshot_1.png) | ![Capsules in the flow](docs/images/softflow_screenshot_2.png) | ![Capsules at the end](docs/images/softflow_screenshot_3.png) |
+| ![Soft and stiff capsules past posts](docs/images/softflow_demo_1.png) | ![Arches of sticky capsules at a throat](docs/images/softflow_demo_2.png) | ![Pancake droplets at a throat in a Hele-Shaw gap](docs/images/softflow_demo_3.png) |
 
 ## Gallery
 
