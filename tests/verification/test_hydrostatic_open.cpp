@@ -17,6 +17,8 @@
 #include <doctest/doctest.h>
 
 #include "engine/simulation.h"
+#include "lbm/shan_chen.h"
+#include "lbm/lattice_field.h"
 
 #include <algorithm>
 #include <cmath>
@@ -147,4 +149,31 @@ TEST_CASE("Velocity inlet delivers the prescribed parabolic flow") {
         CHECK(std::sqrt(e2 / n2) < 5e-3);
         CHECK(std::abs(flux / expected - 1.0) < 5e-3);
     }
+}
+
+TEST_CASE("Shan-Chen adds no force at the open columns of a uniform fluid") {
+    // The inlet and outlet columns are forced like interior nodes, so their
+    // Shan-Chen stencil must be complete: a neighbour outside the domain
+    // takes the local pseudopotential.  Uniform density -> zero force.
+    const int nx = 16, ny = 12;
+    LatticeField f(nx, ny);
+    for (int y = 0; y < ny; ++y) {
+        f.setCellType(0, y, CellType::INLET);
+        f.setCellType(nx - 1, y, CellType::OUTLET);
+    }
+    for (int x = 0; x < nx; ++x) { f.setCellType(x, 0, CellType::SOLID); f.setCellType(x, ny - 1, CellType::SOLID); }
+    f.setEquilibrium(1.0, 0.0, 0.0);
+    f.computeMacroscopic();
+    f.clearForces();
+    ShanChenParams sp;
+    sp.enabled = true;
+    sp.G = -1.0;
+    ShanChen sc(sp, BoundaryType::INLET_OUTLET);
+    sc.computeForce(f);
+    Real fmax = 0.0;
+    for (int y = 1; y < ny - 1; ++y)
+        for (int x = 0; x < nx; ++x)
+            fmax = std::max(fmax, std::max(std::abs(f.Fx(x, y)), std::abs(f.Fy(x, y))));
+    INFO("max |F| = " << fmax);
+    CHECK(fmax < 1e-14);
 }
