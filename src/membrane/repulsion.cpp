@@ -122,7 +122,6 @@ void RepulsionForce::computeAll(CapsuleSystem& system, Real y_bottom, Real y_top
         auto& cap_i = system[i];
         auto& pos_i = cap_i.positions();
         auto& vel_i = cap_i.velocities();
-        auto& f_i = cap_i.forces();
         History* hist = &hist_[i];
         const int nnodes_i = cap_i.numNodes();
 
@@ -139,15 +138,15 @@ void RepulsionForce::computeAll(CapsuleSystem& system, Real y_bottom, Real y_top
                     if (ref.capsule == i) continue;
                     const Vec2d& pos_b = system[ref.capsule].nodePosition(ref.node);
                     const Vec2d vel_b = system[ref.capsule].nodeVelocity(ref.node);
-                    f_i[a] += pairForce(pos_i[a], vel_i[a], pos_b, vel_b, hist,
-                                        key(a, ref.capsule, ref.node));
+                    cap_i.addExternalForce(a, pairForce(pos_i[a], vel_i[a], pos_b, vel_b, hist,
+                                                        key(a, ref.capsule, ref.node)));
                 }
             }
             // Walls (stationary; outward normals +y bottom, -y top).
-            f_i[a] += surfaceForce(pos_i[a].y - y_bottom, Vec2d{0.0, 1.0}, vel_i[a], hist,
-                                   key(a, kWallBottom, 0));
-            f_i[a] += surfaceForce(y_top - pos_i[a].y, Vec2d{0.0, -1.0}, vel_i[a], hist,
-                                   key(a, kWallTop, 0));
+            cap_i.addExternalForce(a, surfaceForce(pos_i[a].y - y_bottom, Vec2d{0.0, 1.0}, vel_i[a],
+                                                   hist, key(a, kWallBottom, 0)));
+            cap_i.addExternalForce(a, surfaceForce(y_top - pos_i[a].y, Vec2d{0.0, -1.0}, vel_i[a],
+                                                   hist, key(a, kWallTop, 0)));
         }
     }
 }
@@ -164,7 +163,6 @@ void RepulsionForce::computeObstacleRepulsion(CapsuleSystem& system, const Obsta
     for (int c = 0; c < ncaps; ++c) {
         auto& pos = system[c].positions();
         auto& vel = system[c].velocities();
-        auto& f = system[c].forces();
         History* hist = &hist_[c];
         for (int i = 0; i < system[c].numNodes(); ++i) {
             const Real sd = obs.signedDistance(pos[i].x, pos[i].y);
@@ -174,10 +172,10 @@ void RepulsionForce::computeObstacleRepulsion(CapsuleSystem& system, const Obsta
                 // Node inside the obstacle: strong outward push, no friction.
                 const Real F_rep = params_.epsilon * (std::pow(4.0, params_.power)
                                    - std::pow(sigma / params_.r_cut, params_.power));
-                f[i] += normal * (F_rep * 10.0);
+                system[c].addExternalForce(i, normal * (F_rep * 10.0));
                 continue;
             }
-            f[i] += surfaceForce(sd, normal, vel[i], hist, key(i, code, 0));
+            system[c].addExternalForce(i, surfaceForce(sd, normal, vel[i], hist, key(i, code, 0)));
         }
     }
 }
@@ -189,25 +187,25 @@ void RepulsionForce::computeInterCapsule(Capsule& ci, Capsule& cj) {
         for (int b = 0; b < cj.numNodes(); ++b) {
             const Vec2d F = pairForce(ci.positions()[a], ci.velocities()[a],
                                       cj.positions()[b], cj.velocities()[b], nullptr, 0);
-            ci.forces()[a] += F;
-            cj.forces()[b] -= F;
+            ci.addExternalForce(a, F);
+            cj.addExternalForce(b, F * -1.0);
         }
 }
 
 void RepulsionForce::computeWallRepulsion(Capsule& c, Real y_bottom, Real y_top) {
     for (int i = 0; i < c.numNodes(); ++i) {
-        c.forces()[i] += surfaceForce(c.positions()[i].y - y_bottom, Vec2d{0.0, 1.0},
-                                      c.velocities()[i], nullptr, 0);
-        c.forces()[i] += surfaceForce(y_top - c.positions()[i].y, Vec2d{0.0, -1.0},
-                                      c.velocities()[i], nullptr, 0);
+        c.addExternalForce(i, surfaceForce(c.positions()[i].y - y_bottom, Vec2d{0.0, 1.0},
+                                           c.velocities()[i], nullptr, 0));
+        c.addExternalForce(i, surfaceForce(y_top - c.positions()[i].y, Vec2d{0.0, -1.0},
+                                           c.velocities()[i], nullptr, 0));
     }
 }
 
 void RepulsionForce::computeOneSidedRepulsion(Capsule& target, const Capsule& source) {
     for (int a = 0; a < target.numNodes(); ++a)
         for (int b = 0; b < source.numNodes(); ++b)
-            target.forces()[a] += pairForce(target.positions()[a], target.velocities()[a],
-                                            source.positions()[b], source.velocities()[b], nullptr, 0);
+            target.addExternalForce(a, pairForce(target.positions()[a], target.velocities()[a],
+                                                 source.positions()[b], source.velocities()[b], nullptr, 0));
 }
 
 } // namespace softflow

@@ -2,6 +2,7 @@
 #include "lattice.h"
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -249,8 +250,18 @@ void LBMSolver::stream() {
 }
 
 // Non-Newtonian viscosity: compute local strain rate and update tau
-void LBMSolver::updateNonNewtonianTau() {
+Real LBMSolver::gapShearCoefficient(Real n) {
+    if (!(n > 0.0)) throw std::invalid_argument("non-Newtonian index nn_n must be > 0");
+    // 12 c^(n-1) = 2 (2 (2n+1)/n)^n; the limit n -> 1 is exp(ln 6 - 1/3).
+    if (std::abs(n - 1.0) < 1e-5) return std::exp(std::log(6.0) - 1.0 / 3.0);
+    return std::exp((n * std::log(2.0 * (2.0 * n + 1.0) / n) - std::log(6.0)) / (n - 1.0));
+}
+
+void LBMSolver::updateNonNewtonianTau(const Real* footprint) {
     if (params_.fluid.non_newtonian_model == NonNewtonianModel::NONE) return;
+
+    const bool gap = params_.quasi2d.enabled;
+    const Real c_gap = gap ? gapShearCoefficient(params_.fluid.nn_n) / params_.quasi2d.gap : 0.0;
 
     const int nx = field_.getNx();
     const int ny = field_.getNy();
@@ -285,6 +296,12 @@ void LBMSolver::updateNonNewtonianTau() {
         Real s22 = duy_dy;
         Real s12 = 0.5 * (dux_dy + duy_dx);
         Real gamma_dot = std::sqrt(2.0 * (s11 * s11 + s22 * s22 + 2.0 * s12 * s12));
+
+        if (gap) {
+            const Real ux = field_.getUx(x, y), uy = field_.getUy(x, y);
+            const Real w = footprint ? std::max(Real(0), 1.0 - footprint[n]) : 1.0;
+            gamma_dot = std::sqrt(gamma_dot * gamma_dot + w * c_gap * c_gap * (ux * ux + uy * uy));
+        }
 
         Real nu_local;
         if (params_.fluid.non_newtonian_model == NonNewtonianModel::POWER_LAW) {

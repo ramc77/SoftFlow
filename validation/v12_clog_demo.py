@@ -72,14 +72,19 @@ sim.particle_type("cell", model="skalak", G_s=0.03, k_bend=0.004,
 sim.region("feed", x=(8, 185), y=(8, NY - 8))
 sim.generate("cell", count=NCAP, region="feed", radius=R, method="random", min_gap=1.5,
              seed=args.seed)
-sim.interaction("particle-particle", style="dem", damping_normal=0.2,
+# Quasi-2D contact and bond inputs are 3D forces (the lattice gets F / D).
+D = 1.0
+if args.quasi2d > 0:
+    from pysoftflow.quasi2d import column
+    D = column(args.quasi2d, args.quasi2d - 2.0, 1.0, 1.0)["depth"]
+sim.interaction("particle-particle", style="dem", epsilon=0.05 * D, damping_normal=0.2 * D,
                 friction_coeff=0.4, static_friction_coeff=0.5)
-sim.interaction("particle-obstacle", style="dem", damping_normal=0.2,
+sim.interaction("particle-obstacle", style="dem", epsilon=0.05 * D, damping_normal=0.2 * D,
                 friction_coeff=0.4, static_friction_coeff=0.5)
 # d_bond must reach across the contact gap held by repulsion (r_cut = 3.5)
 # Weak, fast-turnover bonds (Bell F_crit small): arches are sticky but can be
 # broken by the declog pulse. Stronger bonds give permanent clogs.
-sim.adhesion(k_on=0.002, k_off=0.002, k_bond=0.006, d_bond=4.0, F_crit=0.005,
+sim.adhesion(k_on=0.002, k_off=0.002, k_bond=0.006 * D, d_bond=4.0, F_crit=0.005 * D,
              receptor_spacing=1.0, obstacle_adhesion=True, obstacle_ligand_spacing=2.0,
              obstacle_k_on=0.002, obstacle_k_off=0.002)
 sim.clog_monitor(throat_x=XT, throat_y=(y0, y1), surfaces=(0, 1),

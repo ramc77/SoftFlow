@@ -687,7 +687,8 @@ void Simulation::step() {
     // 6d. Non-Newtonian viscosity update
     if (params_.fluid.non_newtonian_model != NonNewtonianModel::NONE) {
         if (profiling) profiler_.start(timer_non_newtonian_);
-        lbm_solver_->updateNonNewtonianTau();
+        const bool cols = q2d_columns_ && q2d_columns_->anyActive();
+        lbm_solver_->updateNonNewtonianTau(cols ? q2d_columns_->coverage().data() : nullptr);
         if (profiling) profiler_.stop(timer_non_newtonian_);
     }
 
@@ -737,7 +738,7 @@ void Simulation::step() {
     if (profiling) profiler_.start(timer_ibm_interp_);
     ibm_.interpolateVelocity(lbm_solver_->field(), capsules_);
     // v2.0 quasi-2D: the lattice carries the column-averaged velocity; the
-    // particle itself moves at U = (H / d_eff) u_bar.
+    // particle itself moves at U = (H / D) u_bar (plus leakage slip).
     if (q2d_columns_) q2d_columns_->setNodeVelocities(capsules_, lbm_solver_->field());
     if (profiling) profiler_.stop(timer_ibm_interp_);
 

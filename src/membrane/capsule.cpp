@@ -706,7 +706,7 @@ void Capsule::applyBuoyancyForce(Real gx, Real gy, Real rho_fluid) {
     Real delta_rho = density_ - rho_fluid;
     if (std::abs(delta_rho) < 1e-12) return;
 
-    // v2.0 quasi-2D: 3D buoyancy (rho_p - rho_f) A b g divided by d_eff
+    // v2.0 quasi-2D: 3D buoyancy (rho_p - rho_f) A b g divided by D
     Real A = area() * q2d_buoy_;
     Real inv_n = 1.0 / static_cast<Real>(num_nodes_);
     Real fx = delta_rho * A * gx * inv_n;

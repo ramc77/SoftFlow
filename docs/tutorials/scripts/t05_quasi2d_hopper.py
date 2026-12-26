@@ -12,6 +12,7 @@ import argparse
 import os
 
 from pysoftflow import SoftFlowSimulation
+from pysoftflow import quasi2d as q2
 from pysoftflow.quicklook import render_frame, write_png, frames_to_movie
 
 ap = argparse.ArgumentParser()
@@ -40,13 +41,16 @@ sim.tilted_gravity(g=1e-3, tilt_deg=10, direction="-x", target="capsules")
 # plate; G_s is the 3D surface modulus (the ring gets G_s (b + 2R) / D,
 # about 2 G_s here), density the 3D density.
 sim.particle_type("drop", model="skalak", G_s=0.15, density=0.8, thickness=10, film=1.0)
+# Contact and bond inputs are 3D forces as well; the lattice gets them divided
+# by the depth D (about 11 here), so they are set as (lattice value) x D.
+D = q2.column(12, 10, 1, 1)["depth"]
 sim.region("feed", x=(10, 130), y=(8, NY - 8))
 sim.generate("drop", count=40, region="feed", radius=R, seed=11, min_gap=1.5)
-sim.interaction("particle-particle", style="dem", damping_normal=0.2,
+sim.interaction("particle-particle", style="dem", epsilon=0.05 * D, damping_normal=0.2 * D,
                 friction_coeff=0.2, static_friction_coeff=0.3)
-sim.interaction("particle-obstacle", style="dem", damping_normal=0.2,
+sim.interaction("particle-obstacle", style="dem", epsilon=0.05 * D, damping_normal=0.2 * D,
                 friction_coeff=0.2, static_friction_coeff=0.3)
-sim.adhesion(k_on=0.01, k_off=0.0005, k_bond=0.01, d_bond=4.0, F_crit=0.02)   # cohesion
+sim.adhesion(k_on=0.01, k_off=0.0005, k_bond=0.01 * D, d_bond=4.0, F_crit=0.02 * D)   # cohesion
 # No net fluid flux in a gravity-driven hopper: Q0 = 0, so the monitor uses
 # the passage rule (arch + no passage for clog_min_steps).
 sim.clog_monitor(throat_x=XT, throat_y=(y0, y1), surfaces=(0, 1), criterion="passages",

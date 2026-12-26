@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.0.2 (unreleased)
+
+Quasi-2D fixes. **Quasi-2D runs with contacts, bonds or a non-Newtonian
+fluid change.** Plain 2D runs are bit-for-bit unchanged.
+
+### Fixed
+- **Contact and bond forces are divided by the depth D**, as documented.
+  They were applied undivided, so a 3D contact or bond force acted D times
+  too strongly (10.6 times for gap 12, thickness 9). Bond kinetics use the
+  undivided 3D force. To repeat an older run, multiply the contact and bond
+  force inputs by D (docs/quasi2d.md, section 1.3).
+- `pysoftflow.quasi2d.bond_params` returns 3D values; it divided by D
+  itself, which would now count D twice.
+- **Shear-thinning feels the shear across the gap.** The viscosity used the
+  in-plane shear only, so an open channel kept the zero-shear viscosity at
+  any speed. Power-law flow between plates now matches the exact solution
+  within 0.01 % for n = 0.5 to 1.3.
+- `particle_type(thickness=...)` or a Bretherton film without `quasi2d()`
+  raises an error; the run was silently plain 2D.
+- Comments in `parameters.h` and `quasi2d_columns.h` describe the current
+  column model.
+
+### Added
+- `Capsule::addExternalForce(k, F)`: the one entry point for 3D forces.
+- Tests for contacts, bonds, rheology and inputs in quasi-2D.
+
 ## v2.0.1
 
 Fixes open channels, scalar transport and the wheel, and seven defects

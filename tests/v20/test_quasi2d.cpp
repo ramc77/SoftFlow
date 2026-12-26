@@ -11,6 +11,9 @@
 #include "engine/simulation.h"
 #include "lbm/quasi2d_columns.h"
 #include "io/checkpoint.h"
+#include "geometry/rect_obstacle.h"
+#include "membrane/adhesion.h"
+#include "membrane/repulsion.h"
 #include <cmath>
 
 using namespace softflow;
@@ -275,4 +278,170 @@ TEST_CASE("quasi-2D columns: films raised to film_min keep h1 + b + h2 = H") {
     Quasi2DParticleParams d;
     d.film_model = 1; d.surface_tension = 0.05; d.film_min = 4.0;   // > H/4
     CHECK_THROWS_AS(Quasi2DColumns::columnFor(d, 12.0, 0.1, 1.0, 1e-3), std::invalid_argument);
+}
+
+// ── External forces on 3D columns: F_lattice = F_3D / D ─────────────────
+namespace {
+
+Vec2d netForce(const Capsule& c) {
+    Vec2d F{0.0, 0.0};
+    for (int k = 0; k < c.numNodes(); ++k) F += c.nodeForce(k);
+    return F;
+}
+
+// Two capsules 1.2 apart (in contact) near the bottom wall. The second one
+// has other films, so its depth D differs from that of the first.
+void addPair(Simulation& sim, bool columns) {
+    auto a = disc(12.0, 1.5, 1.5), b = disc(12.0, 3.0, 3.0);
+    if (!columns) { a.q2d = Quasi2DParticleParams{}; b.q2d = Quasi2DParticleParams{}; }
+    sim.addCapsule(Vec2d{30.0, 8.0}, 6.0, 0, a, 0);
+    sim.addCapsule(Vec2d{43.2, 8.0}, 6.0, 0, b, 1);
+}
+
+}  // namespace
+
+TEST_CASE("quasi-2D columns: contact forces are 3D forces divided by D") {
+    auto p = base(80, 40, 0.8, 12.0, false);
+    p.repulsion.epsilon = 0.05;
+    p.repulsion.damping_normal = 0.3;
+    p.repulsion.friction_coeff = 0.2;
+    Simulation sim(p);
+    addPair(sim, true);
+    sim.initialize();
+    sim.step();                                  // configures the columns
+    auto& caps = sim.capsules();
+    REQUIRE(caps[0].q2dActive());
+    REQUIRE(std::abs(caps[0].q2dDepth() - caps[1].q2dDepth()) > 0.5);
+    CHECK(caps[0].externalForceScale() == doctest::Approx(1.0 / caps[0].q2dDepth()));
+
+    // The same contacts on plain capsules at the same nodes and velocities.
+    CapsuleSystem ref = caps;
+    for (int c = 0; c < 2; ++c)
+        ref[c].setQ2DColumn(false, 0, 0, 0, 0, 0, 1.0, 0, 0, 1.0);
+    for (int c = 0; c < 2; ++c)
+        for (int k = 0; k < caps[c].numNodes(); ++k) {
+            const Vec2d v{1e-3 * (c == 0 ? 1.0 : -1.0), -2e-3};
+            caps[c].setNodeVelocity(k, v); ref[c].setNodeVelocity(k, v);
+        }
+    auto compare = [&](const char* what) {
+        INFO(what);
+        for (int c = 0; c < 2; ++c) {
+            const Real D = caps[c].q2dDepth();
+            Real biggest = 0.0;
+            for (int k = 0; k < caps[c].numNodes(); ++k) {
+                const Vec2d f = caps[c].nodeForce(k), f3 = ref[c].nodeForce(k);
+                CHECK(f.x == doctest::Approx(f3.x / D));
+                CHECK(f.y == doctest::Approx(f3.y / D));
+                biggest = std::max(biggest, f3.norm());
+            }
+            CHECK(biggest > 0.0);
+        }
+    };
+    RepulsionForce r1(p.repulsion), r2(p.repulsion);
+    caps.clearAllForces(); ref.clearAllForces();
+    r1.computeAll(caps, 0.5, 38.5); r2.computeAll(ref, 0.5, 38.5);
+    compare("walls and capsule pair");
+    // Equal and opposite 3D pair forces: D_a F_a + D_b F_b = 0 along x
+    // (the wall friction is removed by comparing without the walls).
+    caps.clearAllForces();
+    r1.computeAll(caps, -1000.0, 1000.0);
+    const Vec2d Fa = netForce(caps[0]) * caps[0].q2dDepth(), Fb = netForce(caps[1]) * caps[1].q2dDepth();
+    CHECK(Fa.x < 0.0);
+    CHECK(Fa.x + Fb.x == doctest::Approx(0.0).epsilon(1e-9).scale(std::abs(Fa.x)));
+
+    RectObstacle obs(20.0, 15.0, 60.0, 20.0);
+    caps.clearAllForces(); ref.clearAllForces();
+    r1.computeObstacleRepulsion(caps, obs, 0); r2.computeObstacleRepulsion(ref, obs, 0);
+    compare("obstacle");
+}
+
+TEST_CASE("quasi-2D columns: bond forces are divided by D, bond kinetics use the 3D force") {
+    auto p = base(80, 40, 0.8, 12.0, true);
+    p.repulsion.epsilon = 0.0;
+    p.adhesion.enabled = true;
+    p.adhesion.adhesion_matrix = {{true, true}, {true, true}};
+    p.adhesion.k_on = 1e6; p.adhesion.k_off = 0.0;
+    p.adhesion.k_bond = 0.02; p.adhesion.d_bond = 3.0;
+    Simulation sim(p);
+    addPair(sim, true);
+    sim.initialize();
+    sim.step();
+    auto& caps = sim.capsules();
+    AdhesionModel* ad = sim.adhesion();
+    REQUIRE(ad != nullptr);
+    REQUIRE(ad->getNumBonds() > 0);
+    for (auto& x : caps[1].positions()) x.x += 0.7;          // stretch the bonds
+    caps.clearAllForces();
+    ad->update(caps, 1.0, 0.5, 38.5, 80, 80);
+    Vec2d F3{0.0, 0.0};
+    Real biggest = 0.0;
+    for (const auto& b : ad->getBonds()) {
+        const Vec2d d = ad->anchorPosition(caps, b.b) - ad->anchorPosition(caps, b.a);
+        CHECK(b.current_force == doctest::Approx(std::max(0.0, 0.02 * (d.norm() - b.rest_length))));  // undivided
+        F3 += d * (b.current_force / d.norm());
+        biggest = std::max(biggest, b.current_force);
+    }
+    REQUIRE(biggest > 1e-3);
+    const Vec2d Fa = netForce(caps[0]) * caps[0].q2dDepth(), Fb = netForce(caps[1]) * caps[1].q2dDepth();
+    CHECK(Fa.x == doctest::Approx(F3.x));
+    CHECK(Fb.x == doctest::Approx(-F3.x));
+}
+
+TEST_CASE("external forces are not scaled in 2D or for capsules without a thickness") {
+    for (bool q2d : {false, true}) {
+        auto p = base(80, 40, 0.8, 12.0, false);
+        p.quasi2d.enabled = q2d;
+        Simulation sim(p);
+        addPair(sim, false);
+        sim.initialize();
+        sim.step();
+        CHECK(sim.capsules()[0].externalForceScale() == 1.0);
+    }
+}
+
+// ── Non-Newtonian flow between plates ───────────────────────────────────
+
+TEST_CASE("quasi-2D: power-law flow between plates matches the exact solution") {
+    // Exact mean velocity of nu = K gamma^(n-1) between plates H apart:
+    //   u = n / (2n + 1) (f / K)^(1/n) (H/2)^((n+1)/n)
+    const Real H = 10.0, K = 0.02, u_target = 2e-3;
+    for (Real n : {0.5, 0.7, 1.0, 1.3}) {
+        const Real f = K * std::pow(u_target * (2.0 * n + 1.0) / n / std::pow(0.5 * H, (n + 1.0) / n), n);
+        auto p = base(6, 6, 0.8, H, true);
+        p.fluid.non_newtonian_model = NonNewtonianModel::POWER_LAW;
+        p.fluid.nn_K = K; p.fluid.nn_n = n;
+        p.fluid.nn_tau_min = 0.5001; p.fluid.nn_tau_max = 50.0;
+        p.fluid.body_force_x = f;
+        Simulation sim(p);
+        sim.initialize();
+        for (int t = 0; t < 40000; ++t) sim.step();
+        const Real u = sim.lbmSolver().field().getUx(3, 3);
+        INFO("n " << n << " u " << u << " exact " << u_target);
+        CHECK(u == doctest::Approx(u_target).epsilon(1e-4));
+    }
+    CHECK(LBMSolver::gapShearCoefficient(1.0 + 1.1e-5) == doctest::Approx(LBMSolver::gapShearCoefficient(1.0)).epsilon(1e-4));
+    CHECK_THROWS_AS(LBMSolver::gapShearCoefficient(0.0), std::invalid_argument);
+}
+
+TEST_CASE("quasi-2D: a Carreau fluid thins with the shear across the gap") {
+    // Uniform flow (no in-plane shear): both plateaus must be reached.
+    const Real H = 10.0, nu0 = 0.1, nuinf = 0.01;
+    auto speed = [&](Real lambda) {
+        auto p = base(6, 6, 0.8, H, true);
+        p.fluid.non_newtonian_model = NonNewtonianModel::CARREAU;
+        p.fluid.nn_nu_0 = nu0; p.fluid.nn_nu_inf = nuinf; p.fluid.nn_lambda = lambda; p.fluid.nn_n = 0.4;
+        p.fluid.nn_tau_min = 0.5001; p.fluid.nn_tau_max = 50.0;
+        p.fluid.body_force_x = 1e-6;
+        Simulation sim(p);
+        sim.initialize();
+        for (int t = 0; t < 20000; ++t) sim.step();
+        return sim.lbmSolver().field().getUx(3, 3) / (1e-6 * H * H / 12.0);   // = 1 / nu
+    };
+    CHECK(speed(1.0) == doctest::Approx(1.0 / nu0).epsilon(1e-3));
+    CHECK(speed(1e12) == doctest::Approx(1.0 / nuinf).epsilon(1e-3));
+    // In between, 1 / speed is the Carreau viscosity at the gap shear rate c(n) u / H.
+    const Real lam = 1e5, s = speed(lam), u = s * 1e-6 * H * H / 12.0;
+    const Real lg = lam * LBMSolver::gapShearCoefficient(0.4) * u / H;
+    REQUIRE(lg > 2.0);
+    CHECK(1.0 / s == doctest::Approx(nuinf + (nu0 - nuinf) * std::pow(1.0 + lg * lg, (0.4 - 1.0) / 2.0)).epsilon(1e-3));
 }

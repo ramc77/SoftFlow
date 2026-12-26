@@ -2874,6 +2874,17 @@ class SoftFlowSimulation:
         if not self._fluid_config:
             raise RuntimeError("Fluid not configured. Call sim.fluid(...).")
 
+        # A 3D thickness only acts in quasi-2D: without the mode the run would
+        # silently be plain 2D. quasi2d(..., enabled=False) is an explicit choice.
+        if not self._quasi2d:
+            for tname, mp in self._particle_types.items():
+                q = getattr(mp, "q2d", None)
+                if q is not None and (q.thickness > 0 or q.film_model == 1):
+                    raise ValueError(
+                        f"particle_type {tname!r} has a 3D thickness or film model, but quasi2d(gap=...) "
+                        "was not called, so the run would be plain 2D. Call sim.quasi2d(gap=...), or "
+                        "sim.quasi2d(gap=..., enabled=False) to run it in 2D on purpose.")
+
         # Check particle types referenced in specs
         for spec in self._particle_specs:
             tname = spec["type_name"]

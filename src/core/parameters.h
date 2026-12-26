@@ -123,8 +123,8 @@ struct FluidParams {
 //     moduli; k_bend: bending modulus) are those of the 3D shell and are
 //     mapped to the in-plane ring (see Quasi2DColumns::mapModuli);
 //   - density is the 3D density (buoyancy uses the volume A b);
-//   - forces on the particle (contacts, bonds, gravity) are 3D forces
-//     divided by the effective depth d_eff = (H + b)/2 (see docs/quasi2d.md).
+//   - forces on the particle (contacts, bonds, gravity) are 3D forces; the
+//     lattice gets them divided by the effective depth D (docs/quasi2d.md).
 // thickness = 0 keeps the v2.0-beta "depth-averaged capsule" (no films,
 // 2D per-depth inputs), with a warning.
 struct Quasi2DParticleParams {
@@ -392,10 +392,11 @@ struct ShanChenParams {
 // (docs/quasi2d.md, section 1):
 //   - plate drag per area mu (1/h1 + 1/h2) U on the particle,
 //   - pressure acting over the effective depth d_eff = (H + b)/2,
-//   - column flux d_eff U (film leakage neglected; error <= 2 % for b >= H/2).
-// Dividing the particle force balance by d_eff puts it in lattice units:
-// footprint friction rate kappa_in = nu (1/h1 + 1/h2) H / d_eff^2, particle
-// forces F_3D / d_eff, and the particle moves at U = (H / d_eff) u_bar.
+//   - column flux d_eff U plus the leakage through the films.
+// In lattice units, with z = h1 h2 / (h1 + h2) and the effective depth
+// D = d_eff + (h1^3 + h2^3) / (12 z d_eff): footprint friction rate
+// kappa_in = nu H / (z d_eff D), particle forces F_3D / D, and the particle
+// moves at U = (H / D) u_bar plus a leakage slip under a net force.
 //
 // Numerics: the friction is implicit in the Guo forcing (stable for any
 // kappa); the footprint is rasterised from the membrane polygon with

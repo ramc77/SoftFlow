@@ -133,13 +133,16 @@ def bond_params(k_bond3d: float, F_crit3d: float, receptor_density: float, H: fl
 
     A rim band of height b with ``receptor_density`` bonds per area holds
     n = receptor_density * b * site_spacing bonds per 2D receptor site. The
-    site lumps them (equal load sharing): k_bond = n k_bond3d / D and
-    F_crit = n F_crit3d / D (the Bell rate of the lumped site at load F
-    equals the single-bond rate at F / n). Pass the results to
+    site lumps them (equal load sharing): k_bond = n k_bond3d and
+    F_crit = n F_crit3d (the Bell rate of the lumped site at load F
+    equals the single-bond rate at F / n). These are 3D values: the solver
+    divides the bond force on a particle by its depth D (until v2.0.1 it did
+    not, and this function returned values already divided by D). Scale
+    F_catch and F_slip of the catch-slip model by ``bonds_per_site`` too. Pass the results to
     ``sim.adhesion(k_bond=..., F_crit=..., receptor_spacing=site_spacing)``."""
     c = column(H, b, h1, h2)
     n = receptor_density * b * site_spacing
-    return dict(k_bond=n * k_bond3d / c["depth"], F_crit=n * F_crit3d / c["depth"],
+    return dict(k_bond=n * k_bond3d, F_crit=n * F_crit3d,
                 receptor_spacing=site_spacing, bonds_per_site=n, depth=c["depth"])
 
 

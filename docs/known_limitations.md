@@ -49,8 +49,12 @@ page before you use SoftFlow for quantitative work in these areas.
 
 - Near walls, IBM spreading is renormalised over fluid nodes but
   interpolation is not, so force and power are not exactly adjoint there.
-- Quasi-2D contact uses one force law for all particles; with mixed
-  thicknesses the 3D forces implied by F_3D / D differ between partners.
+- Quasi-2D contact uses one force law for all particles, whatever their
+  thickness (the 3D pair forces are equal and opposite since v2.0.2).
+- Quasi-2D solute transport ignores the gap: no Taylor-Aris dispersion, no
+  exclusion under particles, no uptake by faces or plates.
+- Bonds attach to particles, side walls and obstacles, not to the plates.
+- Shear-thinning acts in the open gap, not in the films under a particle.
 - Bretherton films change the thickness b with speed, but the area penalty
   and the mapped moduli do not keep the droplet volume A b constant.
 - Membrane damping is per marker; Skalak and neo-Hookean laws are ring

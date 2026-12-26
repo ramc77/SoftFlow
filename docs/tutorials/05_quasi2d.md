@@ -93,8 +93,10 @@ length.
 The fluid in the lattice is per unit depth H: multiply a fluid force or a
 flux by `gap` for 3D. Particle inputs are 3D when the type has a
 `thickness`; SoftFlow divides particle forces by the effective depth D
-(about (H + b)/2). Bonds: convert 3D bond stiffness and Bell force with
-`pysoftflow.quasi2d.bond_params(...)`.
+(about (H + b)/2). This includes contact and bond forces, so `epsilon`,
+`damping_normal`, `k_bond` and `F_crit` are 3D values: a contact as stiff as
+in a 2D run needs `epsilon` times D. Get the bond inputs of a receptor site
+from `pysoftflow.quasi2d.bond_params(...)`.
 
 ## 4. Check it yourself
 

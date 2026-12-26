@@ -152,10 +152,15 @@ def _throat(work, quick, gap):
                       k_area=1.0 if gap else 0.5, **q2d)
     sim.region("feed", x=(8, 185), y=(8, ny - 8))
     sim.generate("cell", count=44, region="feed", radius=R, method="random", min_gap=1.5, seed=7)
+    # quasi-2D contact and bond inputs are 3D forces (the lattice gets F / D)
+    D = 1.0
+    if gap:
+        from pysoftflow.quasi2d import column
+        D = column(gap, gap - 2.0, 1.0, 1.0)["depth"]
     for pair in ("particle-particle", "particle-obstacle"):
-        sim.interaction(pair, style="dem", damping_normal=0.2, friction_coeff=0.4,
+        sim.interaction(pair, style="dem", epsilon=0.05 * D, damping_normal=0.2 * D, friction_coeff=0.4,
                         static_friction_coeff=0.5)
-    sim.adhesion(k_on=0.002, k_off=0.002, k_bond=0.006, d_bond=4.0, F_crit=0.005,
+    sim.adhesion(k_on=0.002, k_off=0.002, k_bond=0.006 * D, d_bond=4.0, F_crit=0.005 * D,
                  receptor_spacing=1.0, obstacle_adhesion=True, obstacle_ligand_spacing=2.0,
                  obstacle_k_on=0.002, obstacle_k_off=0.002)
     sim.clog_monitor(throat_x=xt, throat_y=(y0, y1), surfaces=(0, 1),

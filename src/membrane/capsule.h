@@ -88,9 +88,15 @@ public:
     Real q2dEffectiveDepth() const { return q2d_deff_; }   // (H + b)/2
     Real q2dDepth() const { return q2d_depth_; }           // D: F_lattice = F_3D / D
     Real q2dVelocityScale() const { return q2d_vscale_; }  // H / D
-    Real q2dSlipCoeff() const { return q2d_slip_; }        // K / d_eff
+    Real q2dSlipCoeff() const { return q2d_slip_; }        // K / d_eff (leakage slip per lattice force / area)
     Real q2dFrictionRate() const { return q2d_kappa_in_; }
     Real q2dBuoyancyScale() const { return q2d_buoy_; }
+    /// Lattice force per unit of external force: 1 / D for a quasi-2D column
+    /// (its forces are 3D forces), 1 otherwise (2D forces per unit depth).
+    Real externalForceScale() const { return q2d_active_ ? 1.0 / q2d_depth_ : 1.0; }
+    /// Add an external force (contact, bond) to node k. Use this, not
+    /// forces(), for every force that is a 3D force in quasi-2D.
+    void addExternalForce(int k, const Vec2d& F) { forces_[k] += F * externalForceScale(); }
     void setQ2DColumn(bool active, Real b, Real h1, Real h2, Real d_eff, Real depth,
                       Real vscale, Real slip, Real kappa_in, Real buoy) {
         q2d_active_ = active; q2d_b_ = b; q2d_h1_ = h1; q2d_h2_ = h2; q2d_deff_ = d_eff;

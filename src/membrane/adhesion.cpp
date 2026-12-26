@@ -479,9 +479,10 @@ void AdhesionModel::applyAnchorForce(CapsuleSystem& capsules, const Anchor& a, c
     const auto& lay = layouts_[a.index];
     const int e = lay.edge[a.site];
     const Real t = lay.t[a.site];
-    auto& f = cap.forces();
-    f[e] += F * (1.0 - t);
-    f[(e + 1) % cap.numNodes()] += F * t;
+    // Quasi-2D: F is the 3D bond force; the lattice gets F / D. The kinetics
+    // use Bond::current_force, which stays the undivided force.
+    cap.addExternalForce(e, F * (1.0 - t));
+    cap.addExternalForce((e + 1) % cap.numNodes(), F * t);
 }
 
 void AdhesionModel::computeBondForces(CapsuleSystem& capsules) {

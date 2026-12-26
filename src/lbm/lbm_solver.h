@@ -51,8 +51,17 @@ public:
     bool hasLocalTau() const { return use_local_tau_; }
     const Real* tauLocalData() const { return use_local_tau_ ? tau_local_.data() : nullptr; }
 
-    // Non-Newtonian: update local tau from strain rate field
-    void updateNonNewtonianTau();
+    // Non-Newtonian: update local tau from strain rate field. In quasi-2D the
+    // shear across the gap, c(n) |u| / H, is added in quadrature to the
+    // in-plane shear rate; `footprint` (coverage 0..1, may be null) removes it
+    // under particles, where the gap has no parabolic-like profile.
+    void updateNonNewtonianTau(const Real* footprint = nullptr);
+
+    // Effective gap shear rate gamma = c(n) u / H of the depth-averaged flow of
+    // a power-law fluid (index n) between plates: c is chosen so that the plate
+    // friction 12 nu(gamma) u / H^2 equals the exact one,
+    //   -dp/dx = 2 K (2 (2n + 1) / n)^n u^n / H^(n+1).
+    static Real gapShearCoefficient(Real n);
 
     // Set fluid in a region (for multi-fluid initialization)
     void setFluidRegion(int x0, int y0, int x1, int y1,

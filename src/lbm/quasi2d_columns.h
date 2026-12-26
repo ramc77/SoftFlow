@@ -26,7 +26,7 @@
 // uniform Darcy flow this reproduces the exact result
 //   U / u_inf = 24 H z d_eff / (H^3 + 12 z d_eff^2 + h1^3 + h2^3)      (R >> H)
 // and its limits: 3/2 for a vanishing sheet at mid-gap (b -> 0), and
-// ~ 12 z / H -> 0 when the films vanish. The input power F_3D . U equals
+// ~ 24 z / H -> 0 when the films vanish. The input power F_3D . U equals
 // H F_lat . u_bar plus the leakage dissipation, so the mapping is
 // energy-consistent.
 #include "../core/types.h"

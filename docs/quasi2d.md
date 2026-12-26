@@ -125,7 +125,8 @@ When a particle type has a `thickness`, its material inputs are 3D:
 | `k_stretch`, `G_s`, `eta_membrane` | surface moduli of the closed shell | ring modulus x (b + 2R) / D (`faces=True`), x b / D (`faces=False`) |
 | `k_bend` | shell bending modulus | x b / D (in-plane bending of the rim band) |
 | `density` | 3D density | buoyancy (rho_p - rho_f) A b g / D |
-| contact, bond and gravity forces | 3D forces | / D |
+| contact, bond and gravity forces (`epsilon`, `damping_normal`, `tangential_stiffness`, `k_bond`, `F_crit`, ...) | 3D forces | / D |
+| `k_area`, `k_perimeter`, `gamma_visc` | numerical parameters per unit depth | unchanged |
 
 The stretch factor (b + 2R) / D is the energy equivalence for the
 dominant (elliptical) in-plane deformation of a pancake shell: its two
@@ -139,8 +140,19 @@ gives the numbers.
 **Bonds.** A 2D receptor site on the rim stands for n = sigma b s bonds
 (sigma bonds per area, site spacing s). `pysoftflow.quasi2d.bond_params`
 converts 3D bond stiffness and Bell force into the SoftFlow inputs
-(k_bond = n k_3D / D, F_crit = n F_crit,3D / D); the lumped site uses
+(k_bond = n k_3D, F_crit = n F_crit,3D); the solver divides the bond
+force on a particle by D and uses the undivided force in the bond kinetics. The lumped site uses
 equal load sharing.
+
+**Contacts.** The contact law gives a 3D force per membrane node; each
+particle receives it divided by its own D, so partners of different
+thickness feel equal and opposite 3D forces. Up to v2.0.1 contact and bond
+forces were not divided: multiply `epsilon`, `damping_normal`,
+`tangential_stiffness`, `tangential_damping`, `k_bond`, `F_crit`, `F_catch`
+and `F_slip` (and the wall and obstacle bond stiffnesses) by D to repeat an
+older quasi-2D run. D is `pysoftflow.quasi2d.column(H, b, h1, h2)["depth"]`.
+With the default `epsilon` contacts are now softer by the factor D, so
+check that particles do not overlap.
 
 ### 1.4 Droplet films (Bretherton) and plate friction
 
@@ -154,6 +166,19 @@ equal load sharing.
   that rests on a plate feels Coulomb friction mu_p |rho_p - rho_f| g_n A b,
   with g_n from `quasi2d(gravity_normal=...)` or `tilted_gravity()`. It is
   regularised below `plate_friction_velocity` (dynamic friction only).
+
+### 1.5 Non-Newtonian fluids
+
+The viscosity of a power-law or Carreau fluid follows the total shear rate:
+the in-plane rate and, in quadrature, the rate across the gap, c(n) u / H.
+The coefficient
+
+    12 c^(n-1) = 2 (2 (2n + 1) / n)^n,     c(1) = exp(ln 6 - 1/3) = 4.30       (10)
+
+makes the plate friction of a power-law fluid exact. For a Carreau fluid
+both plateaus are exact and the crossover is approximate. Under a particle
+the gap term is switched off, and its films keep the Newtonian viscosity
+given by `tau` (not modelled: shear-thinning in the films).
 
 ---
 

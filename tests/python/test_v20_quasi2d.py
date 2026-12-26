@@ -97,3 +97,34 @@ def test_theory_limits():
         w_th = -2 * 0.6 * sum(2 * A / (j * 32.0) ** 3 * math.sin(k * j * 32.0) for j in range(1, 3000))
         assert w == pytest.approx(w_th, rel=1e-3, abs=1e-12)
     assert all(abs(g) < 1e-12 for g in r["growth_x"])
+
+
+# ── external forces and inputs ───────────────────────────────────────────
+
+def test_bond_params_are_3d_values():
+    b = q2.bond_params(0.01, 0.002, receptor_density=0.5, H=12.0, b=9.0, site_spacing=2.0)
+    n = 0.5 * 9.0 * 2.0
+    assert b["bonds_per_site"] == pytest.approx(n)
+    assert b["k_bond"] == pytest.approx(n * 0.01)          # the solver divides by D, not this function
+    assert b["F_crit"] == pytest.approx(n * 0.002)
+
+
+@pytest.mark.parametrize("ptype", [dict(thickness=9.0, film=1.5),
+                                   dict(film_model="bretherton", surface_tension=0.05)])
+def test_thickness_without_quasi2d_is_an_error(tmp_path, ptype):
+    def build(**mode):
+        sim = SoftFlowSimulation()
+        sim.domain(40, 40)
+        sim.boundary(x="periodic", y="wall")
+        sim.fluid(tau=0.8)
+        if mode:
+            sim.quasi2d(**mode)
+        sim.particle_type("c", **ptype)
+        sim.particle("c", center=(20.0, 20.0), radius=6.0)
+        sim.output(directory=str(tmp_path), interval=0)
+        sim.initialize()
+        return sim
+    with pytest.raises(ValueError, match="quasi2d"):
+        build()
+    assert not build(gap=12.0, enabled=False).core.isQuasi2D()     # explicit 2D is allowed
+    assert build(gap=12.0).core.isQuasi2D()
