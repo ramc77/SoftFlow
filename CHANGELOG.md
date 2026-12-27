@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.0.2 (unreleased)
+## v2.0.2
 
 Quasi-2D fixes. **Quasi-2D runs with contacts, bonds or a non-Newtonian
 fluid change.** Plain 2D runs are bit-for-bit unchanged

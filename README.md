@@ -155,13 +155,14 @@ the version you used. Full list: [`docs/clogging.md`](docs/clogging.md) and
 
 | Version | Get it |
 |---|---|
-| **v2.0.1** (v2.0 with the wheel fix) | `git checkout v2.0.1` |
+| **v2.0.2** (quasi-2D contact, bond and rheology fixes) | `git checkout v2.0.2` |
+| v2.0.1 (v2.0 with the wheel fix) | `git checkout v2.0.1` |
 | v2.0 (quasi-2D mode) | `git checkout v2.0` |
 | **v1.2** (clogging fixes) | `git checkout v1.2` |
 | v1.1 | `git checkout v1.1` |
 | v1.0 (first release) | `git checkout v1.0` |
 
-To upgrade an existing copy to the latest version (v2.0.1):
+To upgrade an existing copy to the latest version (v2.0.2):
 
 ```bash
 git fetch --tags && git checkout main && git pull && pip install -e ".[dev]"
