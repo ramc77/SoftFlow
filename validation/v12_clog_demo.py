@@ -86,6 +86,7 @@ sim.interaction("particle-obstacle", style="dem", epsilon=0.05 * D, damping_norm
 # broken by the declog pulse. Stronger bonds give permanent clogs.
 sim.adhesion(k_on=0.002, k_off=0.002, k_bond=0.006 * D, d_bond=4.0, F_crit=0.005 * D,
              receptor_spacing=1.0, obstacle_adhesion=True, obstacle_ligand_spacing=2.0,
+             wall_k_bond=0.05 * D,   # obstacle bonds use wall_k_bond (3D force too)
              obstacle_k_on=0.002, obstacle_k_off=0.002)
 sim.clog_monitor(throat_x=XT, throat_y=(y0, y1), surfaces=(0, 1),
                  clog_flux_fraction=0.35, clog_min_steps=1500,

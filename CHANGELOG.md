@@ -3,14 +3,17 @@
 ## v2.0.2 (unreleased)
 
 Quasi-2D fixes. **Quasi-2D runs with contacts, bonds or a non-Newtonian
-fluid change.** Plain 2D runs are bit-for-bit unchanged.
+fluid change.** Plain 2D runs are bit-for-bit unchanged
+(checked with the default build and with `SOFTFLOW_STRICT_FP=ON`).
 
 ### Fixed
 - **Contact and bond forces are divided by the depth D**, as documented.
   They were applied undivided, so a 3D contact or bond force acted D times
   too strongly (10.6 times for gap 12, thickness 9). Bond kinetics use the
   undivided 3D force. To repeat an older run, multiply the contact and bond
-  force inputs by D (docs/quasi2d.md, section 1.3).
+  force inputs by D (docs/quasi2d.md, section 1.3); this is exact when all
+  particles have the same fixed films, and approximate with mixed
+  thicknesses or Bretherton films (D differs between particles or in time).
 - `pysoftflow.quasi2d.bond_params` returns 3D values; it divided by D
   itself, which would now count D twice.
 - **Shear-thinning feels the shear across the gap.** The viscosity used the
