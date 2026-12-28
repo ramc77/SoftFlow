@@ -5,7 +5,7 @@
     python docs/images/make_demo.py --segment clogging --work DIR   # one segment
     python docs/images/make_demo.py --assemble --work DIR           # video only
 
-Writes docs/videos/softflow_demo.mp4 (full quality), docs/images/softflow_demo_v2.0.1.gif
+Writes docs/videos/softflow_demo.mp4 (full quality), docs/images/softflow_demo_v<version>.gif
 (README animation) and docs/images/softflow_demo_{1,2,3}.png (stills). Every
 segment is set up with the public Python API; the drawing helpers come from
 make_media.py. Needs the built engine (SOFTFLOW_BUILD or ./build) and ffmpeg.
@@ -250,7 +250,7 @@ def assemble(work):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i",
                     os.path.join(work, "parts.txt"), "-c", "copy", "-movflags", "+faststart", mp4],
                    check=True)
-    gif = os.path.join(HERE, "softflow_demo_v2.0.1.gif")
+    gif = os.path.join(HERE, f"softflow_demo_v{__version__}.gif")
     pal = os.path.join(work, "palette.png")
     flt = "fps=8,scale=640:-1:flags=lanczos"
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", mp4, "-vf",
