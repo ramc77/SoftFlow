@@ -1,0 +1,49 @@
+# 2D and quasi-2D results must not change while SoftFlow grows a 3D mode.
+# Builds the baseline commit and this commit the same way, runs the cases in
+# tools/golden/fingerprint.py with both, and compares: bit for bit in the
+# strict floating-point build, to a relative 1e-12 in the default fast-math
+# build (fast-math lets the compiler reorder sums).
+name: regression-2d
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  golden:
+    name: 2D results vs 53e2341 (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [strict, fast]
+    env:
+      OMP_NUM_THREADS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the baseline commit must be in the clone
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compare 2D and quasi-2D results with the baseline
+        run: tools/golden/compare_with_ref.sh 53e2341 ${{ matrix.mode }}
+
+  strict-tests:
+    name: C++ tests, strict floating point
+    runs-on: ubuntu-latest
+    env:
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON=OFF -DSOFTFLOW_STRICT_FP=ON
+          cmake --build build -j4 --target test_lattice test_nd_templates test_v20_quasi2d
+      - name: Unit tests for the dimension templates and the 2D lattice
+        run: ctest --test-dir build -R "test_lattice|test_nd_templates|test_v20_quasi2d" --output-on-failure
