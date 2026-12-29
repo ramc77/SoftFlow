@@ -55,7 +55,11 @@ public:
     // shear across the gap, c(n) |u| / H, is added in quadrature to the
     // in-plane shear rate; `footprint` (coverage 0..1, may be null) removes it
     // under particles, where the gap has no parabolic-like profile.
-    void updateNonNewtonianTau(const Real* footprint = nullptr);
+    // ratio: optional viscosity ratio field (lambda = mu_in / mu_out, 1 in
+    // the suspending fluid); the rheology's local viscosity is multiplied
+    // by it, so viscosity contrast survives a non-Newtonian suspending fluid.
+    void updateNonNewtonianTau(const Real* footprint = nullptr,
+                               const Real* ratio = nullptr);
 
     // Effective gap shear rate gamma = c(n) u / H of the depth-averaged flow of
     // a power-law fluid (index n) between plates: c is chosen so that the plate

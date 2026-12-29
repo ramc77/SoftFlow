@@ -13,6 +13,7 @@ ViscosityField::ViscosityField(int nx, int ny, Real tau_out)
     : nx_(nx), ny_(ny), tau_out_(tau_out)
 {
     tau_local_.resize(nx * ny, tau_out);
+    ratio_local_.resize(nx * ny, 1.0);
 }
 
 bool ViscosityField::isInsideCapsule(Real x, Real y,
@@ -51,6 +52,7 @@ void ViscosityField::update(const CapsuleSystem& capsules) {
 
     // Reset to the suspending-fluid relaxation time
     std::fill(tau_local_.begin(), tau_local_.end(), tau_out_);
+    std::fill(ratio_local_.begin(), ratio_local_.end(), Real(1));
 
     if (ncaps == 0) return;
 
@@ -94,6 +96,7 @@ void ViscosityField::update(const CapsuleSystem& capsules) {
                 else if (x < 0 || x >= nx_) continue;
                 if (isInsideCapsule(static_cast<Real>(x), static_cast<Real>(y), nodes, pnx)) {
                     tau_local_[y * nx_ + x] = tau_in;
+                    ratio_local_[y * nx_ + x] = lambda;
                 }
             }
         }

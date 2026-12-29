@@ -257,7 +257,7 @@ Real LBMSolver::gapShearCoefficient(Real n) {
     return std::exp((n * std::log(2.0 * (2.0 * n + 1.0) / n) - std::log(6.0)) / (n - 1.0));
 }
 
-void LBMSolver::updateNonNewtonianTau(const Real* footprint) {
+void LBMSolver::updateNonNewtonianTau(const Real* footprint, const Real* ratio) {
     if (params_.fluid.non_newtonian_model == NonNewtonianModel::NONE) return;
 
     const bool gap = params_.quasi2d.enabled;
@@ -317,6 +317,7 @@ void LBMSolver::updateNonNewtonianTau(const Real* footprint) {
             nu_local = nu_inf + (nu_0 - nu_inf) * std::pow(1.0 + lg * lg, (nn - 1.0) / 2.0);
         }
 
+        if (ratio) nu_local *= ratio[n];   // interior viscosity contrast
         Real tau = 3.0 * nu_local + 0.5;
         tau_local_[n] = std::clamp(tau, tau_min, tau_max);
     }

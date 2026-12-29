@@ -30,10 +30,15 @@ public:
     const Real* tauLocalData() const { return tau_local_.data(); }
     Real* tauLocalData() { return tau_local_.data(); }
 
+    /// Viscosity ratio lambda = mu_in / mu_out at each node (1 outside).
+    /// A non-Newtonian fluid multiplies its local viscosity by this field.
+    const Real* ratioData() const { return ratio_local_.data(); }
+
 private:
     int nx_, ny_;
     Real tau_out_;
     std::vector<Real> tau_local_;
+    std::vector<Real> ratio_local_;
 
     /// Point-in-polygon test for a single capsule (ray-casting)
     bool isInsideCapsule(Real x, Real y,

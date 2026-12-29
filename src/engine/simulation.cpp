@@ -680,7 +680,10 @@ void Simulation::step() {
     if (viscosity_field_ && step_count_ % params_.fluid.viscosity_update_interval == 0) {
         if (profiling) profiler_.start(timer_viscosity_);
         viscosity_field_->update(capsules_);
-        lbm_solver_->setTauLocal(viscosity_field_->tauLocalData());
+        // With a non-Newtonian fluid the tau field is rebuilt below from the
+        // rheology times the viscosity ratio, so it is not copied here.
+        if (params_.fluid.non_newtonian_model == NonNewtonianModel::NONE)
+            lbm_solver_->setTauLocal(viscosity_field_->tauLocalData());
         if (profiling) profiler_.stop(timer_viscosity_);
     }
 
@@ -688,7 +691,8 @@ void Simulation::step() {
     if (params_.fluid.non_newtonian_model != NonNewtonianModel::NONE) {
         if (profiling) profiler_.start(timer_non_newtonian_);
         const bool cols = q2d_columns_ && q2d_columns_->anyActive();
-        lbm_solver_->updateNonNewtonianTau(cols ? q2d_columns_->coverage().data() : nullptr);
+        lbm_solver_->updateNonNewtonianTau(cols ? q2d_columns_->coverage().data() : nullptr,
+                                           viscosity_field_ ? viscosity_field_->ratioData() : nullptr);
         if (profiling) profiler_.stop(timer_non_newtonian_);
     }
 

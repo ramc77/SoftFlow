@@ -1353,17 +1353,18 @@ class SoftFlowSimulation:
         update_interval : int
             Re-compute viscosity field every N steps (default 10).
 
-        Warning
-        -------
-        In this release the local relaxation-time field is computed but
-        none of the collision operators (BGK, MRT, regularised) reads it,
-        so the interior viscosity contrast has no effect on the flow.
+        Notes
+        -----
+        All three collision operators (BGK, MRT, regularised) read the local
+        relaxation time, so the interior fluid of each capsule has the
+        viscosity ``viscosity_ratio * mu_out``. With a non-Newtonian
+        suspending fluid (power law or Carreau), the interior viscosity is
+        the local rheological viscosity times ``viscosity_ratio`` (since
+        v2.0.3). The indicator is sharp (node inside or outside the
+        membrane) and is refreshed every ``update_interval`` steps; use
+        ``update_interval=1`` for quantitative work, and MRT or regularised
+        collision when the interior tau exceeds about 1.5.
         """
-        if enabled:
-            warnings.warn(
-                "viscosity_contrast(): the local tau field is not used by any "
-                "collision operator in this release, so the viscosity ratio "
-                "has no effect (lambda = 1 in practice).", stacklevel=2)
         self._viscosity_contrast_config = {
             "enabled": enabled,
             "update_interval": update_interval,
