@@ -194,6 +194,11 @@ class SoftFlowSimulation:
         # Timestep
         self._dt: float = 1.0
 
+        # v3.0 groundwork: mode and compute backend (see pysoftflow.backends)
+        self._dim: int = 2
+        self._backend: str = "openmp"
+        self._threads: Optional[int] = None
+
         # Unit conversion (set by units())
         # _unit_dx, _unit_dt, _unit_rho are created only when units() is called
 
@@ -210,7 +215,8 @@ class SoftFlowSimulation:
     # 1. Domain & geometry
     # ══════════════════════════════════════════════════════════
 
-    def domain(self, nx: int, ny: int) -> "SoftFlowSimulation":
+    def domain(self, nx: int, ny: int, nz: Optional[int] = None,
+               dim: Optional[int] = None) -> "SoftFlowSimulation":
         """Define the simulation domain size in lattice units.
 
         Parameters
@@ -219,10 +225,43 @@ class SoftFlowSimulation:
             Domain width (number of columns).
         ny : int
             Domain height (number of rows).
+        nz : int, optional
+            Domain depth for a 3D run. Leave out for 2D and quasi-2D.
+        dim : int, optional
+            2 (default) or 3. Defaults to 3 when ``nz`` is given. 3D runs
+            arrive in a later SoftFlow 3.0 stage; until then ``dim=3``
+            raises ``NotImplementedError``.
         """
+        from .backends import resolve_dimension
+        self._dim = resolve_dimension(dim, nz)
         if nx < 3 or ny < 3:
             raise ValueError("Domain must be at least 3x3")
         self._domain = {"nx": nx, "ny": ny}
+        return self
+
+    def backend(self, name: str = "openmp", fallback: Optional[str] = None,
+                threads: Optional[int] = None) -> "SoftFlowSimulation":
+        """Choose where the simulation runs.
+
+        Parameters
+        ----------
+        name : str
+            ``"openmp"`` (default, all cores), ``"serial"`` (one core, the
+            same results bit for bit) or ``"gpu"`` (planned; not in this
+            build). ``pysoftflow.available_backends()`` lists what this
+            build has.
+        fallback : str, optional
+            Backend to use, with a warning, when ``name`` is not in this
+            build. Without it an unavailable backend raises ``RuntimeError``.
+        threads : int, optional
+            OpenMP threads for ``"openmp"`` (default: ``OMP_NUM_THREADS`` or
+            all cores).
+        """
+        from .backends import resolve_backend
+        self._backend = resolve_backend(name, fallback)
+        if threads is not None and int(threads) < 1:
+            raise ValueError("threads must be at least 1")
+        self._threads = None if threads is None else int(threads)
         return self
 
     def boundary(self, x: str = "inlet_outlet", y: str = "wall",
@@ -2049,6 +2088,8 @@ class SoftFlowSimulation:
             return self
 
         self._validate_config()
+        from .backends import apply_backend
+        apply_backend(self._backend, self._threads)
         self._build_params()
         self._build_simulation()
         self._initialized = True
@@ -2754,6 +2795,9 @@ class SoftFlowSimulation:
 
         if self._domain:
             lines.append(f"  Domain:       {self._domain['nx']} x {self._domain['ny']}")
+        if self._backend != "openmp" or self._threads is not None:
+            lines.append(f"  Backend:      {self._backend}"
+                         + (f", {self._threads} threads" if self._threads else ""))
         lines.append(f"  Boundary:     x={self._boundary['x']}, y={self._boundary['y']}")
 
         if self._fluid_config:

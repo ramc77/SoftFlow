@@ -1,5 +1,42 @@
 # Changelog
 
+## v3.0 groundwork (unreleased, stage 0 of the 3D plan)
+
+Preparation for a 3D mode beside 2D and quasi-2D. **No result changes:**
+2D and quasi-2D runs give the same bits as 53e2341 (v2.0.2 plus the v2.0.3
+fixes) in a strict floating-point build, checked in CI.
+
+### Added
+- **2D result fingerprints** (`tools/golden/fingerprint.py`): 11 small cases
+  covering BGK, MRT and regularised collisions, inlet/outlet and periodic
+  channels, a pillar, power-law viscosity with viscosity contrast, the four
+  membrane laws, red-cell, ellipse and rigid shapes, DEM contact, adhesion
+  and the clog monitor, scalar transport, moving walls, quasi-2D Darcy flow
+  and quasi-2D columns. Each run records a SHA-256 of every field plus
+  exact sums, norms and samples. The v2.0.3 baseline is in
+  `tests/golden/v2.0.3-baseline.json`.
+- **CI workflow `regression-2d`**: builds 53e2341 and the current commit
+  the same way and compares the fingerprints, bit for bit with
+  `SOFTFLOW_STRICT_FP=ON` and to 1e-12 with fast-math; also runs the new
+  template tests in a strict build. Run it locally with
+  `tools/golden/compare_with_ref.sh 53e2341 strict`.
+- **Dimension templates** in `src/nd/` (not used by the 2D engine yet):
+  `Vec<D>` (`Vec<2>` is `Vec2d` itself, `Vec3d` is new), lattice
+  descriptors D2Q9, D3Q19 and D3Q27 with a generic equilibrium, the
+  D-dimensional Peskin kernel (16 nodes in 2D, 64 in 3D), and a `Grid<D>`
+  with 64-bit indices. Test: `test_nd_templates` (moments to fourth order,
+  opposites, D2Q9 agreement with the v2.x constants bit for bit, partition
+  of unity, index overflow).
+- **Mode and backend settings in Python** (`pysoftflow.backends`):
+  `domain(nx, ny, nz=None, dim=None)`, `backend("openmp" | "serial" |
+  "gpu", fallback=None, threads=None)` on `SoftFlowSimulation`, and the same
+  keywords on `Simulation`. `pysoftflow.available_backends()`,
+  `build_info()` and `supported_dimensions()` report what the build has.
+  `dim=3` and `backend="gpu"` raise a clear error until their stages land;
+  `fallback="openmp"` runs on the CPU with a warning instead. `"serial"`
+  gives the same bits as `"openmp"`. Defaults are the v2.x behaviour.
+  Tests: `tests/python/test_v30_groundwork.py`.
+
 ## v2.0.3 (unreleased)
 
 Fixes from the December 29 review. **Results change for non-Newtonian runs

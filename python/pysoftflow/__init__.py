@@ -83,6 +83,12 @@ def __getattr__(name):
         globals()["_CoreSimulation"] = obj
         return obj
 
+    if name in ("available_backends", "build_info", "supported_dimensions"):
+        from . import backends
+        obj = getattr(backends, name)
+        globals()[name] = obj
+        return obj
+
     if name == "visualization":
         from . import visualization
         globals()["visualization"] = visualization
@@ -105,6 +111,7 @@ __all__ = [
     "presets",
     # High-level API (loaded on access)
     "SoftFlowSimulation",
+    "available_backends", "build_info", "supported_dimensions",
     "Simulation",
     # Core types (loaded on access)
     "Vec2d", "CellType", "BoundaryType",

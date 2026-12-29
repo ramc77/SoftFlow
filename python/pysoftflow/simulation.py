@@ -45,7 +45,10 @@ _CAPSULE_SHAPES = {
 class Simulation:
     """Pythonic facade over the C++ ``Simulation`` class."""
 
-    def __init__(self, nx: int = 200, ny: int = 50, dx: float = 1.0):
+    def __init__(self, nx: int = 200, ny: int = 50, dx: float = 1.0, *,
+                 nz: Optional[int] = None, dim: Optional[int] = None,
+                 backend: str = "openmp", fallback: Optional[str] = None,
+                 threads: Optional[int] = None):
         """Create a new simulation domain.
 
         Parameters
@@ -56,7 +59,17 @@ class Simulation:
             Lattice height (number of rows).
         dx : float
             Lattice spacing (default 1.0 in lattice units).
+        nz, dim : int, optional
+            3D depth and dimension; see ``pysoftflow.backends``. ``dim=2``
+            (the default) is the v2.x behaviour; 3D is not in this build yet.
+        backend, fallback, threads :
+            Where to run: ``"openmp"`` (default) or ``"serial"``; ``"gpu"``
+            is planned. See ``SoftFlowSimulation.backend``.
         """
+        from .backends import resolve_dimension, resolve_backend, apply_backend
+        self.dim = resolve_dimension(dim, nz)
+        self.backend = resolve_backend(backend, fallback)
+        apply_backend(self.backend, threads)
         self._params = _sc.SimulationParams()
         self._params.nx = nx
         self._params.ny = ny

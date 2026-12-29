@@ -39,6 +39,11 @@
 #include "../src/io/output_config.h"
 #include "../src/io/profiler.h"
 #include "../src/io/fluid_probe_writer.h"
+#include "../src/nd/mode.h"
+#include <softflow/build_info.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "../src/io/global_stats_writer.h"
 #include "../src/engine/simulation.h"
 
@@ -1345,4 +1350,40 @@ PYBIND11_MODULE(softflow_core, m) {
              py::arg("sizes"),
              py::arg("max_per_step") = 4,
              py::arg("attempts_per_event") = 32);
+
+    // ── v3.0 groundwork: build facts, backends, threads ─────────────
+    // Read-only information and the OpenMP thread count; nothing here
+    // changes what a simulation computes.
+    m.def("build_info", []() {
+        py::dict d;
+        d["version"] = build_info::version;
+        d["git_sha"] = build_info::git_sha;
+        d["build_type"] = build_info::build_type;
+        d["compiler"] = std::string(build_info::compiler_id) + " " + build_info::compiler_ver;
+        d["cxx_flags"] = build_info::cxx_flags;
+        d["openmp"] = build_info::openmp;
+        // From the core library's flags (this file may be compiled without them).
+        const std::string flags = build_info::cxx_flags;
+        d["fast_math"] = flags.find("-ffast-math") != std::string::npos ||
+                         flags.find("/fp:fast") != std::string::npos;
+        d["system"] = std::string(build_info::system_name) + "-" + build_info::system_proc;
+        return d;
+    }, "Facts about this build of the C++ core (compiler, flags, OpenMP).");
+    m.def("compiled_backends", &nd::compiledBackends,
+          "Compute backends compiled into this build, preferred first.");
+    m.def("supported_dimensions", &nd::supportedDimensions,
+          "Simulation dimensions this build can run.");
+    m.def("set_num_threads", [](int n) {
+        if (n < 1) throw py::value_error("set_num_threads: n must be at least 1");
+#ifdef _OPENMP
+        omp_set_num_threads(n);
+#endif
+    }, py::arg("n"), "Set the number of OpenMP threads (no effect without OpenMP).");
+    m.def("max_threads", []() {
+#ifdef _OPENMP
+        return omp_get_max_threads();
+#else
+        return 1;
+#endif
+    }, "OpenMP threads the next parallel region will use (1 without OpenMP).");
 }
