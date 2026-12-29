@@ -33,11 +33,19 @@ class NotAvailableIn3D(NotImplementedError):
 
 # Which stage of the SoftFlow 3D plan brings each missing feature.
 _STAGES = {
-    "particles": "3D particles so far are rigid spheres placed one by one with "
-                 "particle(); random insertion, capsules (stage 3) and red cells "
-                 "(stage 4) come later in the SoftFlow 3D plan",
-    "capsules": "deformable capsules in 3D arrive in stage 3 of the SoftFlow 3D plan; "
-                "3D runs take rigid spheres (particle_type(..., is_rigid=True)) now",
+    "particles": "3D particles so far are rigid spheres and deformable capsules placed "
+                 "one by one with particle(); random insertion and red cells come in "
+                 "stage 4 of the SoftFlow 3D plan",
+    "capsules": "3D capsules take shape='sphere' or 'ellipsoid', or particle_type(mesh='file.obj'); "
+                "red-cell shapes come in stage 4 of the SoftFlow 3D plan",
+    "membrane_law": "3D capsules have the neo-Hookean and Skalak laws so far: use "
+                    "model='neo_hookean' or model='skalak' (Hookean springs and WLC "
+                    "are 2D only; the WLC-based red cell comes in stage 4 of the SoftFlow 3D plan)",
+    "viscosity_contrast": "an inner fluid of other viscosity is not in 3D yet (planned with the "
+                          "red cells in stage 4 of the SoftFlow 3D plan); 3D capsules have "
+                          "viscosity_ratio=1",
+    "capsule_density": "3D capsules are neutrally buoyant so far (density=1); heavy capsules "
+                       "come with the 3D contact forces in stage 4 of the SoftFlow 3D plan",
     "contact": "3D contact, lubrication and adhesion arrive in stage 4 of the SoftFlow 3D plan",
     "ibm": "the 3D immersed boundary arrives with rigid spheres in stage 2 of the SoftFlow 3D plan",
     "scalar": "3D scalar transport (D3Q7) is planned after stage 4 of the SoftFlow 3D plan",
@@ -47,7 +55,8 @@ _STAGES = {
     "gravity": "density-weighted gravity is not in the 3D fluid yet; for a uniform "
                "driving force use body_force(fx, fy, fz)",
     "checkpoint": "3D checkpoints arrive with the MPI work in stage 6 of the SoftFlow 3D plan",
-    "analysis": "this analysis works on capsules, which arrive in 3D in stages 2 to 4",
+    "analysis": "this analysis works on 2D capsules; for 3D capsules use capsule_deformation(), "
+                "capsule_vertices() and capsule_volumes()",
     "mrt": "MRT for D3Q19 comes after stage 1; in 3D use collision='trt', which puts "
            "walls at the same place for every tau",
     "pressure_inlet": "a density (pressure) inlet is not in the 3D fluid yet; use "
@@ -55,6 +64,18 @@ _STAGES = {
     "data_output": "3D data files come with particles; for the fluid use "
                    "output('vtk', ...) or fluid_velocity() and fluid_density()",
 }
+
+
+def icosphere_level(radius: float, num_nodes=None) -> int:
+    """Icosphere refinement for a capsule: edges of about one lattice unit,
+    or the level whose vertex count (10 4^l + 2) is nearest num_nodes."""
+    if num_nodes is not None:
+        counts = [10 * 4 ** l + 2 for l in range(8)]
+        return int(np.argmin([abs(c - int(num_nodes)) for c in counts]))
+    level = 0
+    while 1.0515 * float(radius) / 2 ** level > 1.0 and level < 7:   # level-l edge ~ 1.05 R / 2^l
+        level += 1
+    return level
 
 
 def two_d_only(feature: str):
@@ -207,6 +228,7 @@ class Fluid3DView:
     def __init__(self, fl, shape, pad):
         self.fl, self.shape, self.pad = fl, shape, pad   # shape (nz, ny, nx), pad (pz, py, px)
         self.spheres = None                              # SphereSuspension when there are particles
+        self.order = []                                  # ("s" | "c", index) per particle()
         nz, ny, nx = shape
         pz, py, px = pad
         self.inner = (slice(pz, nz - pz), slice(py, ny - py), slice(px, nx - px))
@@ -254,6 +276,71 @@ class Fluid3DView:
         if what == "center":
             out += np.array(self.pad[::-1], dtype=float)
         return out
+
+    def capsule_vertices(self, i: int) -> np.ndarray:
+        x = np.array(self.spheres.capsule(i).positions, dtype=float).reshape(-1, 3)
+        return x + np.array(self.pad[::-1], dtype=float)
+
+    def capsule_velocity(self, i: int) -> np.ndarray:
+        """Mean velocity of capsule i's vertices (they move with the fluid)."""
+        x = self.spheres.capsule(i).positions
+        return np.array([self.spheres.interpolateVelocity(v) for v in x], dtype=float).mean(axis=0)
+
+    def particle_array(self, what: str) -> np.ndarray:
+        """Per particle (spheres and capsules in the order placed), shape (N, 3)."""
+        out = []
+        for kind, i in self.order:
+            if kind == "s":
+                v = np.array(getattr(self.spheres.sphere(i), what), dtype=float)
+                out.append(v + np.array(self.pad[::-1], dtype=float) if what == "center" else v)
+            elif what == "center":
+                out.append(np.array(self.spheres.capsule(i).centroid(), dtype=float)
+                           + np.array(self.pad[::-1], dtype=float))
+            elif what == "velocity":
+                out.append(self.capsule_velocity(i))
+            elif what == "force":     # a free capsule: the fluid force balances the membrane, net zero
+                out.append(np.zeros(3))
+            else:                     # omega: the vertices' mean rotation about the centroid
+                x = self.capsule_vertices(i) - out_c(self, i)
+                u = np.array([self.spheres.interpolateVelocity(v) for v in self.spheres.capsule(i).positions])
+                L = np.cross(x, u).sum(axis=0)
+                I = (x * x).sum() * np.eye(3) - x.T @ x
+                out.append(np.linalg.solve(I, L))
+        return np.array(out, dtype=float).reshape(-1, 3)
+
+    def write_capsules_vtp(self, path):
+        """Capsule surfaces as VTK PolyData triangles, with a capsule id per vertex."""
+        from ._lbfluid import _encode
+        pts, tris, ids, off = [], [], [], 0
+        for i in range(self.spheres.numCapsules()):
+            x = self.capsule_vertices(i)
+            f = np.array(self.spheres.capsule(i).faces, dtype="<i8").reshape(-1, 3)
+            pts.append(x)
+            tris.append(f + off)
+            ids.append(np.full(len(x), float(i)))
+            off += len(x)
+        x = np.concatenate(pts) if pts else np.zeros((0, 3))
+        f = np.concatenate(tris) if tris else np.zeros((0, 3), dtype="<i8")
+        cid = np.concatenate(ids) if ids else np.zeros(0)
+        lines = ['<?xml version="1.0"?>',
+                 '<VTKFile type="PolyData" version="1.0" byte_order="LittleEndian" header_type="UInt64">',
+                 '  <PolyData>',
+                 f'    <Piece NumberOfPoints="{len(x)}" NumberOfPolys="{len(f)}">',
+                 '      <PointData Scalars="capsule">',
+                 f'        <DataArray type="Float64" Name="capsule" NumberOfComponents="1" '
+                 f'format="binary">{_encode(cid)}</DataArray>',
+                 '      </PointData>', '      <Points>',
+                 f'        <DataArray type="Float64" NumberOfComponents="3" format="binary">{_encode(x)}</DataArray>',
+                 '      </Points>', '      <Polys>',
+                 f'        <DataArray type="Int64" Name="connectivity" format="binary">'
+                 f'{_encode(f.reshape(-1).astype("<i8"))}</DataArray>',
+                 f'        <DataArray type="Int64" Name="offsets" format="binary">'
+                 f'{_encode(np.arange(3, 3 * len(f) + 1, 3, dtype="<i8"))}</DataArray>',
+                 '      </Polys>', '    </Piece>', '  </PolyData>', '</VTKFile>', '']
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("\n".join(lines))
+        return path
 
     def write_spheres_vtp(self, path):
         """Sphere centres as VTK PolyData points with radius, velocity and force."""
@@ -332,7 +419,7 @@ def build(sim):
     if mask is not None:
         fl.solid(mask[view.inner])
     core = fl.core   # build the C++ object and set the initial state now
-    specs = [sp for sp in sim._particle_specs if sp.get("mode") == "sphere3d"]
+    specs = [sp for sp in sim._particle_specs if sp.get("mode") in ("sphere3d", "capsule3d")]
     if specs:
         import softflow_core as sc
         sp = sc.SphereParams()
@@ -343,15 +430,48 @@ def build(sim):
         off = np.array(pad[::-1], dtype=float)      # user grid -> lattice: subtract wall layers
         for spec in specs:
             t = sim._particle_types[spec["type_name"]]
+            if spec["mode"] == "capsule3d":
+                view.order.append(("c", sus.addCapsule(capsule_mesh(sc, t, spec, off), membrane_params(sc, t))))
+                continue
             s = sc.RigidSphere()
             s.center = list(np.array(spec["center"]) - off)
             s.radius = spec["radius"]
             s.velocity = list(spec["velocity"])
             s.density = t["density"]
             s.fixed = spec["fixed"]
-            sus.addSphere(s)
+            view.order.append(("s", sus.addSphere(s)))
         view.spheres = sus
     return view
+
+
+def out_c(view, i):
+    return np.array(view.spheres.capsule(i).centroid(), dtype=float) + np.array(view.pad[::-1], dtype=float)
+
+
+def capsule_mesh(sc, t, spec, off):
+    """The rest mesh of one capsule in lattice coordinates."""
+    c = list(np.array(spec["center"]) - off)
+    R = spec["radius"]
+    if t["mesh"] is not None:
+        m = sc.TriMesh.readObj(t["mesh"])
+        x = np.array(m.x, dtype=float)
+        x -= x.mean(axis=0)
+        x *= R / np.sqrt((x * x).sum(axis=1)).max()   # scale: farthest vertex at radius
+        m.x = [list(v + np.array(c)) for v in x]
+        return m
+    a = t["axes"]
+    if a == (1.0, 1.0, 1.0):
+        return sc.TriMesh.icosphere(spec["level"], R, c)
+    # equal volume to the sphere of the given radius
+    s = R / (a[0] * a[1] * a[2]) ** (1.0 / 3.0)
+    return sc.TriMesh.ellipsoid(spec["level"], [s * a[0], s * a[1], s * a[2]], c)
+
+
+def membrane_params(sc, t):
+    p = sc.MembraneParams3D()
+    p.law = sc.MembraneLaw3D.NEO_HOOKEAN if t["law"] == "neo_hookean" else sc.MembraneLaw3D.SKALAK
+    p.Gs, p.C, p.kb, p.kA, p.kV = t["Gs"], t["C"], t["kb"], t["kA"], t["kV"]
+    return p
 
 
 def write_outputs(sim, step: int) -> None:
@@ -360,7 +480,10 @@ def write_outputs(sim, step: int) -> None:
             os.makedirs(out["directory"], exist_ok=True)
             sim._fluid3d.write_vti(os.path.join(out["directory"], f"fluid_{step:08d}.vti"))
             if sim._fluid3d.spheres is not None:
-                sim._fluid3d.write_spheres_vtp(os.path.join(out["directory"], f"spheres_{step:08d}.vtp"))
+                if sim._fluid3d.spheres.numSpheres():
+                    sim._fluid3d.write_spheres_vtp(os.path.join(out["directory"], f"spheres_{step:08d}.vtp"))
+                if sim._fluid3d.spheres.numCapsules():
+                    sim._fluid3d.write_capsules_vtp(os.path.join(out["directory"], f"capsules_{step:08d}.vtp"))
 
 
 def thermo_header() -> str:
@@ -414,6 +537,9 @@ def info_lines(sim) -> list:
     n = sum(1 for sp in sim._particle_specs if sp.get("mode") == "sphere3d")
     if n:
         lines.append(f"  Rigid spheres: {n}")
+    n = sum(1 for sp in sim._particle_specs if sp.get("mode") == "capsule3d")
+    if n:
+        lines.append(f"  Capsules: {n}")
     return lines
 
 

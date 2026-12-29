@@ -1,5 +1,32 @@
 # Changelog
 
+## v3.0 stage 3 (unreleased): 3D deformable capsules
+
+**No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
+strict build); stage 1 and 2 3D results unchanged too.
+
+### Added
+- **Deformable capsules in 3D on the shared commands**: `particle_type(name,
+  model="neo_hookean" | "skalak", G_s=, C_skalak=, k_bend=, k_area=,
+  k_perimeter=, shape="sphere" | "ellipsoid", aspect_ratio=, mesh="file.obj")`
+  and `particle(name, center=(x, y, z), radius, num_nodes=)`; results
+  `capsule_deformation(plane)`, `capsule_vertices(i)`, `capsule_faces(i)`,
+  `capsule_volumes()`; `particle_positions()`, `particle_velocities()` and
+  `particle_angular_velocities()` cover capsules; VTK output writes
+  `capsules_*.vtp` surfaces. `Simulation(dim=3).add_capsule(...)`.
+- C++ `nd::TriMesh` (icosphere, ellipsoid, OBJ), `nd::Membrane3D` (linear
+  FEM neo-Hookean and Skalak laws via metric invariants, dihedral bending,
+  area and volume penalties, Taylor parameter from the volume's second
+  moment), `SphereSuspension::addCapsule`; capsules and rigid spheres mix.
+- Tests `test_v30_membrane3d` (exact gradients, inflation against the
+  analytic tension, meshes, ellipsoid D) and `test_v30_capsules` (Laplace
+  jump, small-Ca shear against D = 25 Ca / 12 with radius extrapolation,
+  Skalak C = 10 ratio); docs/3d/stage3.md.
+
+### Corrected
+- The 3D plan's small-Ca target "D = 25 Ca / 4" holds for Ca built with
+  E_s = 3 G_s; with SoftFlow's Ca = mu gamma R / G_s it is D = 25 Ca / 12.
+
 ## v3.0 stage 2 (unreleased): 3D immersed boundary and rigid spheres
 
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the

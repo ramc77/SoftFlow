@@ -102,6 +102,7 @@ class Simulation:
                 raise not_in_3d("quasi2d", "quasi2d")
             from .setup import SoftFlowSimulation
             self._s3 = SoftFlowSimulation().domain(nx, ny, nz, dim=3, lattice=lattice)
+            self._capsule_types = {}
             self._s3.backend(self.backend, threads=threads)
             self._b3 = {"x": "inlet_outlet", "y": "periodic", "z": "periodic"}
             self._fluid3 = {}
@@ -698,6 +699,40 @@ class Simulation:
             self._s3.particle_type(name, is_rigid=True, density=density)
         self._s3.particle(name, center=center, radius=radius, velocity=velocity, fixed=fixed)
         return self
+
+    def add_capsule(self, center, radius: float, *, model: str = "neo_hookean", G_s: float = 0.01,
+                    C_skalak: float = 1.0, k_bend: float = 0.0, k_area: float = 0.0,
+                    k_perimeter: float = 0.0, shape: str = "sphere", aspect_ratio=1.0,
+                    mesh=None, num_nodes=None) -> "Simulation":
+        """3D: a deformable capsule, a triangulated membrane (neo-Hookean or
+        Skalak) coupled to the fluid by the immersed boundary. ``k_bend`` is
+        the bending modulus, ``k_area`` holds the enclosed volume and
+        ``k_perimeter`` the surface area (the 3D counterparts of the 2D
+        area and perimeter). See ``SoftFlowSimulation.particle_type``. In 2D
+        a capsule is ``add_single_capsule``."""
+        if self.dim != 3:
+            raise ValueError("add_capsule() is for 3D; in 2D use add_single_capsule()")
+        key = (model, float(G_s), float(C_skalak), float(k_bend), float(k_area), float(k_perimeter),
+               shape, repr(aspect_ratio), mesh)
+        name = self._capsule_types.get(key)
+        if name is None:
+            name = f"_capsule{len(self._capsule_types)}"
+            self._s3.particle_type(name, model=model, G_s=G_s, C_skalak=C_skalak, k_bend=k_bend,
+                                   k_area=k_area, k_perimeter=k_perimeter, shape=shape,
+                                   aspect_ratio=aspect_ratio, mesh=mesh)
+            self._capsule_types[key] = name
+        self._s3.particle(name, center=center, radius=radius, num_nodes=num_nodes)
+        return self
+
+    def capsule_deformation(self, plane: str = "xy") -> np.ndarray:
+        """3D: Taylor deformation and inclination of each capsule, shape (N, 2)."""
+        self._ensure_initialized()
+        return self._s3.capsule_deformation(plane)
+
+    def capsule_volumes(self) -> np.ndarray:
+        """3D: enclosed volume of each capsule over its rest volume."""
+        self._ensure_initialized()
+        return self._s3.capsule_volumes()
 
     def set_gravity(self, gx: float = 0.0, gy: float = 0.0, gz: float = 0.0) -> "Simulation":
         """3D: gravity on the spheres, (rho_p - rho_f) V_p g."""

@@ -164,7 +164,7 @@ def test_write_vtk_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("call", [
-    lambda s: s.particle_type("cap", model="skalak"),   # capsules: stage 3
+    lambda s: s.particle_type("cap"),                    # Hookean springs: 2D only
     lambda s: s.quasi2d(gap=4.0),
     lambda s: s.lubrication(),
     lambda s: s.scalar_transport(),
@@ -270,11 +270,104 @@ def test_simulation_facade_spheres():
         Simulation(nx=16, ny=16).add_sphere((1, 2, 3), 2.0)
 
 
-def test_capsules_in_3d_name_stage_3():
+# ── stage 3: deformable capsules on the same commands ──────────────────────
+
+def test_capsule_options_not_in_3d_name_the_stage():
     s = SoftFlowSimulation().domain(16, 16, 16, dim=3)
-    with pytest.raises(NotAvailableIn3D, match="stage 3"):
-        s.particle_type("cap", model="skalak", G_s=0.01)
+    for kw in ({"model": "wlc"}, {"model": "hookean"}, {"model": "skalak", "viscosity_ratio": 5.0},
+               {"model": "neo_hookean", "density": 1.1}):
+        with pytest.raises(NotAvailableIn3D, match="stage 4"):
+            s.particle_type("cap", **kw)
     with pytest.raises(NotAvailableIn3D):
         s.gravity(0, -1e-6)                       # gravity on the fluid: not yet in 3D
+    s.particle_type("cap", model="neo_hookean", G_s=0.01)
+    with pytest.raises(ValueError, match="fluid velocity"):
+        s.particle("cap", center=(8, 8, 8), radius=4, velocity=(1e-3, 0, 0))
     with pytest.raises(ValueError):
         SoftFlowSimulation().domain(16, 16).particle_type("c").particle("c", (5, 5), fixed=True)
+    with pytest.raises(ValueError):
+        SoftFlowSimulation().domain(16, 16).particle_type("c", mesh="x.obj")
+
+
+def test_icosphere_level_from_radius_and_num_nodes():
+    from pysoftflow._dim3 import icosphere_level
+    assert [icosphere_level(r) for r in (0.9, 2, 4, 6, 9, 12, 20)] == [0, 2, 3, 3, 4, 4, 5]
+    assert icosphere_level(6, num_nodes=600) == 3 and icosphere_level(6, num_nodes=2000) == 4
+
+
+def capsule_in_shear(**type_kw):
+    s = SoftFlowSimulation().domain(24, 26, 24, dim=3)       # y walls: rows 0 and 25, gap 24
+    s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s.moving_wall(top_velocity=0.012, bottom_velocity=-0.012)   # shear rate 1e-3
+    s.particle_type("cap", **type_kw)
+    s.particle("cap", center=(12, 12.5, 12), radius=4)
+    return s
+
+
+def test_capsule_deforms_in_shear_and_keeps_its_volume(tmp_path):
+    # Ca = mu gamma R / G_s = (1/6) 1e-3 4 / 0.0133 = 0.05
+    s = capsule_in_shear(model="neo_hookean", G_s=1.0 / 75.0)
+    s.output("vtk", directory=str(tmp_path), interval=600)
+    s.run(1200)
+    D, angle = s.capsule_deformation("xy")[0]
+    assert 0.08 < D < 0.16                          # 25 Ca / 12 = 0.10, larger at radius 4
+    assert 0.18 * np.pi < angle < 0.25 * np.pi      # leans into the flow
+    assert abs(s.capsule_volumes()[0] - 1.0) < 2e-3
+    assert np.allclose(s.particle_positions()[0], [12, 12.5, 12], atol=0.05)
+    v = s.particle_velocities()[0]
+    assert np.all(np.abs(v) < 1e-4)                 # at the centre of the shear: at rest
+    assert np.allclose(s.particle_forces(), 0.0)
+    w = s.particle_angular_velocities()[0]
+    assert w[2] < 0                                 # tank-treads with the vorticity, -gamma/2
+    x = s.capsule_vertices(0)
+    assert x.shape == (642, 3) and s.capsule_faces(0).shape == (1280, 3)
+    root = ET.parse(str(tmp_path / "capsules_00001200.vtp")).getroot()
+    assert root.get("type") == "PolyData"
+    piece = next(root.iter("Piece"))
+    assert piece.get("NumberOfPoints") == "642" and piece.get("NumberOfPolys") == "1280"
+    assert "Capsules: 1" in s.info()
+
+
+def test_skalak_area_penalty_and_mixing_with_spheres():
+    s = capsule_in_shear(model="skalak", G_s=1.0 / 75.0, C_skalak=10.0, k_perimeter=0.1, k_area=0.1)
+    s.particle_type("bead", is_rigid=True, density=1.0)
+    s.particle("bead", center=(5, 12.5, 5), radius=2.5)
+    s.run(600)
+    assert s.particle_positions().shape == (2, 3)             # capsule then sphere, as placed
+    assert s.capsule_deformation().shape == (1, 2)
+    assert 0.0 < s.capsule_deformation()[0, 0] < 0.16
+    assert abs(s.capsule_volumes()[0] - 1.0) < 2e-3
+
+
+def test_ellipsoid_and_obj_mesh_capsules(tmp_path):
+    s = SoftFlowSimulation().domain(24, 24, 24, dim=3)
+    s.boundary(x="periodic", y="periodic", z="periodic").fluid(tau=1.0)
+    s.particle_type("egg", model="neo_hookean", G_s=0.01, shape="ellipsoid", aspect_ratio=1.5)
+    s.particle("egg", center=(11.5, 11.5, 11.5), radius=4)
+    s.initialize()
+    D, angle = s.capsule_deformation("xy")[0]
+    assert D == pytest.approx(0.5 / 2.5, rel=2e-3) and abs(angle) < 1e-9   # 1.5:1:1 -> D = 0.2
+    # OBJ: a cube's 12 triangles, rest shape scaled to radius 4
+    obj = tmp_path / "cube.obj"
+    v = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+    f = [(1, 3, 4, 2), (5, 6, 8, 7), (1, 2, 6, 5), (3, 7, 8, 4), (1, 5, 7, 3), (2, 4, 8, 6)]
+    obj.write_text("".join(f"v {a} {b} {c}\n" for a, b, c in v) + "".join(f"f {a} {b} {c} {d}\n" for a, b, c, d in f))
+    t = SoftFlowSimulation().domain(24, 24, 24, dim=3)
+    t.boundary(x="periodic", y="periodic", z="periodic").fluid(tau=1.0)
+    t.particle_type("box", model="neo_hookean", G_s=0.01, mesh=str(obj))
+    t.particle("box", center=(11.5, 11.5, 11.5), radius=4)
+    t.run(5)
+    x = t.capsule_vertices(0)
+    assert x.shape == (8, 3)
+    assert np.allclose(np.sqrt(((x - x.mean(axis=0)) ** 2).sum(axis=1)), 4.0, atol=1e-3)
+
+
+def test_simulation_facade_capsules():
+    sim = Simulation(nx=20, ny=20, nz=20, dim=3)
+    sim.set_fluid(tau=1.0).set_periodic_x(1e-6)
+    sim.add_capsule((9.5, 9.5, 9.5), 3.0, G_s=0.02)
+    sim.add_capsule((9.5, 9.5, 2.0), 2.0, G_s=0.02)       # same type, reused
+    sim.run(100, progress=False)
+    assert sim.capsule_deformation().shape == (2, 2) and sim.capsule_volumes().shape == (2,)
+    with pytest.raises(ValueError):
+        Simulation(nx=16, ny=16).add_capsule((1, 2, 3), 2.0)

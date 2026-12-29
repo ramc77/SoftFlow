@@ -680,15 +680,53 @@ class SoftFlowSimulation:
     # 3. Particle types (extended with membrane models)
     # ══════════════════════════════════════════════════════════
 
-    def _particle_type_3d(self, name, is_rigid, density, shape, model):
+    def _particle_type_3d(self, name, is_rigid, density, shape, model, *, G_s=None, k_stretch=0.1,
+                          C_skalak=10.0, k_bend=0.0, k_area=0.0, k_perimeter=0.0,
+                          viscosity_ratio=1.0, aspect_ratio=1.0, mesh=None):
         if not is_rigid:
-            raise not_in_3d(f"particle_type({name!r}, model={model!r}): deformable capsules",
-                            "capsules")
+            return self._capsule_type_3d(name, density, shape, model, G_s, k_stretch, C_skalak, k_bend,
+                                         k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh)
+        if mesh is not None:
+            raise ValueError("mesh= is for deformable 3D capsules (is_rigid=False)")
         if shape not in ("circle", "sphere"):
             raise not_in_3d(f"particle_type(shape={shape!r})", "capsules")
         if not density >= 0.3:
             raise ValueError("a free 3D sphere needs density >= 0.3 (fluid density 1)")
         self._particle_types[name] = {"dim": 3, "rigid": True, "density": float(density)}
+        self._particle_type_ids[name] = self._next_type_id
+        self._next_type_id += 1
+        return self
+
+    def _capsule_type_3d(self, name, density, shape, model, G_s, k_stretch, C_skalak, k_bend,
+                         k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh):
+        if model not in ("neo_hookean", "skalak"):
+            raise not_in_3d(f"particle_type({name!r}, model={model!r})", "membrane_law")
+        if viscosity_ratio != 1.0:
+            raise not_in_3d("particle_type(viscosity_ratio != 1)", "viscosity_contrast")
+        if density != 1.0:
+            raise not_in_3d("particle_type(density != 1) for a 3D capsule", "capsule_density")
+        if shape not in ("circle", "sphere", "ellipse", "ellipsoid"):
+            raise ValueError(f"3D capsule shape {shape!r}: use 'sphere', 'ellipsoid' or mesh='file.obj'")
+        Gs = float(k_stretch if G_s is None else G_s)
+        for label, v in (("G_s", Gs), ("C_skalak", C_skalak), ("k_bend", k_bend),
+                         ("k_area", k_area), ("k_perimeter", k_perimeter)):
+            if not v >= 0.0:
+                raise ValueError(f"{label} must be >= 0")
+        if shape in ("ellipse", "ellipsoid"):
+            a = np.atleast_1d(np.asarray(aspect_ratio, dtype=float))
+            if a.size not in (1, 2) or not np.all(a > 0):
+                raise ValueError("a 3D ellipsoid needs aspect_ratio a (a:1:1) or (a, b) (a:b:1) > 0")
+            axes = (float(a[0]), float(a[1]) if a.size == 2 else 1.0, 1.0)
+        else:
+            axes = (1.0, 1.0, 1.0)
+        if mesh is not None and not os.path.isfile(str(mesh)):
+            raise ValueError(f"mesh file not found: {mesh!r}")
+        self._particle_types[name] = {
+            "dim": 3, "rigid": False, "law": model, "Gs": Gs, "C": float(C_skalak),
+            # dihedral bending: k_b = 2 kappa / sqrt(3) (Gompper & Kroll 1996)
+            "kb": 2.0 * float(k_bend) / np.sqrt(3.0), "k_bend": float(k_bend),
+            "kV": float(k_area), "kA": float(k_perimeter), "axes": axes,
+            "mesh": None if mesh is None else str(mesh)}
         self._particle_type_ids[name] = self._next_type_id
         self._next_type_id += 1
         return self
@@ -726,6 +764,7 @@ class SoftFlowSimulation:
         film_min: float = 0.02,
         faces: bool = True,
         plate_friction: float = 0.0,
+        mesh: Optional[str] = None,
     ) -> "SoftFlowSimulation":
         """Define a named particle (capsule) type with membrane properties.
 
@@ -815,7 +854,13 @@ class SoftFlowSimulation:
             mapping is configured.
         """
         if self._dim == 3:
-            return self._particle_type_3d(name, is_rigid, density, shape, model)
+            return self._particle_type_3d(name, is_rigid, density, shape, model, G_s=G_s,
+                                          k_stretch=k_stretch, C_skalak=C_skalak, k_bend=k_bend,
+                                          k_area=k_area, k_perimeter=k_perimeter,
+                                          viscosity_ratio=viscosity_ratio,
+                                          aspect_ratio=aspect_ratio, mesh=mesh)
+        if mesh is not None:
+            raise ValueError("particle_type(mesh=...) is for 3D capsules")
         if model not in _MEMBRANE_MODELS:
             raise ValueError(f"Unknown membrane model: {model!r}. "
                              f"Choose from {list(_MEMBRANE_MODELS.keys())}")
@@ -1918,8 +1963,13 @@ class SoftFlowSimulation:
             3D: hold the sphere at ``velocity`` (zero: at rest) and only
             measure the force and torque on it, e.g. for drag.
 
-        In 3D, ``center`` and ``velocity`` take three components and the type
-        must be a rigid sphere (``particle_type(..., is_rigid=True)``).
+        In 3D, ``center`` and ``velocity`` take three components. The type is
+        a rigid sphere (``particle_type(..., is_rigid=True)``) or a deformable
+        capsule (``model="neo_hookean"`` or ``"skalak"``): a capsule is an
+        icosphere (or ellipsoid, or the type's ``mesh`` scaled by ``radius``)
+        with edges of about one lattice unit; ``num_nodes`` picks the
+        icosphere with the nearest vertex count (12, 42, 162, 642, 2562,
+        10242, ...). A capsule starts at the fluid velocity.
         """
         if self._dim == 3:
             if type_name not in self._particle_types:
@@ -1927,6 +1977,15 @@ class SoftFlowSimulation:
             c = _dim3.as_vec3(center, "particle center")
             if len(tuple(center)) != 3:
                 raise ValueError("a 3D particle center needs (x, y, z)")
+            if not self._particle_types[type_name]["rigid"]:
+                if fixed or any(v != 0.0 for v in _dim3.as_vec3(velocity, "particle velocity")):
+                    raise ValueError("a 3D capsule starts at the fluid velocity: no velocity= or fixed=")
+                if not radius > 0:
+                    raise ValueError("particle radius must be > 0")
+                self._particle_specs.append({"mode": "capsule3d", "type_name": type_name, "center": c,
+                                             "radius": float(radius),
+                                             "level": _dim3.icosphere_level(radius, num_nodes)})
+                return self
             self._particle_specs.append({"mode": "sphere3d", "type_name": type_name, "center": c,
                                          "radius": float(radius),
                                          "velocity": _dim3.as_vec3(velocity, "particle velocity"),
@@ -3066,7 +3125,7 @@ class SoftFlowSimulation:
         """Particle centres, shape (N, 2) in 2D and (N, 3) in 3D."""
         self._ensure_ready()
         if self._dim == 3:
-            return self._fluid3d.sphere_array("center")
+            return self._fluid3d.particle_array("center")
         cs = self._core.capsules()
         out = np.empty((cs.numCapsules(), 2))
         for i in range(cs.numCapsules()):
@@ -3075,25 +3134,62 @@ class SoftFlowSimulation:
         return out
 
     def particle_velocities(self) -> np.ndarray:
-        """3D: sphere velocities, shape (N, 3)."""
+        """3D: particle velocities, shape (N, 3), in the order placed; for a
+        capsule the mean velocity of its vertices."""
         self._ensure_ready()
         if self._dim != 3:
             raise ValueError("particle_velocities() is for 3D runs so far")
-        return self._fluid3d.sphere_array("velocity")
+        return self._fluid3d.particle_array("velocity")
 
     def particle_forces(self) -> np.ndarray:
-        """3D: hydrodynamic force on each sphere at the last step, shape (N, 3)."""
+        """3D: hydrodynamic force on each particle at the last step, shape (N, 3);
+        zero for a free capsule, whose membrane balances it."""
         self._ensure_ready()
         if self._dim != 3:
             raise ValueError("particle_forces() is for 3D runs so far")
-        return self._fluid3d.sphere_array("force")
+        return self._fluid3d.particle_array("force")
+
+    def _capsule_indices(self):
+        self._ensure_ready()
+        if self._dim != 3:
+            raise ValueError("capsule_deformation(), capsule_vertices() and capsule_volumes() are for "
+                             "3D capsules; in 2D use taylor_deformation() and capsule_shape()")
+        return [i for kind, i in self._fluid3d.order if kind == "c"]
+
+    def capsule_deformation(self, plane: str = "xy") -> np.ndarray:
+        """3D: Taylor deformation D = (L - B) / (L + B) of each capsule in a plane
+        through its centroid, and the inclination of its long axis to the first
+        axis of the plane (radians), shape (N, 2). L and B come from the second
+        moment of the enclosed volume, as for an ellipsoid of the same inertia
+        (Ramanujan & Pozrikidis 1998); ``plane`` is "xy", "xz" or "yz"."""
+        axes = {"xy": (0, 1), "xz": (0, 2), "yz": (1, 2)}
+        if plane not in axes:
+            raise ValueError("plane must be 'xy', 'xz' or 'yz'")
+        a, b = axes[plane]
+        out = [self._fluid3d.spheres.capsule(i).taylorD(a, b) for i in self._capsule_indices()]
+        return np.array(out, dtype=float).reshape(-1, 2)
+
+    def capsule_vertices(self, i: int = 0) -> np.ndarray:
+        """3D: vertex positions of capsule i (counted among capsules), shape (n, 3)."""
+        idx = self._capsule_indices()
+        return self._fluid3d.capsule_vertices(idx[i])
+
+    def capsule_faces(self, i: int = 0) -> np.ndarray:
+        """3D: triangles of capsule i as vertex indices, shape (m, 3)."""
+        idx = self._capsule_indices()
+        return np.array(self._fluid3d.spheres.capsule(idx[i]).faces, dtype=int).reshape(-1, 3)
+
+    def capsule_volumes(self) -> np.ndarray:
+        """3D: enclosed volume of each capsule divided by its rest volume."""
+        c = self._fluid3d.spheres.capsule if self._dim == 3 else None
+        return np.array([c(i).volume() / c(i).referenceVolume() for i in self._capsule_indices()])
 
     def particle_angular_velocities(self) -> np.ndarray:
         """3D: sphere angular velocities, shape (N, 3)."""
         self._ensure_ready()
         if self._dim != 3:
             raise ValueError("particle_angular_velocities() is for 3D runs so far")
-        return self._fluid3d.sphere_array("omega")
+        return self._fluid3d.particle_array("omega")
 
     def shear_rate(self) -> np.ndarray:
         """3D: local shear rate sqrt(2 S:S), shape (nz, ny, nx)."""
@@ -3312,7 +3408,7 @@ class SoftFlowSimulation:
         checks = [
             (any(not (isinstance(t, dict) and t.get("dim") == 3) for t in self._particle_types.values()),
              "particle_type() set before domain(..., dim=3)", "particles"),
-            (any(sp.get("mode") != "sphere3d" for sp in self._particle_specs),
+            (any(sp.get("mode") not in ("sphere3d", "capsule3d") for sp in self._particle_specs),
              "particle() or generate() set before domain(..., dim=3)", "particles"),
             (self._gravity != (0.0, 0.0), "gravity()", "gravity"),
             (self._quasi2d, "quasi2d()", "quasi2d"),

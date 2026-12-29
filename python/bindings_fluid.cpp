@@ -95,7 +95,63 @@ void bindSpheres(py::module_& m, const char* name) {
         .def("markerRadius", &S::markerRadius, py::arg("i"))
         .def("step", &S::step, py::call_guard<py::gil_scoped_release>())
         .def("run", &S::run, py::arg("steps"), py::call_guard<py::gil_scoped_release>())
-        .def("interpolateVelocity", &S::interpolateVelocity, py::arg("x"));
+        .def("interpolateVelocity", &S::interpolateVelocity, py::arg("x"))
+        .def("addCapsule", &S::addCapsule, py::arg("mesh"), py::arg("params"))
+        .def("capsule", py::overload_cast<int>(&S::capsule), py::arg("i"), py::return_value_policy::reference_internal)
+        .def("numCapsules", &S::numCapsules);
+}
+
+void bindMembranes(py::module_& m) {
+    py::enum_<MembraneLaw3D>(m, "MembraneLaw3D")
+        .value("NEO_HOOKEAN", MembraneLaw3D::NEO_HOOKEAN)
+        .value("SKALAK", MembraneLaw3D::SKALAK);
+    py::class_<MembraneParams3D>(m, "MembraneParams3D")
+        .def(py::init<>())
+        .def_readwrite("law", &MembraneParams3D::law)
+        .def_readwrite("Gs", &MembraneParams3D::Gs)
+        .def_readwrite("C", &MembraneParams3D::C)
+        .def_readwrite("kb", &MembraneParams3D::kb)
+        .def_readwrite("kA", &MembraneParams3D::kA)
+        .def_readwrite("kV", &MembraneParams3D::kV);
+    py::class_<TriMesh>(m, "TriMesh")
+        .def(py::init<>())
+        .def_readwrite("x", &TriMesh::x)
+        .def_readwrite("f", &TriMesh::f)
+        .def_static("icosphere", &TriMesh::icosphere, py::arg("level"), py::arg("radius"),
+                    py::arg("center") = V3{0.0, 0.0, 0.0})
+        .def_static("ellipsoid", &TriMesh::ellipsoid, py::arg("level"), py::arg("semi_axes"),
+                    py::arg("center") = V3{0.0, 0.0, 0.0})
+        .def_static("readObj", &TriMesh::readObj, py::arg("path"))
+        .def("orientOutward", &TriMesh::orientOutward)
+        .def("volume", &TriMesh::volume)
+        .def("area", &TriMesh::area);
+    py::class_<Membrane3D>(m, "Membrane3D")
+        .def(py::init<const TriMesh&, const MembraneParams3D&>(), py::arg("reference"), py::arg("params"))
+        .def_property("positions", [](const Membrane3D& c) { return c.positions(); },
+                      [](Membrane3D& c, const std::vector<V3>& x) {
+                          if (x.size() != c.positions().size())
+                              throw std::invalid_argument("positions: wrong number of vertices");
+                          c.positions() = x;
+                      })
+        .def_property_readonly("faces", [](const Membrane3D& c) { return c.faces(); })
+        .def("numVertices", &Membrane3D::numVertices)
+        .def("forces", [](const Membrane3D& c) {
+            std::vector<V3> F;
+            const Real E = c.forces(F);
+            return py::make_tuple(E, F);
+        })
+        .def("energy", &Membrane3D::energy)
+        .def("volume", &Membrane3D::volume)
+        .def("area", &Membrane3D::area)
+        .def("centroid", &Membrane3D::centroid)
+        .def("secondMoment", &Membrane3D::secondMoment)
+        .def("taylorD", [](const Membrane3D& c, int i, int j) {
+            Real a = 0.0;
+            const Real D = c.taylorD(i, j, &a);
+            return py::make_tuple(D, a);
+        }, py::arg("i") = 0, py::arg("j") = 1)
+        .def("referenceVolume", &Membrane3D::referenceVolume)
+        .def("referenceArea", &Membrane3D::referenceArea);
 }
 
 }  // namespace
@@ -150,6 +206,7 @@ void bind_lbfluid(py::module_& m) {
     bindFluid<D2Q9Lattice>(m, "LBFluid_D2Q9");
     bindFluid<D3Q19Lattice>(m, "LBFluid_D3Q19");
     bindFluid<D3Q27Lattice>(m, "LBFluid_D3Q27");
+    bindMembranes(m);
     bindSpheres<D2Q9Lattice>(m, "SphereSuspension_D2Q9");
     bindSpheres<D3Q19Lattice>(m, "SphereSuspension_D3Q19");
     bindSpheres<D3Q27Lattice>(m, "SphereSuspension_D3Q27");
