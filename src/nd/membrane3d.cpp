@@ -1,0 +1,348 @@
+// SoftFlow 3.0 stage 3: triangulated membranes. See membrane3d.h.
+// References:
+//   Charrier, Shrivastava & Wu, J. Strain Anal. 24, 55 (1989)      linear FEM membranes
+//   Krueger, Varnik & Raabe, Comput. Math. Appl. 61, 3485 (2011)     FEM capsules with LBM-IBM
+//   Barthes-Biesel, Diaz & Dhenin, J. Fluid Mech. 460, 211 (2002)  neo-Hookean and Skalak laws
+//   Bridson, Marino & Fedkiw, SCA 2003                              dihedral-angle gradient
+//   Gompper & Kroll, J. Phys. I France 6, 1305 (1996)               k_b = 2 kappa / sqrt(3)
+#include "membrane3d.h"
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+
+namespace softflow::nd {
+
+namespace {
+
+inline V3 sub(const V3& a, const V3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+inline V3 add(const V3& a, const V3& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
+inline V3 mul(Real s, const V3& a) { return {s * a[0], s * a[1], s * a[2]}; }
+inline Real dot(const V3& a, const V3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+inline V3 cross(const V3& a, const V3& b) {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+inline Real norm(const V3& a) { return std::sqrt(dot(a, a)); }
+inline void addTo(V3& a, const V3& b, Real s = 1.0) { a[0] += s * b[0]; a[1] += s * b[1]; a[2] += s * b[2]; }
+
+}  // namespace
+
+// ── mesh ────────────────────────────────────────────────────────────────
+
+TriMesh TriMesh::icosphere(int level, Real radius, const V3& center) {
+    if (level < 0 || level > 7) throw std::invalid_argument("icosphere: level must be 0 to 7");
+    const Real t = (1.0 + std::sqrt(5.0)) / 2.0;
+    TriMesh m;
+    m.x = {{-1, t, 0}, {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t},
+           {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1}, {-t, 0, -1}, {-t, 0, 1}};
+    m.f = {{0, 11, 5}, {0, 5, 1}, {0, 1, 7}, {0, 7, 10}, {0, 10, 11}, {1, 5, 9}, {5, 11, 4},
+           {11, 10, 2}, {10, 7, 6}, {7, 1, 8}, {3, 9, 4}, {3, 4, 2}, {3, 2, 6}, {3, 6, 8},
+           {3, 8, 9}, {4, 9, 5}, {2, 4, 11}, {6, 2, 10}, {8, 6, 7}, {9, 8, 1}};
+    for (auto& v : m.x) v = mul(1.0 / norm(v), v);
+    for (int l = 0; l < level; ++l) {
+        std::map<std::pair<int, int>, int> mid;
+        auto midpoint = [&](int i, int j) {
+            const auto key = std::minmax(i, j);
+            auto it = mid.find(key);
+            if (it != mid.end()) return it->second;
+            V3 p = mul(0.5, add(m.x[static_cast<size_t>(i)], m.x[static_cast<size_t>(j)]));
+            p = mul(1.0 / norm(p), p);
+            m.x.push_back(p);
+            const int k = static_cast<int>(m.x.size()) - 1;
+            mid[key] = k;
+            return k;
+        };
+        std::vector<std::array<int, 3>> nf;
+        nf.reserve(m.f.size() * 4);
+        for (const auto& fc : m.f) {
+            const int a = midpoint(fc[0], fc[1]), b = midpoint(fc[1], fc[2]), c = midpoint(fc[2], fc[0]);
+            nf.push_back({fc[0], a, c});
+            nf.push_back({fc[1], b, a});
+            nf.push_back({fc[2], c, b});
+            nf.push_back({a, b, c});
+        }
+        m.f.swap(nf);
+    }
+    for (auto& v : m.x) v = add(center, mul(radius, v));
+    m.orientOutward();
+    return m;
+}
+
+TriMesh TriMesh::ellipsoid(int level, const V3& s, const V3& center) {
+    TriMesh m = icosphere(level, 1.0);
+    for (auto& v : m.x) v = {center[0] + s[0] * v[0], center[1] + s[1] * v[1], center[2] + s[2] * v[2]};
+    return m;
+}
+
+TriMesh TriMesh::readObj(const std::string& path) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error("readObj: cannot open " + path);
+    TriMesh m;
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ss(line);
+        std::string tag;
+        ss >> tag;
+        if (tag == "v") {
+            V3 v{};
+            ss >> v[0] >> v[1] >> v[2];
+            m.x.push_back(v);
+        } else if (tag == "f") {
+            std::vector<int> idx;
+            std::string tok;
+            while (ss >> tok) {
+                const int i = std::stoi(tok.substr(0, tok.find('/')));
+                idx.push_back(i > 0 ? i - 1 : static_cast<int>(m.x.size()) + i);
+            }
+            for (size_t k = 1; k + 1 < idx.size(); ++k) m.f.push_back({idx[0], idx[k], idx[k + 1]});
+        }
+    }
+    if (m.x.size() < 4 || m.f.size() < 4) throw std::runtime_error("readObj: not a closed mesh: " + path);
+    m.orientOutward();
+    return m;
+}
+
+Real TriMesh::volume() const {
+    Real v = 0.0;
+    for (const auto& fc : f)
+        v += dot(x[static_cast<size_t>(fc[0])], cross(x[static_cast<size_t>(fc[1])], x[static_cast<size_t>(fc[2])]));
+    return v / 6.0;
+}
+
+Real TriMesh::area() const {
+    Real a = 0.0;
+    for (const auto& fc : f) {
+        const V3& p = x[static_cast<size_t>(fc[0])];
+        a += 0.5 * norm(cross(sub(x[static_cast<size_t>(fc[1])], p), sub(x[static_cast<size_t>(fc[2])], p)));
+    }
+    return a;
+}
+
+void TriMesh::orientOutward() {
+    if (volume() < 0.0)
+        for (auto& fc : f) std::swap(fc[1], fc[2]);
+}
+
+// ── dihedral angle ──────────────────────────────────────────────────────
+
+Real dihedral(const V3& a, const V3& b, const V3& c, const V3& d, std::array<V3, 4>* g) {
+    const V3 e = sub(b, a);
+    const V3 nA = cross(e, sub(c, a));            // face (a, b, c)
+    const V3 nB = cross(sub(a, b), sub(d, b));    // face (b, a, d)
+    const Real le = norm(e), lA = norm(nA), lB = norm(nB);
+    const V3 uA = mul(1.0 / lA, nA), uB = mul(1.0 / lB, nB);
+    const Real cs = std::max(-1.0, std::min(1.0, dot(uA, uB)));
+    const Real sn = norm(cross(uA, uB));
+    const Real sign = dot(sub(d, a), nA) < 0.0 ? 1.0 : -1.0;   // convex: d below face A
+    const Real theta = std::atan2(sign * sn, cs);
+    if (g) {
+        // Moving c along its face normal by dz turns face A by dz / h_c about the
+        // edge; for a convex fold that flattens it, so dtheta/dc = -uA / h_c.
+        const Real hc = lA / le, hd = lB / le;
+        const V3 gc = mul(-1.0 / hc, uA), gd = mul(-1.0 / hd, uB);
+        const Real ac = dot(sub(c, a), e) / (le * le), ad = dot(sub(d, a), e) / (le * le);
+        V3 ga{0, 0, 0}, gb{0, 0, 0};
+        addTo(ga, gc, -(1.0 - ac));
+        addTo(ga, gd, -(1.0 - ad));
+        addTo(gb, gc, -ac);
+        addTo(gb, gd, -ad);
+        *g = {ga, gb, gc, gd};
+    }
+    return theta;
+}
+
+// ── membrane ────────────────────────────────────────────────────────────
+
+Membrane3D::Membrane3D(const TriMesh& ref, const MembraneParams3D& p) : p_(p) {
+    if (!(p.Gs >= 0.0) || p.kb < 0.0 || p.kA < 0.0 || p.kV < 0.0)
+        throw std::invalid_argument("Membrane3D: moduli must be >= 0");
+    build(ref);
+}
+
+void Membrane3D::build(const TriMesh& ref) {
+    x_ = ref.x;
+    f_ = ref.f;
+    Ginv_.resize(f_.size());
+    A0_.resize(f_.size());
+    for (size_t k = 0; k < f_.size(); ++k) {
+        const V3& x1 = x_[static_cast<size_t>(f_[k][0])];
+        const V3 E1 = sub(x_[static_cast<size_t>(f_[k][1])], x1), E2 = sub(x_[static_cast<size_t>(f_[k][2])], x1);
+        const Real G00 = dot(E1, E1), G01 = dot(E1, E2), G11 = dot(E2, E2);
+        const Real det = G00 * G11 - G01 * G01;
+        if (!(det > 0.0)) throw std::invalid_argument("Membrane3D: degenerate face in the reference mesh");
+        Ginv_[k] = {G11 / det, -G01 / det, G00 / det};
+        A0_[k] = 0.5 * std::sqrt(det);
+    }
+    // edges: directed a -> b with opposite c, matched with b -> a
+    std::map<std::pair<int, int>, int> opp;
+    for (const auto& fc : f_)
+        for (int i = 0; i < 3; ++i) opp[{fc[i], fc[(i + 1) % 3]}] = fc[(i + 2) % 3];
+    edges_.clear();
+    for (const auto& [key, c] : opp) {
+        const auto [a, b] = key;
+        if (a > b) continue;
+        auto it = opp.find({b, a});
+        if (it == opp.end()) throw std::invalid_argument("Membrane3D: the mesh is not closed (an edge has one face)");
+        Edge ed{a, b, c, it->second, 0.0};
+        ed.theta0 = dihedral(x_[static_cast<size_t>(a)], x_[static_cast<size_t>(b)], x_[static_cast<size_t>(c)],
+                             x_[static_cast<size_t>(it->second)]);
+        edges_.push_back(ed);
+    }
+    A0tot_ = area();
+    V0_ = volume();
+    if (!(V0_ > 0.0)) throw std::invalid_argument("Membrane3D: the mesh encloses no volume");
+}
+
+Real Membrane3D::forces(std::vector<V3>& F) const {
+    F.assign(x_.size(), {0.0, 0.0, 0.0});
+    Real E = 0.0;
+    const Real Gs = p_.Gs;
+    for (size_t k = 0; k < f_.size(); ++k) {
+        const int i1 = f_[k][0], i2 = f_[k][1], i3 = f_[k][2];
+        const V3& x1 = x_[static_cast<size_t>(i1)];
+        const V3 e1 = sub(x_[static_cast<size_t>(i2)], x1), e2 = sub(x_[static_cast<size_t>(i3)], x1);
+        const Real g00 = dot(e1, e1), g01 = dot(e1, e2), g11 = dot(e2, e2);
+        const Real detg = g00 * g11 - g01 * g01;
+        const auto& Gi = Ginv_[k];
+        const Real detGi = Gi[0] * Gi[2] - Gi[1] * Gi[1];
+        const Real I1 = Gi[0] * g00 + 2.0 * Gi[1] * g01 + Gi[2] * g11 - 2.0;
+        const Real J2 = detg * detGi;   // I2 + 1
+        const Real I2 = J2 - 1.0;
+        Real W, W1, W2;
+        if (p_.law == MembraneLaw3D::NEO_HOOKEAN) {
+            W = 0.5 * Gs * (I1 + 1.0 / J2 - 1.0);
+            W1 = 0.5 * Gs;
+            W2 = -0.5 * Gs / (J2 * J2);
+        } else {
+            W = 0.25 * Gs * (I1 * I1 + 2.0 * I1 - 2.0 * I2 + p_.C * I2 * I2);
+            W1 = 0.5 * Gs * (I1 + 1.0);
+            W2 = 0.5 * Gs * (p_.C * I2 - 1.0);
+        }
+        E += A0_[k] * W;
+        const Real gi00 = g11 / detg, gi01 = -g01 / detg, gi11 = g00 / detg;
+        const Real s = A0_[k], t = W2 * J2;
+        const Real S00 = s * (W1 * Gi[0] + t * gi00), S01 = s * (W1 * Gi[1] + t * gi01), S11 = s * (W1 * Gi[2] + t * gi11);
+        // dE/de1 = 2 (S00 e1 + S01 e2), dE/de2 = 2 (S01 e1 + S11 e2)
+        const V3 d1 = add(mul(2.0 * S00, e1), mul(2.0 * S01, e2));
+        const V3 d2 = add(mul(2.0 * S01, e1), mul(2.0 * S11, e2));
+        addTo(F[static_cast<size_t>(i2)], d1, -1.0);
+        addTo(F[static_cast<size_t>(i3)], d2, -1.0);
+        addTo(F[static_cast<size_t>(i1)], add(d1, d2));
+    }
+    if (p_.kb > 0.0) {
+        std::array<V3, 4> g;
+        for (const auto& ed : edges_) {
+            const Real th = dihedral(x_[static_cast<size_t>(ed.a)], x_[static_cast<size_t>(ed.b)],
+                                     x_[static_cast<size_t>(ed.c)], x_[static_cast<size_t>(ed.d)], &g);
+            E += p_.kb * (1.0 - std::cos(th - ed.theta0));
+            const Real dE = p_.kb * std::sin(th - ed.theta0);
+            const int id[4] = {ed.a, ed.b, ed.c, ed.d};
+            for (int q = 0; q < 4; ++q) addTo(F[static_cast<size_t>(id[q])], g[static_cast<size_t>(q)], -dE);
+        }
+    }
+    if (p_.kA > 0.0 || p_.kV > 0.0) {
+        const V3 c = centroid();
+        Real A = 0.0, V = 0.0;
+        std::vector<V3> gA(p_.kA > 0.0 ? x_.size() : 0, V3{0, 0, 0}), gV(p_.kV > 0.0 ? x_.size() : 0, V3{0, 0, 0});
+        for (const auto& fc : f_) {
+            const V3 p1 = sub(x_[static_cast<size_t>(fc[0])], c), p2 = sub(x_[static_cast<size_t>(fc[1])], c),
+                     p3 = sub(x_[static_cast<size_t>(fc[2])], c);
+            const V3 n = cross(sub(p2, p1), sub(p3, p1));
+            const Real ln = norm(n);
+            A += 0.5 * ln;
+            V += dot(p1, cross(p2, p3)) / 6.0;
+            if (!gA.empty()) {
+                const V3 u = mul(1.0 / ln, n);
+                addTo(gA[static_cast<size_t>(fc[0])], cross(sub(p2, p3), u), 0.5);
+                addTo(gA[static_cast<size_t>(fc[1])], cross(sub(p3, p1), u), 0.5);
+                addTo(gA[static_cast<size_t>(fc[2])], cross(sub(p1, p2), u), 0.5);
+            }
+            if (!gV.empty()) {
+                addTo(gV[static_cast<size_t>(fc[0])], cross(p2, p3), 1.0 / 6.0);
+                addTo(gV[static_cast<size_t>(fc[1])], cross(p3, p1), 1.0 / 6.0);
+                addTo(gV[static_cast<size_t>(fc[2])], cross(p1, p2), 1.0 / 6.0);
+            }
+        }
+        if (p_.kA > 0.0) {
+            E += 0.5 * p_.kA * (A - A0tot_) * (A - A0tot_) / A0tot_;
+            const Real dE = p_.kA * (A - A0tot_) / A0tot_;
+            for (size_t i = 0; i < x_.size(); ++i) addTo(F[i], gA[i], -dE);
+        }
+        if (p_.kV > 0.0) {
+            E += 0.5 * p_.kV * (V - V0_) * (V - V0_) / V0_;
+            const Real dE = p_.kV * (V - V0_) / V0_;
+            for (size_t i = 0; i < x_.size(); ++i) addTo(F[i], gV[i], -dE);
+        }
+    }
+    return E;
+}
+
+Real Membrane3D::energy() const {
+    std::vector<V3> F;
+    return forces(F);
+}
+
+Real Membrane3D::volume() const {
+    const V3 c = x_[0];
+    Real v = 0.0;
+    for (const auto& fc : f_)
+        v += dot(sub(x_[static_cast<size_t>(fc[0])], c),
+                 cross(sub(x_[static_cast<size_t>(fc[1])], c), sub(x_[static_cast<size_t>(fc[2])], c)));
+    return v / 6.0;
+}
+
+Real Membrane3D::area() const {
+    Real a = 0.0;
+    for (const auto& fc : f_) {
+        const V3& p = x_[static_cast<size_t>(fc[0])];
+        a += 0.5 * norm(cross(sub(x_[static_cast<size_t>(fc[1])], p), sub(x_[static_cast<size_t>(fc[2])], p)));
+    }
+    return a;
+}
+
+V3 Membrane3D::centroid() const {
+    const V3 o = x_[0];
+    Real V = 0.0;
+    V3 s{0, 0, 0};
+    for (const auto& fc : f_) {
+        const V3 p1 = sub(x_[static_cast<size_t>(fc[0])], o), p2 = sub(x_[static_cast<size_t>(fc[1])], o),
+                 p3 = sub(x_[static_cast<size_t>(fc[2])], o);
+        const Real vt = dot(p1, cross(p2, p3)) / 6.0;
+        V += vt;
+        addTo(s, add(add(p1, p2), p3), vt / 4.0);
+    }
+    return add(o, mul(1.0 / V, s));
+}
+
+std::array<Real, 9> Membrane3D::secondMoment() const {
+    const V3 o = centroid();
+    std::array<Real, 9> M{};
+    for (const auto& fc : f_) {
+        const V3 p[3] = {sub(x_[static_cast<size_t>(fc[0])], o), sub(x_[static_cast<size_t>(fc[1])], o),
+                         sub(x_[static_cast<size_t>(fc[2])], o)};
+        const Real vt = dot(p[0], cross(p[1], p[2])) / 6.0;
+        const V3 s = add(add(p[0], p[1]), p[2]);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) {
+                Real q = s[static_cast<size_t>(i)] * s[static_cast<size_t>(j)];
+                for (int k = 0; k < 3; ++k) q += p[k][static_cast<size_t>(i)] * p[k][static_cast<size_t>(j)];
+                M[static_cast<size_t>(3 * i + j)] += vt / 20.0 * q;
+            }
+    }
+    return M;
+}
+
+Real Membrane3D::taylorD(int i, int j, Real* angle) const {
+    const auto M = secondMoment();
+    const Real a = M[static_cast<size_t>(4 * i)], b = M[static_cast<size_t>(4 * j)],
+               c = M[static_cast<size_t>(3 * i + j)];
+    const Real mean = 0.5 * (a + b), dev = std::sqrt(0.25 * (a - b) * (a - b) + c * c);
+    const Real L = std::sqrt(mean + dev), B = std::sqrt(std::max(0.0, mean - dev));   // common factor 5 / V cancels
+    if (angle) *angle = 0.5 * std::atan2(2.0 * c, a - b);
+    return (L - B) / (L + B);
+}
+
+}  // namespace softflow::nd

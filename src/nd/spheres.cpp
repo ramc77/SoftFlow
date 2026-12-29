@@ -261,8 +261,66 @@ void SphereSuspension<L>::step() {
     fluid_.collideAndStream();     // with last step's force field
     fluid_.clearForceField();
     fluid_.updateMacroscopic();    // velocity without the immersed-boundary force
-    forcing();                     // new force field; velocity corrected to match
+    spreadCapsuleForces();         // membrane forces into the field; velocity corrected
+    forcing();                     // sphere forcing on top; velocity corrected to match
+    moveCapsules();                // vertices move with the corrected velocity
     moveSpheres();
+}
+
+template <class L>
+int SphereSuspension<L>::addCapsule(const TriMesh& mesh, const MembraneParams3D& p) {
+    if (fluid_.grid().n[2] == 1) throw std::invalid_argument("addCapsule: capsules need a 3D lattice");
+    capsules_.emplace_back(mesh, p);
+    return static_cast<int>(capsules_.size()) - 1;
+}
+
+template <class L>
+void SphereSuspension<L>::spreadCapsuleForces() {
+    if (capsules_.empty()) return;
+    const size_t N = static_cast<size_t>(fluid_.grid().size());
+    for (auto& t : tmp_) std::fill(t.begin(), t.end(), 0.0);
+    std::vector<V3> F;
+    Stencil st;
+    for (const auto& c : capsules_) {
+        c.forces(F);
+        const auto& x = c.positions();
+        for (size_t v = 0; v < x.size(); ++v) {
+            stencil(x[v], st);
+            for (int k = 0; k < st.count; ++k)
+                for (int a = 0; a < 3; ++a)
+                    tmp_[a][static_cast<size_t>(st.node[k])] += F[v][static_cast<size_t>(a)] * st.w[k];
+        }
+    }
+    const auto& rho = fluid_.density();
+    for (int a = 0; a < 3; ++a) {
+        auto& f = fluid_.forceField(a);
+        auto& u = fluid_.velocityRW(a);
+        const auto& t = tmp_[a];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (Index n = 0; n < static_cast<Index>(N); ++n) {
+            const Real d = t[static_cast<size_t>(n)];
+            if (d == 0.0) continue;
+            f[static_cast<size_t>(n)] += d;
+            u[static_cast<size_t>(n)] += d / (2.0 * rho[static_cast<size_t>(n)]);
+        }
+    }
+}
+
+template <class L>
+void SphereSuspension<L>::moveCapsules() {
+    for (auto& c : capsules_) {
+        auto& x = c.positions();
+        const Index nv = static_cast<Index>(x.size());
+        std::vector<V3> u(x.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (Index v = 0; v < nv; ++v) u[static_cast<size_t>(v)] = interpolateVelocity(x[static_cast<size_t>(v)]);
+        for (size_t v = 0; v < x.size(); ++v)
+            for (int a = 0; a < 3; ++a) x[v][static_cast<size_t>(a)] += u[v][static_cast<size_t>(a)];
+    }
 }
 
 template class SphereSuspension<D2Q9Lattice>;

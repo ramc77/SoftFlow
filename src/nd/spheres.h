@@ -42,6 +42,7 @@
 // >= 0 sets the retraction directly (tests/v30/test_spheres.cpp,
 // docs/3d/stage2.md).
 #include "fluid.h"
+#include "membrane3d.h"
 
 #include <array>
 #include <vector>
@@ -101,7 +102,16 @@ public:
     /// Radius of sphere i's markers (its radius minus the retraction).
     Real markerRadius(int i) const { return marker_r_[static_cast<size_t>(i)]; }
 
-    /// One coupled step: fluid, immersed boundary, spheres.
+    // ── deformable capsules (stage 3) ──
+    /// Add a capsule: the mesh in lattice coordinates is its rest shape. Its
+    /// vertices are immersed-boundary markers: membrane forces are spread to
+    /// the fluid and the vertices move with the interpolated velocity.
+    int addCapsule(const TriMesh& mesh, const MembraneParams3D& p);
+    Membrane3D& capsule(int i) { return capsules_[static_cast<size_t>(i)]; }
+    const Membrane3D& capsule(int i) const { return capsules_[static_cast<size_t>(i)]; }
+    int numCapsules() const { return static_cast<int>(capsules_.size()); }
+
+    /// One coupled step: fluid, immersed boundary, capsules, spheres.
     void step();
     void run(std::int64_t steps) { for (std::int64_t s = 0; s < steps; ++s) step(); }
 
@@ -120,6 +130,8 @@ private:
     void stencil(const std::array<Real, 3>& x, Stencil& s) const;
     void forcing();
     void moveSpheres();
+    void spreadCapsuleForces();
+    void moveCapsules();
     void innerMomentum(const RigidSphere& sp, std::array<Real, 3>& I, std::array<Real, 3>& J) const;
 
     LBFluid<L>& fluid_;
@@ -129,6 +141,7 @@ private:
     std::vector<Real> marker_dv_;                          // marker volume per sphere
     std::vector<Real> marker_r_;                           // marker radius per sphere
     std::vector<Real> tmp_[3];
+    std::vector<Membrane3D> capsules_;
     bool periodic_[3];
 };
 
