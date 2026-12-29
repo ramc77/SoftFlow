@@ -1,0 +1,362 @@
+// SoftFlow 3.0 stage 1: three-dimensional lattice Boltzmann fluid.
+// See fluid3d.h for the model. References:
+//   Guo, Zheng & Shi, Phys. Rev. E 65, 046308 (2002)   forcing
+//   Guo, Zheng & Shi, Chinese Phys. 11, 366 (2002)     non-equilibrium extrapolation
+//   Ginzburg, Verhaeghe & d'Humieres, CiCP 3, 427 (2008)  TRT, Lambda = 3/16
+//   Latt & Chopard, Math. Comput. Simul. 72, 165 (2006)   regularised BGK
+//   Krueger et al., The Lattice Boltzmann Method (Springer 2017), ch. 5-7
+#include "fluid3d.h"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+namespace softflow::nd {
+
+namespace {
+
+inline bool periodicAxis(const Fluid3DParams& p, int a) {
+    return p.faces[2 * a] == Face3D::PERIODIC;
+}
+
+}  // namespace
+
+template <class L>
+Fluid3D<L>::Fluid3D(const Fluid3DParams& p)
+    : p_(p), grid_({{p.nx, p.ny, p.nz}}), N_(grid_.size()) {
+    if (!(p.tau > 0.5)) throw std::invalid_argument("Fluid3D: tau must be > 0.5");
+    if (!(p.rho0 > 0.0)) throw std::invalid_argument("Fluid3D: rho0 must be > 0");
+    for (int a = 0; a < 3; ++a) {
+        const bool lo = p.faces[2 * a] == Face3D::PERIODIC, hi = p.faces[2 * a + 1] == Face3D::PERIODIC;
+        if (lo != hi) throw std::invalid_argument("Fluid3D: a periodic axis must be periodic on both faces");
+        if (a > 0)
+            for (int s = 0; s < 2; ++s) {
+                const Face3D f = p.faces[2 * a + s];
+                if (f == Face3D::VELOCITY || f == Face3D::PRESSURE)
+                    throw std::invalid_argument("Fluid3D: velocity and pressure planes are on the x faces only");
+            }
+    }
+    if (p.collision == Collision3D::TRT && !(p.trt_lambda > 0.0))
+        throw std::invalid_argument("Fluid3D: trt_lambda must be > 0");
+    if (p.rheology != Rheology3D::NEWTONIAN && !(p.nn_tau_min > 0.5 && p.nn_tau_max > p.nn_tau_min))
+        throw std::invalid_argument("Fluid3D: need 0.5 < nn_tau_min < nn_tau_max");
+    f_.assign(static_cast<size_t>(L::Q * N_), 0.0);
+    ftmp_.assign(f_.size(), 0.0);
+    rho_.assign(N_, p.rho0);
+    for (auto& v : u_) v.assign(N_, 0.0);
+    shear_.assign(N_, 0.0);
+    solid_.assign(N_, 0);
+    if (p.rheology != Rheology3D::NEWTONIAN) tau_.assign(N_, p.tau);
+}
+
+template <class L>
+void Fluid3D<L>::setSolid(Index x, Index y, Index z, bool solid) {
+    solid_[grid_.index({{x, y, z}})] = solid ? 1 : 0;
+}
+
+template <class L>
+void Fluid3D<L>::setSolidMask(const std::vector<std::uint8_t>& mask) {
+    if (static_cast<Index>(mask.size()) != N_) throw std::invalid_argument("Fluid3D: mask size != nx*ny*nz");
+    solid_ = mask;
+}
+
+template <class L>
+void Fluid3D<L>::setInletProfile(const std::vector<Real>& ux, const std::vector<Real>& uy,
+                                 const std::vector<Real>& uz) {
+    const size_t m = static_cast<size_t>(grid_.n[1] * grid_.n[2]);
+    if (ux.empty() && uy.empty() && uz.empty()) {
+        for (auto& v : inlet_profile_) v.clear();
+        return;
+    }
+    if (ux.size() != m || uy.size() != m || uz.size() != m)
+        throw std::invalid_argument("Fluid3D: inlet profile size != ny*nz");
+    inlet_profile_ = {ux, uy, uz};
+}
+
+template <class L>
+void Fluid3D<L>::initialize(const std::array<Real, 3>& u) {
+    std::vector<Real> r(N_, p_.rho0), a(N_, u[0]), b(N_, u[1]), c(N_, u[2]);
+    initializeFields(r, a, b, c);
+}
+
+template <class L>
+void Fluid3D<L>::initializeFields(const std::vector<Real>& rho, const std::vector<Real>& ux,
+                                  const std::vector<Real>& uy, const std::vector<Real>& uz) {
+    if (static_cast<Index>(rho.size()) != N_ || static_cast<Index>(ux.size()) != N_ ||
+        static_cast<Index>(uy.size()) != N_ || static_cast<Index>(uz.size()) != N_)
+        throw std::invalid_argument("Fluid3D: field size != nx*ny*nz");
+    const auto& F = p_.body_force;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (Index n = 0; n < N_; ++n) {
+        if (solid_[n]) {
+            for (int q = 0; q < L::Q; ++q) f_[q * N_ + n] = 0.0;
+            continue;
+        }
+        // Equilibrium at u - F/(2 rho), so that the macroscopic velocity
+        // (which adds F/2 back, Guo forcing) is exactly the given u.
+        const Real r = rho[n];
+        const Real v[3] = {ux[n] - F[0] / (2.0 * r), uy[n] - F[1] / (2.0 * r), uz[n] - F[2] / (2.0 * r)};
+        for (int q = 0; q < L::Q; ++q) f_[q * N_ + n] = feq<L>(q, r, v);
+    }
+    if (!tau_.empty()) std::fill(tau_.begin(), tau_.end(), p_.tau);
+    step_ = 0;
+    macroscopic();
+}
+
+template <class L>
+void Fluid3D<L>::macroscopic() {
+    const auto& F = p_.body_force;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (Index n = 0; n < N_; ++n) {
+        if (solid_[n]) { rho_[n] = 0.0; u_[0][n] = u_[1][n] = u_[2][n] = 0.0; continue; }
+        Real r = 0.0, m[3] = {0.0, 0.0, 0.0};
+        for (int q = 0; q < L::Q; ++q) {
+            const Real fq = f_[q * N_ + n];
+            r += fq;
+            m[0] += fq * L::c[q][0];
+            m[1] += fq * L::c[q][1];
+            m[2] += fq * L::c[q][2];
+        }
+        rho_[n] = r;
+        for (int a = 0; a < 3; ++a) u_[a][n] = (m[a] + 0.5 * F[a]) / r;
+    }
+}
+
+template <class L>
+Real Fluid3D<L>::tauFromShear(Real g) const {
+    Real nu;
+    if (p_.rheology == Rheology3D::POWER_LAW) {
+        nu = p_.nn_K * std::pow(std::max(g, 1e-14), p_.nn_n - 1.0);
+    } else {
+        const Real lg = p_.nn_lambda * g;
+        nu = p_.nn_nu_inf + (p_.nn_nu_0 - p_.nn_nu_inf) * std::pow(1.0 + lg * lg, 0.5 * (p_.nn_n - 1.0));
+    }
+    const Real t = 3.0 * nu + 0.5;
+    return std::min(std::max(t, p_.nn_tau_min), p_.nn_tau_max);
+}
+
+template <class L>
+void Fluid3D<L>::collide() {
+    const auto& F = p_.body_force;
+    const bool newtonian = p_.rheology == Rheology3D::NEWTONIAN;
+    const bool need_pi = !newtonian || p_.collision == Collision3D::REGULARIZED;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (Index n = 0; n < N_; ++n) {
+        if (solid_[n]) continue;
+        const Real r = rho_[n];
+        const Real u[3] = {u_[0][n], u_[1][n], u_[2][n]};
+        const Real tau = newtonian ? p_.tau : tau_[n];
+        const Real om = 1.0 / tau;
+        Real f[L::Q], fe[L::Q], S[L::Q];
+        const Real uF = u[0] * F[0] + u[1] * F[1] + u[2] * F[2];
+        for (int q = 0; q < L::Q; ++q) {
+            f[q] = f_[q * N_ + n];
+            fe[q] = feq<L>(q, r, u);
+            const Real cu = L::c[q][0] * u[0] + L::c[q][1] * u[1] + L::c[q][2] * u[2];
+            const Real cF = L::c[q][0] * F[0] + L::c[q][1] * F[1] + L::c[q][2] * F[2];
+            S[q] = L::w[q] * ((cF - uF) / cs2 + cu * cF / cs4);
+        }
+        Real Pi[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+        if (need_pi) {
+            for (int q = 0; q < L::Q; ++q) {
+                const Real d = f[q] - fe[q];
+                for (int a = 0; a < 3; ++a)
+                    for (int b = a; b < 3; ++b) Pi[a][b] += L::c[q][a] * L::c[q][b] * d;
+            }
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < a; ++b) Pi[a][b] = Pi[b][a];
+        }
+        // Shear rate from the forcing-corrected non-equilibrium stress:
+        //   S_ab = -(Pi_ab + (F_a u_b + u_a F_b)/2) / (2 rho cs2 tau)
+        if (need_pi) {
+            Real ss = 0.0;
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) {
+                    const Real s = -(Pi[a][b] + 0.5 * (F[a] * u[b] + u[a] * F[b])) / (2.0 * r * cs2 * tau);
+                    ss += s * s;
+                }
+            const Real g = std::sqrt(2.0 * ss);
+            shear_[n] = g;
+            if (!newtonian) tau_[n] = tauFromShear(g);   // used from the next step on
+        }
+        switch (p_.collision) {
+        case Collision3D::BGK:
+            for (int q = 0; q < L::Q; ++q)
+                f_[q * N_ + n] = f[q] - om * (f[q] - fe[q]) + (1.0 - 0.5 * om) * S[q];
+            break;
+        case Collision3D::TRT: {
+            const Real omm = 1.0 / (p_.trt_lambda / (tau - 0.5) + 0.5);
+            for (int q = 0; q < L::Q; ++q) {
+                const int o = L::opp[q];
+                const Real fp = 0.5 * (f[q] + f[o]), fm = 0.5 * (f[q] - f[o]);
+                const Real ep = 0.5 * (fe[q] + fe[o]), em = 0.5 * (fe[q] - fe[o]);
+                const Real sp = 0.5 * (S[q] + S[o]), sm = 0.5 * (S[q] - S[o]);
+                f_[q * N_ + n] = f[q] - om * (fp - ep) - omm * (fm - em)
+                                 + (1.0 - 0.5 * om) * sp + (1.0 - 0.5 * omm) * sm;
+            }
+            break;
+        }
+        case Collision3D::REGULARIZED: {
+            // With Guo forcing the physical non-equilibrium part is
+            // g = f - feq + S/2 (its second moment Pi + (F u + u F)/2), and
+            // BGK reads f* = feq + (1 - om) g + S/2. Regularising projects g
+            // onto its second-order Hermite part.
+            Real G[3][3];
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) G[a][b] = Pi[a][b] + 0.5 * (F[a] * u[b] + u[a] * F[b]);
+            for (int q = 0; q < L::Q; ++q) {
+                Real QG = 0.0;
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b)
+                        QG += (L::c[q][a] * L::c[q][b] - (a == b ? cs2 : 0.0)) * G[a][b];
+                const Real g1 = L::w[q] / (2.0 * cs4) * QG;
+                f_[q * N_ + n] = fe[q] + (1.0 - om) * g1 + 0.5 * S[q];
+            }
+            break;
+        }
+        }
+    }
+}
+
+template <class L>
+void Fluid3D<L>::stream() {
+    const Index n3[3] = {grid_.n[0], grid_.n[1], grid_.n[2]};
+    bool per[3];
+    for (int a = 0; a < 3; ++a) per[a] = periodicAxis(p_, a);
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) schedule(static)
+#endif
+    for (Index z = 0; z < n3[2]; ++z)
+        for (Index y = 0; y < n3[1]; ++y)
+            for (Index x = 0; x < n3[0]; ++x) {
+                const Index n = x + n3[0] * (y + n3[1] * z);
+                if (solid_[n]) {
+                    for (int q = 0; q < L::Q; ++q) ftmp_[q * N_ + n] = 0.0;
+                    continue;
+                }
+                const Index p[3] = {x, y, z};
+                for (int q = 0; q < L::Q; ++q) {
+                    Index s[3];
+                    int wall_face = -1;
+                    bool open = false;
+                    for (int a = 0; a < 3; ++a) {
+                        s[a] = p[a] - L::c[q][a];
+                        if (s[a] < 0 || s[a] >= n3[a]) {
+                            if (per[a]) {
+                                s[a] = (s[a] + n3[a]) % n3[a];
+                            } else {
+                                const int face = 2 * a + (s[a] < 0 ? 0 : 1);
+                                if (p_.faces[face] == Face3D::WALL) { if (wall_face < 0) wall_face = face; }
+                                else open = true;
+                            }
+                        }
+                    }
+                    const int o = L::opp[q];
+                    if (wall_face >= 0) {
+                        // Half-way bounce-back at a domain wall, with wall velocity:
+                        // f_q(x) = f*_opp(x) + 2 w_q rho (c_q . u_w) / cs2.
+                        const auto& uw = p_.wall_velocity[wall_face];
+                        const Real cu = L::c[q][0] * uw[0] + L::c[q][1] * uw[1] + L::c[q][2] * uw[2];
+                        ftmp_[q * N_ + n] = f_[o * N_ + n] + 2.0 * L::w[q] * rho_[n] * cu / cs2;
+                    } else if (open) {
+                        ftmp_[q * N_ + n] = f_[q * N_ + n];   // replaced by openPlanes()
+                    } else {
+                        const Index sn = s[0] + n3[0] * (s[1] + n3[1] * s[2]);
+                        ftmp_[q * N_ + n] = solid_[sn] ? f_[o * N_ + n] : f_[q * N_ + sn];
+                    }
+                }
+            }
+    f_.swap(ftmp_);
+}
+
+template <class L>
+void Fluid3D<L>::openPlanes() {
+    const auto& F = p_.body_force;
+    const Index nx = grid_.n[0], ny = grid_.n[1], nz = grid_.n[2];
+    for (int side = 0; side < 2; ++side) {
+        const Face3D face = p_.faces[side];
+        if (face != Face3D::VELOCITY && face != Face3D::PRESSURE) continue;
+        const Index xb = side == 0 ? 0 : nx - 1, xn = side == 0 ? 1 : nx - 2;
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) schedule(static)
+#endif
+        for (Index z = 0; z < nz; ++z)
+            for (Index y = 0; y < ny; ++y) {
+                const Index b = xb + nx * (y + ny * z), m = xn + nx * (y + ny * z);
+                if (solid_[b] || solid_[m]) continue;
+                Real rn = 0.0, mn[3] = {0, 0, 0};
+                for (int q = 0; q < L::Q; ++q) {
+                    const Real fq = f_[q * N_ + m];
+                    rn += fq;
+                    for (int a = 0; a < 3; ++a) mn[a] += fq * L::c[q][a];
+                }
+                const Real un[3] = {(mn[0] + 0.5 * F[0]) / rn, (mn[1] + 0.5 * F[1]) / rn,
+                                    (mn[2] + 0.5 * F[2]) / rn};
+                Real rb, ub[3];
+                if (face == Face3D::VELOCITY) {
+                    rb = rn;
+                    const bool prof = !inlet_profile_[0].empty();
+                    for (int a = 0; a < 3; ++a)
+                        ub[a] = prof ? inlet_profile_[a][y + ny * z] : p_.inlet_velocity[a];
+                } else {
+                    rb = p_.outlet_density;
+                    for (int a = 0; a < 3; ++a) ub[a] = un[a];
+                }
+                // Store populations whose macroscopic velocity (with +F/2) is ub.
+                const Real ubs[3] = {ub[0] - F[0] / (2.0 * rb), ub[1] - F[1] / (2.0 * rb), ub[2] - F[2] / (2.0 * rb)};
+                const Real uns[3] = {un[0] - F[0] / (2.0 * rn), un[1] - F[1] / (2.0 * rn), un[2] - F[2] / (2.0 * rn)};
+                for (int q = 0; q < L::Q; ++q)
+                    f_[q * N_ + b] = feq<L>(q, rb, ubs) + (f_[q * N_ + m] - feq<L>(q, rn, uns));
+            }
+    }
+}
+
+template <class L>
+void Fluid3D<L>::step() {
+    collide();
+    stream();
+    openPlanes();
+    macroscopic();
+    ++step_;
+}
+
+template <class L>
+std::vector<Real> Fluid3D<L>::relaxationTime() const {
+    if (tau_.empty()) return std::vector<Real>(N_, p_.tau);
+    return tau_;
+}
+
+template <class L>
+Real Fluid3D<L>::massFluxX(Index i) const {
+    Real s = 0.0;
+    const Index nx = grid_.n[0], ny = grid_.n[1], nz = grid_.n[2];
+    for (Index z = 0; z < nz; ++z)
+        for (Index y = 0; y < ny; ++y) {
+            const Index n = i + nx * (y + ny * z);
+            if (!solid_[n]) s += rho_[n] * u_[0][n];
+        }
+    return s;
+}
+
+template <class L>
+Real Fluid3D<L>::totalMass() const {
+    Real s = 0.0;
+    for (Index n = 0; n < N_; ++n)
+        if (!solid_[n]) s += rho_[n];
+    return s;
+}
+
+template class Fluid3D<D3Q19Lattice>;
+template class Fluid3D<D3Q27Lattice>;
+
+}  // namespace softflow::nd

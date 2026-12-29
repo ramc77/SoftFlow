@@ -58,6 +58,8 @@
 namespace py = pybind11;
 using namespace softflow;
 
+void bind_fluid3d(py::module_& m);   // bindings_fluid3d.cpp (v3.0 stage 1)
+
 PYBIND11_MODULE(softflow_core, m) {
     m.doc() = "SoftFlow: 2D LBM-IBM simulation of deformable capsules in fluid flow";
 
@@ -1369,6 +1371,7 @@ PYBIND11_MODULE(softflow_core, m) {
         d["system"] = std::string(build_info::system_name) + "-" + build_info::system_proc;
         return d;
     }, "Facts about this build of the C++ core (compiler, flags, OpenMP).");
+    bind_fluid3d(m);
     m.def("compiled_backends", &nd::compiledBackends,
           "Compute backends compiled into this build, preferred first.");
     m.def("supported_dimensions", &nd::supportedDimensions,

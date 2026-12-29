@@ -79,8 +79,9 @@ def resolve_dimension(dim: Optional[int] = None, nz: Optional[int] = None) -> in
             raise ValueError("a 3D domain needs nz >= 3")
         if 3 not in supported_dimensions():
             raise NotImplementedError(
-                "3D runs are not in this build yet: the 3D fluid solver comes in "
-                "stage 1 of the SoftFlow 3D plan. 2D and quasi-2D run as before.")
+                "3D runs with particles are not in this build yet (stages 2 to 4 of "
+                "the SoftFlow 3D plan). Fluid-only 3D runs use pysoftflow.Fluid3D. "
+                "2D and quasi-2D run as before.")
     return dim
 
 

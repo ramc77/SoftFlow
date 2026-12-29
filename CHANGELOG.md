@@ -1,5 +1,25 @@
 # Changelog
 
+## v3.0 stage 1 (unreleased): 3D fluid
+
+A 3D lattice Boltzmann fluid beside the 2D code. **No 2D or quasi-2D result
+changes** (bit for bit against 53e2341 in the strict build).
+
+### Added
+- **`pysoftflow.Fluid3D`** and `softflow::nd::Fluid3D<D3Q19|D3Q27>`
+  (`src/nd/fluid3d.{h,cpp}`): BGK, TRT and regularised collisions with Guo
+  forcing; Newtonian, power-law and Carreau viscosity; half-way
+  bounce-back walls with optional wall velocity on any face; solid masks;
+  velocity inlet (uniform or profile) and pressure outlet on the x faces;
+  body force; OpenMP; `write_vti()` for ParaView. Bindings in
+  `python/bindings_fluid3d.cpp`.
+- **Verification** `test_v30_fluid3d`: square-duct Poiseuille at second
+  order (2.1e-4 at 32 nodes across), 3D Taylor-Green decay in all three
+  planes, mass balance with open planes, power-law slit, Carreau limit,
+  Couette, mass conservation, mask vs face walls, thread-count
+  independence. Python tests in `tests/python/test_v30_fluid3d.py`.
+- `docs/3d/stage1.md`, `examples/3d/duct_flow.py`.
+
 ## v3.0 groundwork (unreleased, stage 0 of the 3D plan)
 
 Preparation for a 3D mode beside 2D and quasi-2D. **No result changes:**
