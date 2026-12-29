@@ -1,0 +1,139 @@
+#pragma once
+// SoftFlow 3.0 stage 2: the immersed boundary on the shared fluid, and rigid
+// spheres moved by it.
+//
+// Immersed boundary (Peskin 2002):
+//   * the 4-point kernel phi(r) as a product of three 1D kernels, a 4 x 4 x 4
+//     = 64-node stencil around each marker;
+//   * the stencil wraps across periodic axes; on a wall axis the nodes past
+//     the wall are dropped and the remaining weights are renormalised to sum
+//     to one (wall renormalisation);
+//   * on a 2D lattice (nz = 1) the z offsets wrap onto the one layer, so the
+//     same code gives the 16-node 2D stencil.
+//
+// Rigid spheres (multi-direct forcing, Wang, Fan and Luo 2008; rigid-body
+// approximation of the inner fluid, Uhlmann 2005 and Breugem 2012):
+//   * markers spread evenly on the sphere (Fibonacci lattice) at radius
+//     R - retraction, about one marker per lattice area, each carrying a
+//     volume dV = 4 pi R_m^2 / N_m (one lattice spacing thick);
+//   * each step: the fluid is collided and streamed with last step's force,
+//     the macroscopic velocity is found without it, then `iterations` passes
+//     of interpolate -> force F_k = 2 rho (U_k - u_k) -> spread -> correct the
+//     node velocity by f / (2 rho) give the force field for the next step;
+//   * Newton-Euler with explicit Euler steps, with the momentum of the fluid
+//     inside the sphere taken from the lattice (Kempe and Froehlich 2012):
+//       rho_p V_p dU/dt     = -sum F_k dV + rho_f d/dt int_Vp u dV + (rho_p - rho_f) V_p g + F_ext
+//       I_p dOmega/dt       = -sum r_k x F_k dV + rho_f d/dt int_Vp r x u dV + T_ext
+//     The marker force enters as the mean of this step's and the last: with
+//     Guo forcing the fluid's momentum (sum c f + F/2) gains half of each, so
+//     sphere and fluid exchange exactly the same momentum, and the odd-even
+//     oscillation that the one-sided force drives in a free sphere is gone.
+//     The integrals use a volume fraction that ramps from 1 to 0 over one
+//     lattice spacing at the surface. This stays stable for light spheres
+//     (density ratio down to about 0.3), where the rigid-body approximation
+//     of the inner fluid fails below about 1.2. A `fixed` sphere keeps its
+//     velocity and only reports the force on it.
+//
+// A marker sphere acts larger than its markers: with this 4-point kernel its
+// hydrodynamic radius (from the Hasimoto drag, TRT, tau = 1) is the marker
+// radius plus 0.67 lattice units at R = 4, 0.57 at R = 6 and 0.56 at R = 8,
+// close to 0.52 + 2.4 / R^2. By default (`retraction` < 0) the markers sit
+// that far inside R, so the sphere acts with the radius you give; a value
+// >= 0 sets the retraction directly (tests/v30/test_spheres.cpp,
+// docs/3d/stage2.md).
+#include "fluid.h"
+
+#include <array>
+#include <vector>
+
+namespace softflow::nd {
+
+struct RigidSphere {
+    std::array<Real, 3> center{0.0, 0.0, 0.0};     // lattice coordinates of the fluid nodes
+    std::array<Real, 3> velocity{0.0, 0.0, 0.0};
+    std::array<Real, 3> omega{0.0, 0.0, 0.0};       // angular velocity
+    Real radius = 4.0;
+    Real density = 2.0;                              // rho_p (the fluid has rho0)
+    bool fixed = false;                              // keep velocity and omega as given
+    std::array<Real, 3> external_force{0.0, 0.0, 0.0};
+    std::array<Real, 3> external_torque{0.0, 0.0, 0.0};
+
+    // Filled by the solver after each step: hydrodynamic force and torque on
+    // the sphere, -sum F_k dV and -sum r_k x F_k dV.
+    std::array<Real, 3> force{0.0, 0.0, 0.0};
+    std::array<Real, 3> torque{0.0, 0.0, 0.0};
+
+    // Momentum of the fluid inside, int u dV and int r x u dV, at the last step.
+    std::array<Real, 3> inner_momentum{0.0, 0.0, 0.0};
+    std::array<Real, 3> inner_angular{0.0, 0.0, 0.0};
+    bool inner_known = false;
+    // Marker force and torque of the previous step (see moveSpheres).
+    std::array<Real, 3> force_prev{0.0, 0.0, 0.0};
+    std::array<Real, 3> torque_prev{0.0, 0.0, 0.0};
+};
+
+struct SphereParams {
+    int iterations = 3;               // multi-direct forcing passes
+    Real retraction = -1.0;           // < 0: 0.52 + 2.4 / R^2 (hydrodynamic-radius correction)
+    Real marker_spacing = 1.0;        // about one marker per marker_spacing^2 of surface
+    std::array<Real, 3> gravity{0.0, 0.0, 0.0};   // acts on spheres as (rho_p - rho_f) V_p g
+};
+
+/// Marker retraction for a sphere of radius R (the default correction).
+inline Real defaultRetraction(Real R) { return 0.52 + 2.4 / (R * R); }
+
+/// 1D Peskin 4-point kernel.
+Real peskin4(Real r);
+
+/// N points spread evenly on the unit sphere (Fibonacci lattice).
+std::vector<std::array<Real, 3>> fibonacciSphere(int n);
+
+template <class L>
+class SphereSuspension {
+public:
+    SphereSuspension(LBFluid<L>& fluid, const SphereParams& p);
+
+    int addSphere(const RigidSphere& s);
+    RigidSphere& sphere(int i) { return spheres_[static_cast<size_t>(i)]; }
+    const RigidSphere& sphere(int i) const { return spheres_[static_cast<size_t>(i)]; }
+    int numSpheres() const { return static_cast<int>(spheres_.size()); }
+    int numMarkers(int i) const { return static_cast<int>(unit_[static_cast<size_t>(i)].size()); }
+    /// Radius of sphere i's markers (its radius minus the retraction).
+    Real markerRadius(int i) const { return marker_r_[static_cast<size_t>(i)]; }
+
+    /// One coupled step: fluid, immersed boundary, spheres.
+    void step();
+    void run(std::int64_t steps) { for (std::int64_t s = 0; s < steps; ++s) step(); }
+
+    LBFluid<L>& fluid() { return fluid_; }
+    const SphereParams& params() const { return p_; }
+
+    /// Interpolated fluid velocity at a point (immersed-boundary kernel).
+    std::array<Real, 3> interpolateVelocity(const std::array<Real, 3>& x) const;
+
+private:
+    struct Stencil {
+        Index node[64];
+        Real w[64];
+        int count = 0;
+    };
+    void stencil(const std::array<Real, 3>& x, Stencil& s) const;
+    void forcing();
+    void moveSpheres();
+    void innerMomentum(const RigidSphere& sp, std::array<Real, 3>& I, std::array<Real, 3>& J) const;
+
+    LBFluid<L>& fluid_;
+    SphereParams p_;
+    std::vector<RigidSphere> spheres_;
+    std::vector<std::vector<std::array<Real, 3>>> unit_;   // marker directions per sphere
+    std::vector<Real> marker_dv_;                          // marker volume per sphere
+    std::vector<Real> marker_r_;                           // marker radius per sphere
+    std::vector<Real> tmp_[3];
+    bool periodic_[3];
+};
+
+extern template class SphereSuspension<D2Q9Lattice>;
+extern template class SphereSuspension<D3Q19Lattice>;
+extern template class SphereSuspension<D3Q27Lattice>;
+
+}  // namespace softflow::nd

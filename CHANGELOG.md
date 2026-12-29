@@ -1,5 +1,30 @@
 # Changelog
 
+## v3.0 stage 2 (unreleased): 3D immersed boundary and rigid spheres
+
+**No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
+strict build); stage 1 3D fluid results unchanged too.
+
+### Added
+- **Rigid spheres in 3D on the shared commands**: `particle_type(name,
+  is_rigid=True, density=...)`, `particle(name, center=(x, y, z), radius,
+  velocity, fixed=False)`, `gravity(gx, gy, gz=..., apply_to="particles")`,
+  `ibm(iterations)`; results `particle_positions()`, `particle_velocities()`,
+  `particle_angular_velocities()`, `particle_forces()`; `output("vtk")` also
+  writes `spheres_XXXXXXXX.vtp`. `Simulation` gains `add_sphere` and
+  `set_gravity` in 3D. Deformable 3D capsules raise `NotAvailableIn3D`
+  (stage 3).
+- **`softflow::nd::SphereSuspension<L>`** (`src/nd/spheres.{h,cpp}`):
+  Peskin 4-point kernel as a 64-node product stencil with periodic wrap and
+  wall renormalisation; multi-direct forcing; Newton-Euler with the inner
+  fluid's momentum from the lattice and a two-step mean of the marker force
+  (exact momentum exchange, stable to density ratio 0.3); hydrodynamic-radius
+  correction 0.52 + 2.4 / R^2. `LBFluid` gains a per-node force field.
+- **Verification** `test_v30_spheres`: kernel moments and wall
+  renormalisation; Hasimoto drag 0.9996 at R = 4; free settling at 1.0001 of
+  the drag prediction; rotation in shear 0.98 of gamma / 2; thread-count
+  independence. `docs/3d/stage2.md`.
+
 ## v3.0 stage 1 (unreleased): 3D fluid on the same commands as 2D
 
 A 3D lattice Boltzmann fluid, chosen once with `domain(..., dim=3)` or

@@ -210,6 +210,7 @@ class SoftFlowSimulation:
         self._inlet_profile = None
         self._solid_mask = None
         self._fluid3d = None
+        self._gravity3: Tuple[float, float, float] = (0.0, 0.0, 0.0)
 
         # Unit conversion (set by units())
         # _unit_dx, _unit_dt, _unit_rho are created only when units() is called
@@ -679,7 +680,19 @@ class SoftFlowSimulation:
     # 3. Particle types (extended with membrane models)
     # ══════════════════════════════════════════════════════════
 
-    @two_d_only("particles")
+    def _particle_type_3d(self, name, is_rigid, density, shape, model):
+        if not is_rigid:
+            raise not_in_3d(f"particle_type({name!r}, model={model!r}): deformable capsules",
+                            "capsules")
+        if shape not in ("circle", "sphere"):
+            raise not_in_3d(f"particle_type(shape={shape!r})", "capsules")
+        if not density >= 0.3:
+            raise ValueError("a free 3D sphere needs density >= 0.3 (fluid density 1)")
+        self._particle_types[name] = {"dim": 3, "rigid": True, "density": float(density)}
+        self._particle_type_ids[name] = self._next_type_id
+        self._next_type_id += 1
+        return self
+
     def particle_type(
         self,
         name: str,
@@ -801,6 +814,8 @@ class SoftFlowSimulation:
             Use physical density values (e.g. 1090 for RBC) when ``units()``
             mapping is configured.
         """
+        if self._dim == 3:
+            return self._particle_type_3d(name, is_rigid, density, shape, model)
         if model not in _MEMBRANE_MODELS:
             raise ValueError(f"Unknown membrane model: {model!r}. "
                              f"Choose from {list(_MEMBRANE_MODELS.keys())}")
@@ -903,9 +918,8 @@ class SoftFlowSimulation:
     # 4. Physical parameters
     # ══════════════════════════════════════════════════════════
 
-    @two_d_only("gravity")
     def gravity(self, gx: float = 0.0, gy: float = 0.0,
-                apply_to: str = "all") -> "SoftFlowSimulation":
+                apply_to: str = "all", *, gz: float = 0.0) -> "SoftFlowSimulation":
         """Set gravitational acceleration (lattice units).
 
         Parameters
@@ -919,7 +933,18 @@ class SoftFlowSimulation:
             (F = (rho_cap - rho_fluid) * A * g on each capsule).
             ``"all"`` — both fluid gravity and capsule buoyancy (default).
             Capsules with ``density=1.0`` are unaffected by buoyancy.
+            In 3D only ``"capsules"`` (``"particles"``) so far: the spheres
+            feel (rho_p - rho_f) V_p g.
+        gz : float
+            3D: z component.
         """
+        if self._dim == 3:
+            if apply_to not in ("capsules", "particles"):
+                raise not_in_3d("gravity(apply_to='fluid' or 'all')", "gravity")
+            self._gravity3 = (float(gx), float(gy), float(gz))
+            return self
+        if gz != 0.0:
+            raise ValueError("gravity(gz=...) needs a 3D domain")
         if apply_to not in ("fluid", "capsules", "all"):
             raise ValueError(f"apply_to must be 'fluid', 'capsules', or 'all', got {apply_to!r}")
         self._gravity = (gx, gy)
@@ -990,7 +1015,6 @@ class SoftFlowSimulation:
         }
         return self
 
-    @two_d_only("ibm")
     def ibm(self, iterations: int = 2) -> "SoftFlowSimulation":
         """Configure the rigid-body constraint forcing (Luo et al. 2007).
 
@@ -1006,6 +1030,11 @@ class SoftFlowSimulation:
             Number of constraint passes per step for rigid capsules (>= 1).
             1 already gives ~1-2 % slip; 2-3 tightens it further.
         """
+        if self._dim == 3:
+            if int(iterations) < 1:
+                raise ValueError("ibm iterations must be >= 1")
+            self._ibm_config = {"iterations": int(iterations)}
+            return self
         if iterations > 1:
             warnings.warn(
                 "ibm(iterations>1): multi-direct forcing targets the previous-"
@@ -1860,7 +1889,6 @@ class SoftFlowSimulation:
         })
         return self
 
-    @two_d_only("particles")
     def particle(
         self,
         type_name: str,
@@ -1868,6 +1896,8 @@ class SoftFlowSimulation:
         radius: float = 5.0,
         num_nodes: Optional[int] = None,
         velocity: Tuple[float, float] = (0.0, 0.0),
+        *,
+        fixed: bool = False,
     ) -> "SoftFlowSimulation":
         """Place a single particle at an exact position.
 
@@ -1884,7 +1914,26 @@ class SoftFlowSimulation:
             from radius (ds ~ 0.75 dx).
         velocity : (vx, vy)
             Initial velocity.
+        fixed : bool
+            3D: hold the sphere at ``velocity`` (zero: at rest) and only
+            measure the force and torque on it, e.g. for drag.
+
+        In 3D, ``center`` and ``velocity`` take three components and the type
+        must be a rigid sphere (``particle_type(..., is_rigid=True)``).
         """
+        if self._dim == 3:
+            if type_name not in self._particle_types:
+                raise ValueError(f"Unknown particle type {type_name!r}. Define it first with particle_type()")
+            c = _dim3.as_vec3(center, "particle center")
+            if len(tuple(center)) != 3:
+                raise ValueError("a 3D particle center needs (x, y, z)")
+            self._particle_specs.append({"mode": "sphere3d", "type_name": type_name, "center": c,
+                                         "radius": float(radius),
+                                         "velocity": _dim3.as_vec3(velocity, "particle velocity"),
+                                         "fixed": bool(fixed)})
+            return self
+        if fixed:
+            raise ValueError("particle(fixed=True) is 3D only so far")
         if type_name not in self._particle_types:
             raise ValueError(
                 f"Unknown particle type {type_name!r}. "
@@ -2329,7 +2378,7 @@ class SoftFlowSimulation:
         if not self._initialized:
             self.initialize()
         if self._dim == 3:
-            self._fluid3d.fl.step()
+            self._fluid3d.step()
             return
         self._core.step()
 
@@ -3013,6 +3062,39 @@ class SoftFlowSimulation:
         f = self._core.field()
         return np.stack([np.array(f.velocity_x()), np.array(f.velocity_y())])
 
+    def particle_positions(self) -> np.ndarray:
+        """Particle centres, shape (N, 2) in 2D and (N, 3) in 3D."""
+        self._ensure_ready()
+        if self._dim == 3:
+            return self._fluid3d.sphere_array("center")
+        cs = self._core.capsules()
+        out = np.empty((cs.numCapsules(), 2))
+        for i in range(cs.numCapsules()):
+            c = cs[i].centroid()
+            out[i] = (c.x, c.y)
+        return out
+
+    def particle_velocities(self) -> np.ndarray:
+        """3D: sphere velocities, shape (N, 3)."""
+        self._ensure_ready()
+        if self._dim != 3:
+            raise ValueError("particle_velocities() is for 3D runs so far")
+        return self._fluid3d.sphere_array("velocity")
+
+    def particle_forces(self) -> np.ndarray:
+        """3D: hydrodynamic force on each sphere at the last step, shape (N, 3)."""
+        self._ensure_ready()
+        if self._dim != 3:
+            raise ValueError("particle_forces() is for 3D runs so far")
+        return self._fluid3d.sphere_array("force")
+
+    def particle_angular_velocities(self) -> np.ndarray:
+        """3D: sphere angular velocities, shape (N, 3)."""
+        self._ensure_ready()
+        if self._dim != 3:
+            raise ValueError("particle_angular_velocities() is for 3D runs so far")
+        return self._fluid3d.sphere_array("omega")
+
     def shear_rate(self) -> np.ndarray:
         """3D: local shear rate sqrt(2 S:S), shape (nz, ny, nx)."""
         self._ensure_ready()
@@ -3228,7 +3310,10 @@ class SoftFlowSimulation:
         if not self._fluid_config:
             raise RuntimeError("Fluid not configured. Call sim.fluid(...).")
         checks = [
-            (self._particle_types or self._particle_specs, "particle_type() / particle()", "particles"),
+            (any(not (isinstance(t, dict) and t.get("dim") == 3) for t in self._particle_types.values()),
+             "particle_type() set before domain(..., dim=3)", "particles"),
+            (any(sp.get("mode") != "sphere3d" for sp in self._particle_specs),
+             "particle() or generate() set before domain(..., dim=3)", "particles"),
             (self._gravity != (0.0, 0.0), "gravity()", "gravity"),
             (self._quasi2d, "quasi2d()", "quasi2d"),
             (self._interactions or self._lubrication_config or self._adhesion_config,

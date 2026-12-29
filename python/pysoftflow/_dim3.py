@@ -33,9 +33,11 @@ class NotAvailableIn3D(NotImplementedError):
 
 # Which stage of the SoftFlow 3D plan brings each missing feature.
 _STAGES = {
-    "particles": "particles in 3D arrive in stages 2 to 4 of the SoftFlow 3D plan "
-                 "(rigid spheres in stage 2, capsules in stage 3, red cells and "
-                 "contact in stage 4)",
+    "particles": "3D particles so far are rigid spheres placed one by one with "
+                 "particle(); random insertion, capsules (stage 3) and red cells "
+                 "(stage 4) come later in the SoftFlow 3D plan",
+    "capsules": "deformable capsules in 3D arrive in stage 3 of the SoftFlow 3D plan; "
+                "3D runs take rigid spheres (particle_type(..., is_rigid=True)) now",
     "contact": "3D contact, lubrication and adhesion arrive in stage 4 of the SoftFlow 3D plan",
     "ibm": "the 3D immersed boundary arrives with rigid spheres in stage 2 of the SoftFlow 3D plan",
     "scalar": "3D scalar transport (D3Q7) is planned after stage 4 of the SoftFlow 3D plan",
@@ -204,6 +206,7 @@ class Fluid3DView:
 
     def __init__(self, fl, shape, pad):
         self.fl, self.shape, self.pad = fl, shape, pad   # shape (nz, ny, nx), pad (pz, py, px)
+        self.spheres = None                              # SphereSuspension when there are particles
         nz, ny, nx = shape
         pz, py, px = pad
         self.inner = (slice(pz, nz - pz), slice(py, ny - py), slice(px, nx - px))
@@ -229,6 +232,57 @@ class Fluid3DView:
         s = np.ones(self.shape)
         s[self.inner] = 0.0 if self.fl._solid is None else self.fl._solid
         return s
+
+    def step(self):
+        if self.spheres is not None:
+            self.spheres.step()
+        else:
+            self.fl.step()
+
+    def run(self, n: int):
+        if self.spheres is not None:
+            self.spheres.run(int(n))
+        else:
+            self.fl.run(int(n))
+
+    def sphere_array(self, what: str) -> np.ndarray:
+        """Per-sphere vectors, shape (N, 3); centres on the user's grid."""
+        if self.spheres is None:
+            return np.zeros((0, 3))
+        out = np.array([getattr(self.spheres.sphere(i), what) for i in range(self.spheres.numSpheres())],
+                       dtype=float).reshape(-1, 3)
+        if what == "center":
+            out += np.array(self.pad[::-1], dtype=float)
+        return out
+
+    def write_spheres_vtp(self, path):
+        """Sphere centres as VTK PolyData points with radius, velocity and force."""
+        from ._lbfluid import _encode
+        c = self.sphere_array("center")
+        n = len(c)
+        r = np.array([self.spheres.sphere(i).radius for i in range(n)]) if n else np.zeros(0)
+        arrays = [("radius", 1, r), ("velocity", 3, self.sphere_array("velocity")),
+                  ("force", 3, self.sphere_array("force"))]
+        lines = ['<?xml version="1.0"?>',
+                 '<VTKFile type="PolyData" version="1.0" byte_order="LittleEndian" header_type="UInt64">',
+                 '  <PolyData>',
+                 f'    <Piece NumberOfPoints="{n}" NumberOfVerts="{n}">',
+                 '      <PointData Scalars="radius" Vectors="velocity">']
+        for name, comps, a in arrays:
+            lines.append(f'        <DataArray type="Float64" Name="{name}" NumberOfComponents="{comps}" '
+                         f'format="binary">{_encode(a)}</DataArray>')
+        lines += ['      </PointData>', '      <Points>',
+                  f'        <DataArray type="Float64" NumberOfComponents="3" format="binary">{_encode(c)}</DataArray>',
+                  '      </Points>', '      <Verts>',
+                  f'        <DataArray type="Int64" Name="connectivity" format="binary">'
+                  f'{_encode(np.arange(n, dtype="<i8"))}</DataArray>',
+                  f'        <DataArray type="Int64" Name="offsets" format="binary">'
+                  f'{_encode(np.arange(1, n + 1, dtype="<i8"))}</DataArray>',
+                  '      </Verts>', '    </Piece>', '  </PolyData>', '</VTKFile>', '']
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("\n".join(lines))
+        return path
 
     def mass_flux(self, x: int) -> float:
         px = self.pad[2]
@@ -277,7 +331,26 @@ def build(sim):
     view = Fluid3DView(fl, (nz, ny, nx), pad)
     if mask is not None:
         fl.solid(mask[view.inner])
-    fl.core   # build the C++ object and set the initial state now
+    core = fl.core   # build the C++ object and set the initial state now
+    specs = [sp for sp in sim._particle_specs if sp.get("mode") == "sphere3d"]
+    if specs:
+        import softflow_core as sc
+        sp = sc.SphereParams()
+        if sim._ibm_config:
+            sp.iterations = sim._ibm_config["iterations"]
+        sp.gravity = list(sim._gravity3)
+        sus = getattr(sc, "SphereSuspension_" + fl.lattice)(core, sp)
+        off = np.array(pad[::-1], dtype=float)      # user grid -> lattice: subtract wall layers
+        for spec in specs:
+            t = sim._particle_types[spec["type_name"]]
+            s = sc.RigidSphere()
+            s.center = list(np.array(spec["center"]) - off)
+            s.radius = spec["radius"]
+            s.velocity = list(spec["velocity"])
+            s.density = t["density"]
+            s.fixed = spec["fixed"]
+            sus.addSphere(s)
+        view.spheres = sus
     return view
 
 
@@ -286,6 +359,8 @@ def write_outputs(sim, step: int) -> None:
         if out["interval"] > 0 and step % out["interval"] == 0:
             os.makedirs(out["directory"], exist_ok=True)
             sim._fluid3d.write_vti(os.path.join(out["directory"], f"fluid_{step:08d}.vti"))
+            if sim._fluid3d.spheres is not None:
+                sim._fluid3d.write_spheres_vtp(os.path.join(out["directory"], f"spheres_{step:08d}.vtp"))
 
 
 def thermo_header() -> str:
@@ -317,7 +392,7 @@ def run(sim, num_steps: int) -> None:
         nxt = end
         for k in stops:
             nxt = min(nxt, (now // k + 1) * k)
-        fl.run(nxt - now)
+        view.run(nxt - now)
         s = fl.current_step
         if sim._thermo_interval > 0 and s % sim._thermo_interval == 0:
             print(thermo_line(view))
@@ -336,6 +411,9 @@ def info_lines(sim) -> list:
         lines.append(f"  Body force: {sim._body_force3}")
     if sim._obstacles:
         lines.append(f"  Obstacles: {len(sim._obstacles)}")
+    n = sum(1 for sp in sim._particle_specs if sp.get("mode") == "sphere3d")
+    if n:
+        lines.append(f"  Rigid spheres: {n}")
     return lines
 
 

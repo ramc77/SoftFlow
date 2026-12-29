@@ -686,6 +686,36 @@ class Simulation:
         self._params.fluid = fp
         return self
 
+    def add_sphere(self, center, radius: float, *, density: float = 2.0, velocity=(0.0, 0.0, 0.0),
+                   fixed: bool = False) -> "Simulation":
+        """3D: a rigid sphere (immersed boundary). ``fixed=True`` holds it at
+        ``velocity`` and measures the force on it. In 2D a rigid particle is
+        ``add_single_capsule(..., is_rigid=True)``."""
+        if self.dim != 3:
+            raise ValueError("add_sphere() is for 3D; in 2D use add_single_capsule(..., is_rigid=True)")
+        name = f"_sphere_rho{float(density)!r}"
+        if name not in self._s3._particle_types:
+            self._s3.particle_type(name, is_rigid=True, density=density)
+        self._s3.particle(name, center=center, radius=radius, velocity=velocity, fixed=fixed)
+        return self
+
+    def set_gravity(self, gx: float = 0.0, gy: float = 0.0, gz: float = 0.0) -> "Simulation":
+        """3D: gravity on the spheres, (rho_p - rho_f) V_p g."""
+        if self.dim != 3:
+            raise ValueError("set_gravity() is for 3D so far; in 2D set params.fluid.gravity_x/y")
+        self._s3.gravity(gx, gy, apply_to="particles", gz=gz)
+        return self
+
+    def particle_velocities(self) -> np.ndarray:
+        """3D: sphere velocities, shape (N, 3)."""
+        self._ensure_initialized()
+        return self._s3.particle_velocities()
+
+    def particle_forces(self) -> np.ndarray:
+        """3D: hydrodynamic force on each sphere, shape (N, 3)."""
+        self._ensure_initialized()
+        return self._s3.particle_forces()
+
     def set_body_force(self, fx: float = 0.0, fy: float = 0.0, fz: float = 0.0) -> "Simulation":
         """Uniform body force on the fluid, in 2D and 3D (``fz`` in 3D only)."""
         if self.dim == 3:
@@ -888,10 +918,11 @@ class Simulation:
             return self._s3.current_step
         return self._core.currentStep()
 
-    @two_d_only("particles")
     def particle_positions(self) -> np.ndarray:
-        """Return capsule centroids as an (N, 2) numpy array."""
+        """Return capsule centroids as an (N, 2) numpy array ((N, 3) sphere centres in 3D)."""
         self._ensure_initialized()
+        if self.dim == 3:
+            return self._s3.particle_positions()
         cs = self._core.capsules()
         n = cs.numCapsules()
         out = np.empty((n, 2), dtype=np.float64)

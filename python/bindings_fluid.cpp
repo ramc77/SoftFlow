@@ -7,6 +7,7 @@
 #include <pybind11/numpy.h>
 
 #include "../src/nd/fluid.h"
+#include "../src/nd/spheres.h"
 
 namespace py = pybind11;
 using namespace softflow;
@@ -81,6 +82,22 @@ void bindFluid(py::module_& m, const char* name) {
         .def_property_readonly_static("Q", [](py::object) { return L::Q; });
 }
 
+template <class L>
+void bindSpheres(py::module_& m, const char* name) {
+    using S = SphereSuspension<L>;
+    py::class_<S>(m, name)
+        .def(py::init<LBFluid<L>&, const SphereParams&>(), py::arg("fluid"), py::arg("params"),
+             py::keep_alive<1, 2>())
+        .def("addSphere", &S::addSphere, py::arg("sphere"))
+        .def("sphere", py::overload_cast<int>(&S::sphere), py::arg("i"), py::return_value_policy::reference_internal)
+        .def("numSpheres", &S::numSpheres)
+        .def("numMarkers", &S::numMarkers, py::arg("i"))
+        .def("markerRadius", &S::markerRadius, py::arg("i"))
+        .def("step", &S::step, py::call_guard<py::gil_scoped_release>())
+        .def("run", &S::run, py::arg("steps"), py::call_guard<py::gil_scoped_release>())
+        .def("interpolateVelocity", &S::interpolateVelocity, py::arg("x"));
+}
+
 }  // namespace
 
 void bind_lbfluid(py::module_& m) {
@@ -110,7 +127,30 @@ void bind_lbfluid(py::module_& m) {
         .def_readwrite("nn_lambda", &LBFluidParams::nn_lambda)
         .def_readwrite("nn_tau_min", &LBFluidParams::nn_tau_min)
         .def_readwrite("nn_tau_max", &LBFluidParams::nn_tau_max);
+    py::class_<SphereParams>(m, "SphereParams")
+        .def(py::init<>())
+        .def_readwrite("iterations", &SphereParams::iterations)
+        .def_readwrite("retraction", &SphereParams::retraction)
+        .def_readwrite("marker_spacing", &SphereParams::marker_spacing)
+        .def_readwrite("gravity", &SphereParams::gravity);
+    py::class_<RigidSphere>(m, "RigidSphere")
+        .def(py::init<>())
+        .def_readwrite("center", &RigidSphere::center)
+        .def_readwrite("velocity", &RigidSphere::velocity)
+        .def_readwrite("omega", &RigidSphere::omega)
+        .def_readwrite("radius", &RigidSphere::radius)
+        .def_readwrite("density", &RigidSphere::density)
+        .def_readwrite("fixed", &RigidSphere::fixed)
+        .def_readwrite("external_force", &RigidSphere::external_force)
+        .def_readwrite("external_torque", &RigidSphere::external_torque)
+        .def_readonly("force", &RigidSphere::force)
+        .def_readonly("torque", &RigidSphere::torque);
+    m.def("peskin4", &peskin4, py::arg("r"));
+    m.def("default_retraction", &defaultRetraction, py::arg("radius"));
     bindFluid<D2Q9Lattice>(m, "LBFluid_D2Q9");
     bindFluid<D3Q19Lattice>(m, "LBFluid_D3Q19");
     bindFluid<D3Q27Lattice>(m, "LBFluid_D3Q27");
+    bindSpheres<D2Q9Lattice>(m, "SphereSuspension_D2Q9");
+    bindSpheres<D3Q19Lattice>(m, "SphereSuspension_D3Q19");
+    bindSpheres<D3Q27Lattice>(m, "SphereSuspension_D3Q27");
 }

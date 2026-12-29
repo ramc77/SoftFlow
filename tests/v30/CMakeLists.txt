@@ -1,1 +1,2 @@
 softflow_add_test(test_v30_fluid test_fluid.cpp)
+softflow_add_test(test_v30_spheres test_spheres.cpp)

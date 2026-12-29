@@ -164,7 +164,7 @@ def test_write_vtk_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("call", [
-    lambda s: s.particle_type("cap", model="skalak"),
+    lambda s: s.particle_type("cap", model="skalak"),   # capsules: stage 3
     lambda s: s.quasi2d(gap=4.0),
     lambda s: s.lubrication(),
     lambda s: s.scalar_transport(),
@@ -227,3 +227,54 @@ def test_serial_and_openmp_same_bits():
         assert np.array_equal(run("serial"), run("openmp", 4))
     finally:
         sc.set_num_threads(n)
+
+
+# ── stage 2: rigid spheres on the same commands ─────────────────────────────
+
+def test_fixed_sphere_drag_balances_the_body_force():
+    L = 20
+    s = SoftFlowSimulation().domain(L, L, L, dim=3)
+    s.boundary(x="periodic", y="periodic", z="periodic").fluid(tau=1.0, collision="trt")
+    s.body_force(1e-6)
+    s.particle_type("bead", is_rigid=True, density=2.0)
+    s.particle("bead", center=(9.5, 9.5, 9.5), radius=3.0, fixed=True)
+    s.run(6000)
+    F = s.particle_forces()[0]
+    assert F[0] == pytest.approx(1e-6 * L ** 3, rel=1e-3)   # drag carries all the driving force
+    assert abs(F[1]) < 1e-9 and abs(F[2]) < 1e-9
+    assert np.allclose(s.particle_positions(), [[9.5, 9.5, 9.5]])
+
+
+def test_free_sphere_settles_and_writes_vtp(tmp_path):
+    s = SoftFlowSimulation().domain(16, 24, 16, dim=3)
+    s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=0.9, collision="trt")
+    s.particle_type("bead", is_rigid=True, density=3.0)
+    s.particle("bead", center=(7.5, 14.0, 7.5), radius=3.0)
+    s.gravity(0.0, -2e-5, apply_to="particles")
+    s.output("vtk", directory=str(tmp_path), interval=500)
+    s.run(1000)
+    v = s.particle_velocities()[0]
+    assert v[1] < 0 and abs(v[0]) < 1e-3 * abs(v[1]) and abs(v[2]) < 1e-3 * abs(v[1])
+    assert s.particle_positions()[0, 1] < 14.0
+    root = ET.parse(str(tmp_path / "spheres_00001000.vtp")).getroot()
+    assert root.get("type") == "PolyData"
+
+
+def test_simulation_facade_spheres():
+    sim = Simulation(nx=16, ny=16, nz=16, dim=3)
+    sim.set_fluid(tau=1.0).set_periodic_x(1e-6)
+    sim.add_sphere((7.5, 7.5, 7.5), 3.0, fixed=True)
+    sim.run(200, progress=False)
+    assert sim.particle_forces().shape == (1, 3) and sim.particle_positions().shape == (1, 3)
+    with pytest.raises(ValueError):
+        Simulation(nx=16, ny=16).add_sphere((1, 2, 3), 2.0)
+
+
+def test_capsules_in_3d_name_stage_3():
+    s = SoftFlowSimulation().domain(16, 16, 16, dim=3)
+    with pytest.raises(NotAvailableIn3D, match="stage 3"):
+        s.particle_type("cap", model="skalak", G_s=0.01)
+    with pytest.raises(NotAvailableIn3D):
+        s.gravity(0, -1e-6)                       # gravity on the fluid: not yet in 3D
+    with pytest.raises(ValueError):
+        SoftFlowSimulation().domain(16, 16).particle_type("c").particle("c", (5, 5), fixed=True)

@@ -41,6 +41,7 @@ set(SOFTFLOW_SOURCES
     io/checkpoint.cpp
     engine/simulation.cpp
     nd/fluid.cpp
+    nd/spheres.cpp
 )
 
 add_library(softflow STATIC ${SOFTFLOW_SOURCES})

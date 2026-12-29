@@ -258,6 +258,12 @@ class LBFluid:
         return write_vti(path, arrays)
 
 
+def _encode(a) -> str:
+    """Base64 of a little-endian array with its UInt64 byte count, for VTK XML."""
+    raw = np.ascontiguousarray(a).astype(np.asarray(a).dtype.newbyteorder("<"), copy=False).tobytes()
+    return base64.b64encode(struct.pack("<Q", len(raw)) + raw).decode("ascii")
+
+
 def write_vti(path: str, arrays) -> str:
     """Write point arrays as VTK ImageData: binary (base64) XML that ParaView and
     VisIt read directly. ``arrays`` holds (name, components, array) with arrays

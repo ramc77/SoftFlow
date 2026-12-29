@@ -76,6 +76,22 @@ public:
 
     // ── run ──
     void step();
+    /// Collision, streaming and open planes, without the macroscopic update:
+    /// with a force field, a coupled solver clears the field, calls
+    /// updateMacroscopic() and then sets the new field (see spheres.h).
+    void collideAndStream();
+    void updateMacroscopic() { macroscopic(); }
+
+    // ── per-node force field (immersed boundary), added to the body force ──
+    /// Allocate (and zero) or free the per-node force density field.
+    void useForceField(bool on);
+    bool hasForceField() const { return !force_[0].empty(); }
+    void clearForceField();
+    std::vector<Real>& forceField(int axis) { return force_[axis]; }
+    const std::vector<Real>& forceField(int axis) const { return force_[axis]; }
+    /// Velocity field, writable: an immersed-boundary step corrects it by f / (2 rho).
+    std::vector<Real>& velocityRW(int axis) { return u_[axis]; }
+    bool solidAt(Index n) const { return solid_[n] != 0; }
     void run(std::int64_t steps) { for (std::int64_t s = 0; s < steps; ++s) step(); }
     std::int64_t currentStep() const { return step_; }
 
@@ -101,6 +117,15 @@ private:
     void openPlanes();
     void macroscopic();
     Real tauFromShear(Real gamma_dot) const;
+    /// Total force density at node n: the body force plus the force field.
+    /// Without a field this is the body force alone, the same bits as before.
+    void nodeForce(Index n, Real F[3]) const {
+        if (force_[0].empty()) {
+            F[0] = p_.body_force[0]; F[1] = p_.body_force[1]; F[2] = p_.body_force[2];
+        } else {
+            for (int a = 0; a < 3; ++a) F[a] = p_.body_force[a] + force_[a][static_cast<size_t>(n)];
+        }
+    }
 
     LBFluidParams p_;
     Grid<3> grid_;
@@ -112,6 +137,7 @@ private:
     std::vector<Real> shear_;
     std::vector<std::uint8_t> solid_;
     std::array<std::vector<Real>, 3> inlet_profile_;
+    std::array<std::vector<Real>, 3> force_;   // per-node force density (empty: none)
     std::int64_t step_ = 0;
 };
 

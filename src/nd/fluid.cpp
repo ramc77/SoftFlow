@@ -118,12 +118,13 @@ void LBFluid<L>::initializeFields(const std::vector<Real>& rho, const std::vecto
 
 template <class L>
 void LBFluid<L>::macroscopic() {
-    const auto& F = p_.body_force;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
     for (Index n = 0; n < N_; ++n) {
         if (solid_[n]) { rho_[n] = 0.0; u_[0][n] = u_[1][n] = u_[2][n] = 0.0; continue; }
+        Real F[3];
+        nodeForce(n, F);
         Real r = 0.0, m[3] = {0.0, 0.0, 0.0};
         for (int q = 0; q < L::Q; ++q) {
             const Real fq = f_[q * N_ + n];
@@ -152,7 +153,6 @@ Real LBFluid<L>::tauFromShear(Real g) const {
 
 template <class L>
 void LBFluid<L>::collide() {
-    const auto& F = p_.body_force;
     const bool newtonian = p_.rheology == LBRheology::NEWTONIAN;
     const bool need_pi = !newtonian || p_.collision == LBCollision::REGULARIZED;
 #ifdef _OPENMP
@@ -160,6 +160,8 @@ void LBFluid<L>::collide() {
 #endif
     for (Index n = 0; n < N_; ++n) {
         if (solid_[n]) continue;
+        Real F[3];
+        nodeForce(n, F);
         const Real r = rho_[n];
         const Real u[3] = {u_[0][n], u_[1][n], u_[2][n]};
         const Real tau = newtonian ? p_.tau : tau_[n];
@@ -288,7 +290,6 @@ void LBFluid<L>::stream() {
 
 template <class L>
 void LBFluid<L>::openPlanes() {
-    const auto& F = p_.body_force;
     const Index nx = grid_.n[0], ny = grid_.n[1], nz = grid_.n[2];
     for (int side = 0; side < 2; ++side) {
         const LBFace face = p_.faces[side];
@@ -301,6 +302,9 @@ void LBFluid<L>::openPlanes() {
             for (Index y = 0; y < ny; ++y) {
                 const Index b = xb + nx * (y + ny * z), m = xn + nx * (y + ny * z);
                 if (solid_[b] || solid_[m]) continue;
+                Real F[3], Fb[3];
+                nodeForce(m, F);
+                nodeForce(b, Fb);
                 Real rn = 0.0, mn[3] = {0, 0, 0};
                 for (int q = 0; q < L::Q; ++q) {
                     const Real fq = f_[q * N_ + m];
@@ -320,7 +324,7 @@ void LBFluid<L>::openPlanes() {
                     for (int a = 0; a < 3; ++a) ub[a] = un[a];
                 }
                 // Store populations whose macroscopic velocity (with +F/2) is ub.
-                const Real ubs[3] = {ub[0] - F[0] / (2.0 * rb), ub[1] - F[1] / (2.0 * rb), ub[2] - F[2] / (2.0 * rb)};
+                const Real ubs[3] = {ub[0] - Fb[0] / (2.0 * rb), ub[1] - Fb[1] / (2.0 * rb), ub[2] - Fb[2] / (2.0 * rb)};
                 const Real uns[3] = {un[0] - F[0] / (2.0 * rn), un[1] - F[1] / (2.0 * rn), un[2] - F[2] / (2.0 * rn)};
                 for (int q = 0; q < L::Q; ++q)
                     f_[q * N_ + b] = feq<L>(q, rb, ubs) + (f_[q * N_ + m] - feq<L>(q, rn, uns));
@@ -335,6 +339,27 @@ void LBFluid<L>::step() {
     openPlanes();
     macroscopic();
     ++step_;
+}
+
+template <class L>
+void LBFluid<L>::collideAndStream() {
+    collide();
+    stream();
+    openPlanes();
+    ++step_;
+}
+
+template <class L>
+void LBFluid<L>::useForceField(bool on) {
+    for (auto& v : force_) {
+        if (on) v.assign(N_, 0.0);
+        else v.clear();
+    }
+}
+
+template <class L>
+void LBFluid<L>::clearForceField() {
+    for (auto& v : force_) std::fill(v.begin(), v.end(), 0.0);
 }
 
 template <class L>
