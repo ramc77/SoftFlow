@@ -40,8 +40,9 @@ fixed=)` and `set_gravity(gx, gy, gz)`. Capsules (`particle_type` without
 | --- | --- |
 | Kernel | weights sum to 1 and first moment 0 in the bulk; uniform field interpolated exactly at walls; 2D stencil on D2Q9 |
 | Hydrodynamic radius, markers at R (Hasimoto drag, Sangani and Acrivos 1982) | R_h = R_m + 0.67 (R = 4, tau = 1), + 0.65 (R = 4, tau = 0.8), + 0.57 (R = 6) |
-| Free sphere settling in a periodic box, R = 4, density 3 | terminal velocity 0.9999 of the fixed-sphere drag prediction (Re 0.02) |
-| Free sphere in simple shear, R = 4, walls 4 radii away | rotation 0.977 of gamma / 2 |
+| Free sphere settling in a periodic box, R = 4, density 3 | terminal velocity 1.0001 of the fixed-sphere drag prediction (Re 0.03) |
+| Free sphere in simple shear, R = 4, walls 4 radii away | rotation 0.98 of gamma / 2 |
+| Sphere moving midway between two walls, R = 4, R / (H/2) = 1/3 | drag 1.002 of Faxen's correction (Happel and Brenner 1965, eq. 7-4.39) once the periodic copies of the sphere are removed; their effect falls as 1 / W^2 (F / F0 = 1.275, 1.333, 1.392, 1.435 at box widths 40, 48, 64, 96) |
 | Momentum | steady drag carries the whole body force to 5e-7 |
 | OpenMP 1 and 4 threads | same bits |
 
@@ -59,7 +60,5 @@ not a CI test.
 
 ## Not yet in stage 2
 
-- Settling between two plates against the Faxen wall correction: the walls
-  and the renormalised kernel are in, the benchmark run is still to do.
 - Sphere-sphere and sphere-wall contact and lubrication come in stage 4.
 - Random insertion of many spheres (`generate()` in 3D).

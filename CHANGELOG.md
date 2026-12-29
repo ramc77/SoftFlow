@@ -22,8 +22,9 @@ strict build); stage 1 3D fluid results unchanged too.
   correction 0.52 + 2.4 / R^2. `LBFluid` gains a per-node force field.
 - **Verification** `test_v30_spheres`: kernel moments and wall
   renormalisation; Hasimoto drag 0.9996 at R = 4; free settling at 1.0001 of
-  the drag prediction; rotation in shear 0.98 of gamma / 2; thread-count
-  independence. `docs/3d/stage2.md`.
+  the drag prediction; rotation in shear 0.98 of gamma / 2; a sphere moving
+  midway between two walls at 1.002 of Faxen's correction (periodic copies
+  removed); thread-count independence. `docs/3d/stage2.md`.
 
 ## v3.0 stage 1 (unreleased): 3D fluid on the same commands as 2D
 

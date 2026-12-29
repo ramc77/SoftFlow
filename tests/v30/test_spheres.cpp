@@ -8,7 +8,10 @@
 //   3. A free sphere settling in a periodic box reaches the terminal velocity
 //      that the fixed-sphere drag predicts.
 //   4. A free sphere in simple shear rotates at half the shear rate.
-//   5. Momentum balance (force on fluid = force on sphere) and the same bits
+//   5. A sphere moving midway between two walls against Faxen's wall
+//      correction (Happel and Brenner 1965, eq. 7-4.39), after removing the
+//      periodic copies of the sphere, whose effect falls as 1 / W^2.
+//   6. Momentum balance (force on fluid = force on sphere) and the same bits
 //      for any OpenMP thread count.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
@@ -201,6 +204,55 @@ TEST_CASE("A free sphere in simple shear rotates at half the shear rate") {
                 sus.sphere(0).velocity[0], sus.sphere(0).velocity[1], sus.sphere(0).velocity[2]);
     CHECK(std::abs(ratio - 1.0) < 0.03);
     CHECK(std::abs(sus.sphere(0).velocity[0]) < 1e-3 * Uw);
+}
+
+namespace {
+
+/// Drag on a sphere held midway between walls a gap H apart, in a box W x W
+/// in x and z, in the sphere's frame (walls and far fluid at -U). Returns
+/// F / (6 pi mu R U).
+Real wallDrag(Real R, Index H, Index W) {
+    const Real U = 0.004, tau = 1.0, mu = (tau - 0.5) / 3.0;
+    LBFluidParams p;
+    p.nx = W; p.ny = H; p.nz = W;
+    p.tau = tau;
+    p.collision = LBCollision::TRT;
+    p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::PERIODIC, LBFace::PERIODIC};
+    p.wall_velocity[2] = {-U, 0.0, 0.0};
+    p.wall_velocity[3] = {-U, 0.0, 0.0};
+    LBFluid<D3Q19Lattice> f(p);
+    f.initialize({-U, 0.0, 0.0});
+    SphereSuspension<D3Q19Lattice> sus(f, SphereParams{});
+    RigidSphere s;
+    s.center = {0.5 * (W - 1), 0.5 * (H - 1), 0.5 * (W - 1)};
+    s.radius = R;
+    s.fixed = true;
+    sus.addSphere(s);
+    Real last = 0.0;
+    for (int k = 0; k < 200; ++k) {
+        sus.run(250);
+        const Real F = -sus.sphere(0).force[0];
+        if (k > 4 && std::abs(F - last) < 2e-6 * std::abs(F)) break;
+        last = F;
+    }
+    return -sus.sphere(0).force[0] / (6.0 * PI * mu * R * U);
+}
+
+}  // namespace
+
+TEST_CASE("A sphere moving midway between two walls follows Faxen's wall correction") {
+    const Real R = 4.0;
+    const Index H = 24;                      // kappa = R / (H / 2) = 1/3
+    const Real k = R / (0.5 * H);
+    const Real faxen = 1.0 / (1.0 - 1.004 * k + 0.418 * k * k * k + 0.21 * k * k * k * k - 0.169 * std::pow(k, 5));
+    const Real a = wallDrag(R, H, 48), b = wallDrag(R, H, 64);
+    // periodic copies: F(W) = F_inf - c / W^2
+    const Real c = (b - a) / (1.0 / (48.0 * 48.0) - 1.0 / (64.0 * 64.0));
+    const Real inf = b + c / (64.0 * 64.0);
+    std::printf("walls kappa=1/3: F/F0 = %.4f (W=48), %.4f (W=64), %.4f (W -> inf); Faxen %.4f; ratio %.4f\n",
+                a, b, inf, faxen, inf / faxen);
+    CHECK(a < b);                            // the copies lower the drag, less in a wider box
+    CHECK(std::abs(inf / faxen - 1.0) < 0.015);
 }
 
 TEST_CASE("Spheres: same bits for any OpenMP thread count; invalid setups refused") {
