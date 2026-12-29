@@ -43,7 +43,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Configure and build
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON=OFF -DSOFTFLOW_STRICT_FP=ON
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON=OFF -DSOFTFLOW_STRICT_FP=ON \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5   # doctest 2.4.11 asks for CMake < 3.5; CMake 4 refuses that without this
           cmake --build build -j4 --target test_lattice test_nd_templates test_v20_quasi2d
       - name: Unit tests for the dimension templates and the 2D lattice
         run: ctest --test-dir build -R "test_lattice|test_nd_templates|test_v20_quasi2d" --output-on-failure
