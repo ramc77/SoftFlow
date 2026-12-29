@@ -95,3 +95,22 @@ TEST_CASE("membrane tension laws match the plane-strain references") {
     }
     vv::close(out);
 }
+
+// v2.0.3: the auto-tuned WLC ring has the same small-strain edge stiffness
+// as the neo-Hookean ring with the same G_s (4 G_s at lambda = 1, power term
+// included). Before v2.0.3 it was about 2.5 times softer.
+TEST_CASE("WLC small-strain stiffness matches neo-Hookean at the same G_s") {
+    const Real Gs = 0.01;
+    MembraneParams nh; nh.model = MembraneModel::NEO_HOOKEAN; nh.G_s = Gs;
+    MembraneParams wl; wl.model = MembraneModel::WLC;         wl.G_s = Gs;
+    for (Real lam : {1.001, 0.999}) {
+        const Real Tn = measuredTension(nh, lam);
+        const Real Tw = measuredTension(wl, lam);
+        INFO("lambda = " << lam << ": neo-Hookean " << Tn << ", WLC " << Tw);
+        CHECK(std::abs(Tw - Tn) / Tn < 0.01);
+    }
+    // Slope from a symmetric difference: dT/dlambda = 4 G_s.
+    const Real h = 1e-4;
+    const Real slope = (measuredTension(wl, 1.0 + h) + measuredTension(wl, 1.0 - h)) / (2.0 * h);
+    CHECK(std::abs(slope - 4.0 * Gs) / (4.0 * Gs) < 1e-3);
+}

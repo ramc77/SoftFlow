@@ -34,9 +34,33 @@ Let `λ = L / L₀` for an edge with current length `L` and rest length
 (`capsule.cpp:286, 312–313, 350, 396–400`.) For biological capsules
 (red blood cells, drug carriers) **Skalak** is the recommended
 default: it is strain-hardening and area-stiff, matching the RBC
-membrane response observed in single-cell stretch experiments. WLC
-auto-tunes its parameters to match Skalak shear modulus at rest
-(`capsule.cpp:84–99`).
+membrane response observed in single-cell stretch experiments.
+
+All laws are the plane-strain restriction of the surface law to one edge
+(stretch `λ₁ = λ` along the edge, transverse stretch `λ₂ = 1`; Barthès-Biesel,
+Diaz & Dhenin, JFM 460, 2002). Their small-strain edge stiffness
+`dF/dλ` at `λ = 1` is `k_stretch` (Hookean), `4 G_s` (neo-Hookean) and
+`2 G_s (1 + C_skalak)` (Skalak, so `4 G_s` for `C = 1`). When `wlc_kBT_p`
+is left at 0, WLC sets it so that its small-strain stiffness is also `4 G_s`,
+counting the power term (since v2.0.3; before, WLC rings were about 2.5
+times softer than neo-Hookean rings with the same `G_s`).
+
+## Benchmarks for 2D capsules
+
+A SoftFlow capsule is a 2D ring, so compare it with 2D results, not with
+3D spherical-capsule results such as `D = 25 Ca / 4` or Lac et al. (2004).
+A ring whose only elasticity is tension along the membrane and that encloses
+a fixed area can change shape with a uniform stretch that is only second
+order in the deformation, so `D` is not linear in `Ca` at small `Ca`.
+The standard 2D case is a circular ring with the linear tension law
+`T = E (λ − 1)` (SoftFlow's `HOOKEAN` law with `k_stretch = E`), no bending,
+in unbounded shear, with `Ca = μ γ̇ R / E`: Breyiannis & Pozrikidis,
+Theor. Comput. Fluid Dyn. 13, 327 (2000), and Mendez, Gibaud & Nicoud,
+J. Comput. Phys. (2014), doi:10.1016/j.jcp.2013.08.061 (Fig. 8, Ca = 0.003125
+to 0.125). `tests/verification/test_capsule_shear_2d.cpp` runs this case at
+2R/H = 0.1, checks steadiness, area and resolution (R = 8 and 12), and writes
+`D` and the tilt angle to `capsule_shear_2d.csv` for comparison with those
+curves (at Ca = 0.05: D = 0.40, tilt 29.5 degrees).
 
 The reduced Skalak law loses stiffness below `λ = 1/√3`, so a strongly
 compressed edge could collapse. The compression branch has the same

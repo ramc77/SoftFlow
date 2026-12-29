@@ -1,5 +1,35 @@
 # Changelog
 
+## v2.0.3 (unreleased)
+
+Fixes from the December 29 review. **Results change for non-Newtonian runs
+with viscosity contrast and for WLC membranes with automatic parameters.**
+Newtonian runs and the other membrane laws are unchanged.
+
+### Fixed
+- **Viscosity contrast with a non-Newtonian fluid.** The power-law or
+  Carreau update rebuilt the relaxation time at every fluid node after the
+  viscosity field had set the interior values, so inside capsules the
+  viscosity fell back to the outer value (lambda = 1 in practice). The
+  interior viscosity is now the local rheological viscosity times
+  `viscosity_ratio`. Test: `test_viscosity_contrast`.
+- **Python `viscosity_contrast()` no longer warns that it has no effect.**
+  The contrast has always reached the collision operators; the warning and
+  docstring said otherwise.
+- **WLC stiffness.** With `wlc_kBT_p = 0`, WLC rings now have the same
+  small-strain edge stiffness as neo-Hookean rings with the same `G_s`
+  (4 G_s, power term included). They were about 2.5 times softer. To repeat
+  an older WLC run, set `wlc_kBT_p` and `wlc_k_pow` explicitly. Test: new
+  case in `test_membrane_constitutive`.
+
+### Added
+- **2D capsule-in-shear benchmark** (`test_capsule_shear_2d`): the linear
+  tension ring of Breyiannis & Pozrikidis (2000) and Mendez et al. (2014),
+  with steadiness, area and resolution checks and a CSV of D and the tilt
+  angle. `docs/theory/membrane.md` explains why 2D capsules must not be
+  compared with 3D results such as D = 25 Ca / 4, and states the
+  plane-strain form and small-strain stiffness of every law.
+
 ## v2.0.2
 
 Quasi-2D fixes. **Quasi-2D runs with contacts, bonds or a non-Newtonian

@@ -101,20 +101,25 @@ Capsule::Capsule(int id, Vec2d center, Real radius, int num_nodes,
         // Power-law repulsive:   F_pow = -k_pow / L^m  (m=1 in 2D)
         // At rest (x = L0/L_max), net force = 0 → k_pow determined
         //
-        // If wlc_kBT_p == 0, auto-compute from G_s so that the
-        // linearized spring constant at rest matches G_s:
-        //   dF/dL|_{L=L0} ≈ G_s / L0  (match Skalak at small deformation)
+        // If wlc_kBT_p == 0, auto-compute it from G_s so that the WLC ring
+        // has the same small-strain edge stiffness as the neo-Hookean and
+        // Skalak (C = 1) rings, dT/dlambda = 4 G_s at lambda = 1. The slope
+        // counts both terms: with A = kBT/p, g(x) = 1/(2(1-x)^3) + 1 and
+        // h(x) = 1/(4(1-x)^2) - 1/4 + x, the power term chosen below
+        // (k_pow = A h(x0) L0, zero net force at rest) gives
+        //   dF/dlambda|_{L0} = A [x0 g(x0) + h(x0)].
+        // (Before v2.0.3 only the WLC term was matched, to G_s instead of
+        // 4 G_s, which made WLC rings about 2.5 times softer.)
         if (rest_lengths_.size() > 0) {
             Real L0 = rest_lengths_[0];
             Real L_max = wlc_L_max_ratio_ * L0;
             Real x0 = L0 / L_max;  // rest extension ratio
 
             if (wlc_kBT_p_ <= 0.0) {
-                // dF_wlc/dx = (kBT/p) * [1/(2(1-x)^3) + 1]
-                // dF/dL = (dF/dx) * (1/L_max)
-                // Set dF/dL = G_s/L0 → kBT/p = G_s * L_max / (L0 * [1/(2(1-x0)^3) + 1])
-                Real denom = 1.0 / (2.0 * (1.0-x0)*(1.0-x0)*(1.0-x0)) + 1.0;
-                wlc_kBT_p_ = G_s_ * L_max / (L0 * denom);
+                const Real om = 1.0 - x0;
+                const Real g = 1.0 / (2.0 * om * om * om) + 1.0;
+                const Real h = 1.0 / (4.0 * om * om) - 0.25 + x0;
+                wlc_kBT_p_ = 4.0 * G_s_ / (x0 * g + h);
             }
 
             if (wlc_k_pow_ <= 0.0) {
@@ -364,10 +369,11 @@ void Capsule::computeStretchingForcesHookean() {
 
 void Capsule::computeStretchingForcesNeoHookean() {
     // Neo-Hookean law for 2D membranes (Barthes-Biesel 2016, Sui et al. 2008)
-    // Strain energy: W = G_s/2 * (I1 - 1 + 1/(I1+1))
-    // In 1D (edge): lambda = L/L0, incompressible transverse: lambda_perp = 1/lambda
-    // Tension: T = G_s * (lambda^2 - 1/lambda^2) / lambda
-    // Force per edge: F = T * L0 = G_s * (lambda - 1/lambda^3)
+    // Plane-strain restriction to the edge (lambda_1 = lambda = L/L0,
+    // transverse lambda_2 = 1; Barthes-Biesel, Diaz & Dhenin, JFM 2002):
+    //   T_1 = (G_s / (lambda_1 lambda_2)) (lambda_1^2 - 1/(lambda_1 lambda_2)^2)
+    //       = G_s (lambda - 1/lambda^3)
+    // applied along the edge; small-strain stiffness dT/dlambda = 4 G_s.
     for (int i = 0; i < num_nodes_; ++i) {
         int j = next(i);
         Vec2d diff = minImageDiff(nodes_[j], nodes_[i]);
