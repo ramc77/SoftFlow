@@ -1,6 +1,6 @@
 #pragma once
-// SoftFlow 3.0 groundwork: the simulation mode and the compute backend.
-// Stage 0 only describes them; the 3D mode and the GPU and MPI backends
+// SoftFlow 3.0: the simulation dimension and the compute backend.
+// 3D runs the fluid (stage 1); particles in 3D and the GPU and MPI backends
 // arrive in later stages.
 #include <string>
 #include <vector>
@@ -20,6 +20,6 @@ inline std::vector<std::string> compiledBackends() {
 }
 
 /// Dimensions this build can run.
-inline std::vector<int> supportedDimensions() { return {2}; }
+inline std::vector<int> supportedDimensions() { return {2, 3}; }
 
 }  // namespace softflow::nd

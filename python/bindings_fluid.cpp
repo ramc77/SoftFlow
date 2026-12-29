@@ -1,10 +1,12 @@
-// Python bindings for the SoftFlow 3.0 stage-1 3D fluid (src/nd/fluid3d.h).
-// Arrays come back as NumPy arrays of shape (nz, ny, nx), index [z, y, x].
+// Python bindings for the SoftFlow 3.0 lattice Boltzmann fluid (src/nd/fluid.h),
+// one class per lattice. Arrays come back as NumPy arrays of shape
+// (nz, ny, nx), index [z, y, x]; nz = 1 for D2Q9. The front end is
+// pysoftflow.SoftFlowSimulation with domain(..., dim=3).
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/numpy.h>
 
-#include "../src/nd/fluid3d.h"
+#include "../src/nd/fluid.h"
 
 namespace py = pybind11;
 using namespace softflow;
@@ -29,9 +31,9 @@ std::vector<Real> flat(const py::array_t<Real, py::array::c_style | py::array::f
 
 template <class L>
 void bindFluid(py::module_& m, const char* name) {
-    using F = Fluid3D<L>;
+    using F = LBFluid<L>;
     py::class_<F>(m, name)
-        .def(py::init<const Fluid3DParams&>(), py::arg("params"))
+        .def(py::init<const LBFluidParams&>(), py::arg("params"))
         .def("setSolid", &F::setSolid, py::arg("x"), py::arg("y"), py::arg("z"), py::arg("solid") = true)
         .def("isSolid", &F::isSolid)
         .def("setSolidMask", [](F& f, py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> mask) {
@@ -81,33 +83,34 @@ void bindFluid(py::module_& m, const char* name) {
 
 }  // namespace
 
-void bind_fluid3d(py::module_& m) {
-    py::enum_<Collision3D>(m, "Collision3D")
-        .value("BGK", Collision3D::BGK).value("TRT", Collision3D::TRT)
-        .value("REGULARIZED", Collision3D::REGULARIZED);
-    py::enum_<Rheology3D>(m, "Rheology3D")
-        .value("NEWTONIAN", Rheology3D::NEWTONIAN).value("POWER_LAW", Rheology3D::POWER_LAW)
-        .value("CARREAU", Rheology3D::CARREAU);
-    py::enum_<Face3D>(m, "Face3D")
-        .value("PERIODIC", Face3D::PERIODIC).value("WALL", Face3D::WALL)
-        .value("VELOCITY", Face3D::VELOCITY).value("PRESSURE", Face3D::PRESSURE);
-    py::class_<Fluid3DParams>(m, "Fluid3DParams")
+void bind_lbfluid(py::module_& m) {
+    py::enum_<LBCollision>(m, "LBCollision")
+        .value("BGK", LBCollision::BGK).value("TRT", LBCollision::TRT)
+        .value("REGULARIZED", LBCollision::REGULARIZED);
+    py::enum_<LBRheology>(m, "LBRheology")
+        .value("NEWTONIAN", LBRheology::NEWTONIAN).value("POWER_LAW", LBRheology::POWER_LAW)
+        .value("CARREAU", LBRheology::CARREAU);
+    py::enum_<LBFace>(m, "LBFace")
+        .value("PERIODIC", LBFace::PERIODIC).value("WALL", LBFace::WALL)
+        .value("VELOCITY", LBFace::VELOCITY).value("PRESSURE", LBFace::PRESSURE);
+    py::class_<LBFluidParams>(m, "LBFluidParams")
         .def(py::init<>())
-        .def_readwrite("nx", &Fluid3DParams::nx).def_readwrite("ny", &Fluid3DParams::ny)
-        .def_readwrite("nz", &Fluid3DParams::nz).def_readwrite("tau", &Fluid3DParams::tau)
-        .def_readwrite("rho0", &Fluid3DParams::rho0).def_readwrite("collision", &Fluid3DParams::collision)
-        .def_readwrite("trt_lambda", &Fluid3DParams::trt_lambda)
-        .def_readwrite("body_force", &Fluid3DParams::body_force)
-        .def_readwrite("faces", &Fluid3DParams::faces)
-        .def_readwrite("wall_velocity", &Fluid3DParams::wall_velocity)
-        .def_readwrite("inlet_velocity", &Fluid3DParams::inlet_velocity)
-        .def_readwrite("outlet_density", &Fluid3DParams::outlet_density)
-        .def_readwrite("rheology", &Fluid3DParams::rheology)
-        .def_readwrite("nn_K", &Fluid3DParams::nn_K).def_readwrite("nn_n", &Fluid3DParams::nn_n)
-        .def_readwrite("nn_nu_0", &Fluid3DParams::nn_nu_0).def_readwrite("nn_nu_inf", &Fluid3DParams::nn_nu_inf)
-        .def_readwrite("nn_lambda", &Fluid3DParams::nn_lambda)
-        .def_readwrite("nn_tau_min", &Fluid3DParams::nn_tau_min)
-        .def_readwrite("nn_tau_max", &Fluid3DParams::nn_tau_max);
-    bindFluid<D3Q19Lattice>(m, "Fluid3D_D3Q19");
-    bindFluid<D3Q27Lattice>(m, "Fluid3D_D3Q27");
+        .def_readwrite("nx", &LBFluidParams::nx).def_readwrite("ny", &LBFluidParams::ny)
+        .def_readwrite("nz", &LBFluidParams::nz).def_readwrite("tau", &LBFluidParams::tau)
+        .def_readwrite("rho0", &LBFluidParams::rho0).def_readwrite("collision", &LBFluidParams::collision)
+        .def_readwrite("trt_lambda", &LBFluidParams::trt_lambda)
+        .def_readwrite("body_force", &LBFluidParams::body_force)
+        .def_readwrite("faces", &LBFluidParams::faces)
+        .def_readwrite("wall_velocity", &LBFluidParams::wall_velocity)
+        .def_readwrite("inlet_velocity", &LBFluidParams::inlet_velocity)
+        .def_readwrite("outlet_density", &LBFluidParams::outlet_density)
+        .def_readwrite("rheology", &LBFluidParams::rheology)
+        .def_readwrite("nn_K", &LBFluidParams::nn_K).def_readwrite("nn_n", &LBFluidParams::nn_n)
+        .def_readwrite("nn_nu_0", &LBFluidParams::nn_nu_0).def_readwrite("nn_nu_inf", &LBFluidParams::nn_nu_inf)
+        .def_readwrite("nn_lambda", &LBFluidParams::nn_lambda)
+        .def_readwrite("nn_tau_min", &LBFluidParams::nn_tau_min)
+        .def_readwrite("nn_tau_max", &LBFluidParams::nn_tau_max);
+    bindFluid<D2Q9Lattice>(m, "LBFluid_D2Q9");
+    bindFluid<D3Q19Lattice>(m, "LBFluid_D3Q19");
+    bindFluid<D3Q27Lattice>(m, "LBFluid_D3Q27");
 }

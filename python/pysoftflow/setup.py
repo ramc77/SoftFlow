@@ -57,6 +57,9 @@ from typing import Optional, Tuple, Union, List
 import numpy as np
 import softflow_core as _sc
 
+from ._dim3 import NotAvailableIn3D, two_d_only, not_in_3d
+from . import _dim3
+
 
 def _fmt_time(seconds: float) -> str:
     """Format seconds into a human-readable string (e.g. '1m 23s')."""
@@ -199,6 +202,15 @@ class SoftFlowSimulation:
         self._backend: str = "openmp"
         self._threads: Optional[int] = None
 
+        # v3.0: settings shared by 2D and 3D, and the 3D-only ones
+        self._lattice: str = "D2Q9"
+        self._rheology: dict = {}
+        self._body_force3: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._wall_velocities: dict = {}
+        self._inlet_profile = None
+        self._solid_mask = None
+        self._fluid3d = None
+
         # Unit conversion (set by units())
         # _unit_dx, _unit_dt, _unit_rho are created only when units() is called
 
@@ -216,8 +228,16 @@ class SoftFlowSimulation:
     # ══════════════════════════════════════════════════════════
 
     def domain(self, nx: int, ny: int, nz: Optional[int] = None,
-               dim: Optional[int] = None) -> "SoftFlowSimulation":
-        """Define the simulation domain size in lattice units.
+               dim: Optional[int] = None, *, dimension: Optional[int] = None,
+               lattice: Optional[str] = None) -> "SoftFlowSimulation":
+        """Define the simulation domain size and dimension, in lattice units.
+
+        As with LAMMPS's ``dimension`` command, this one choice sets the
+        dimension for every later command: ``boundary``, ``fluid``,
+        ``rheology``, ``body_force``, ``obstacle``, ``moving_wall``,
+        ``output``, ``thermo`` and ``run`` then act in 2D or 3D. Commands that
+        have no 3D version yet (particles, contact, quasi-2D, scalars) raise
+        ``NotAvailableIn3D`` in a 3D run, naming the stage that brings them.
 
         Parameters
         ----------
@@ -227,16 +247,32 @@ class SoftFlowSimulation:
             Domain height (number of rows).
         nz : int, optional
             Domain depth for a 3D run. Leave out for 2D and quasi-2D.
-        dim : int, optional
-            2 (default) or 3. Defaults to 3 when ``nz`` is given. 3D runs
-            arrive in a later SoftFlow 3.0 stage; until then ``dim=3``
-            raises ``NotImplementedError``.
+        dim, dimension : int, optional
+            2 (default) or 3 (``dimension`` is the same, LAMMPS spelling).
+            Defaults to 3 when ``nz`` is given.
+        lattice : str, optional
+            3D only: ``"D3Q19"`` (default) or ``"D3Q27"``. 2D runs use D2Q9.
         """
         from .backends import resolve_dimension
+        if dimension is not None:
+            if dim is not None and dim != dimension:
+                raise ValueError("give dim or dimension, not both")
+            dim = dimension
         self._dim = resolve_dimension(dim, nz)
         if nx < 3 or ny < 3:
             raise ValueError("Domain must be at least 3x3")
-        self._domain = {"nx": nx, "ny": ny}
+        if self._dim == 3:
+            lat = (lattice or "D3Q19").upper()
+            if lat not in ("D3Q19", "D3Q27"):
+                raise ValueError("a 3D lattice is 'D3Q19' or 'D3Q27'")
+            self._lattice = lat
+            self._domain = {"nx": nx, "ny": ny, "nz": int(nz)}
+            self._boundary = {"x": "inlet_outlet", "y": "wall", "z": "wall", "capsules": "follow"}
+        else:
+            if lattice not in (None, "D2Q9", "d2q9"):
+                raise ValueError("2D runs use the D2Q9 lattice; D3Q19 and D3Q27 need dim=3")
+            self._lattice = "D2Q9"
+            self._domain = {"nx": nx, "ny": ny}
         return self
 
     def backend(self, name: str = "openmp", fallback: Optional[str] = None,
@@ -265,16 +301,20 @@ class SoftFlowSimulation:
         return self
 
     def boundary(self, x: str = "inlet_outlet", y: str = "wall",
-                 capsules: str = "follow") -> "SoftFlowSimulation":
+                 capsules: str = "follow", *, z: Optional[str] = None) -> "SoftFlowSimulation":
         """Set boundary conditions.
 
         Parameters
         ----------
         x : str
             X-direction: ``"periodic"``, ``"inlet_outlet"`` (default),
-            or ``"closed"`` (solid walls on all 4 sides).
+            or ``"closed"`` (solid walls on all 4 sides; in 3D, walls at both
+            x ends, ``"wall"`` is the same).
         y : str
-            Y-direction: ``"wall"`` (default), ``"periodic"``, or ``"open"``.
+            Y-direction: ``"wall"`` (default), ``"periodic"``, or ``"open"``
+            (2D only).
+        z : str, optional
+            3D only: ``"wall"`` (default) or ``"periodic"``.
         capsules : str
             Capsule streamwise behaviour: ``"follow"`` (default) uses the same
             x-BC as the fluid; ``"periodic"`` recirculates capsules in x
@@ -283,6 +323,11 @@ class SoftFlowSimulation:
             sustained concentration while the fluid is velocity/pressure-driven.
         """
         self._require_domain("boundary")
+        if self._dim == 3:
+            self._boundary = _dim3.check_boundary_3d(x, y, z or "wall", capsules)
+            return self
+        if z is not None:
+            raise ValueError("boundary(z=...) needs a 3D domain: domain(nx, ny, nz, dim=3)")
         valid_x = ("periodic", "inlet_outlet", "closed")
         valid_y = ("wall", "periodic", "open")
         valid_caps = ("follow", "periodic")
@@ -301,13 +346,24 @@ class SoftFlowSimulation:
         Parameters
         ----------
         shape : str
-            ``"circle"``, ``"rect"``, or ``"polygon"``.
+            ``"circle"``, ``"rect"``, or ``"polygon"``. In 3D also
+            ``"sphere"``, ``"box"`` and ``"cylinder"``; the 2D shapes are then
+            extruded through the whole depth in z.
         **kwargs
             For circle: ``center=(cx, cy)``, ``radius=r``.
             For rect: ``p1=(x0, y0)``, ``p2=(x1, y1)``.
             For polygon: ``vertices=[(x0,y0), (x1,y1), ...]``.
+            For sphere: ``center=(x, y, z)``, ``radius=r``.
+            For box: ``p1=(x0, y0, z0)``, ``p2=(x1, y1, z1)``.
+            For cylinder: ``center=(a, b)``, ``radius=r``, ``axis="z"``
+            (``"x"`` or ``"y"`` also; ``center`` is in the other two axes).
         """
         self._require_domain("obstacle")
+        if self._dim == 3:
+            self._obstacles.append(_dim3.check_obstacle_3d(shape, kwargs))
+            return self
+        if shape in ("sphere", "box", "cylinder"):
+            raise ValueError(f"a {shape!r} obstacle needs a 3D domain; in 2D use 'circle', 'rect' or 'polygon'")
         if shape == "circle":
             center = kwargs.get("center")
             radius = kwargs.get("radius")
@@ -369,8 +425,9 @@ class SoftFlowSimulation:
         collision: str = "bgk",
         max_lattice_force: Optional[float] = None,
         mrt_lambda: Optional[float] = None,
+        trt_lambda: Optional[float] = None,
     ) -> "SoftFlowSimulation":
-        """Configure the fluid solver.
+        """Configure the fluid solver (the same command in 2D and 3D).
 
         Parameters
         ----------
@@ -400,6 +457,7 @@ class SoftFlowSimulation:
         collision : str
             Collision operator: ``"bgk"`` (default), ``"mrt"``, or ``"regularized"``.
             Regularized BGK (Latt & Chopard 2006) gives better stability at low tau.
+            3D: ``"bgk"``, ``"trt"`` (two relaxation times) or ``"regularized"``.
         max_lattice_force : float, optional
             IBM/body-force per-cell magnitude cap (default 0.01). Membrane
             forces during dense collisions can exceed the default cap and
@@ -412,8 +470,20 @@ class SoftFlowSimulation:
             Lambda = (1/s_nu - 1/2)(1/s_q - 1/2) (default 3/16), which puts
             bounce-back walls at the same place for every tau. ``<= 0``
             restores the v1.1 fixed ``s_q = 1.4``.
+        trt_lambda : float, optional
+            3D, TRT only: the magic parameter (default 3/16, walls exactly
+            half-way).
+
+        In 3D, ``inlet_velocity`` may be a number (along x) or (ux, uy, uz).
         """
         self._require_domain("fluid")
+        if self._dim == 3:
+            return self._fluid_3d(type, tau, density, viscosity, inlet_velocity, outlet_density,
+                                  inlet_density, use_mrt, collision, max_lattice_force,
+                                  mrt_lambda, trt_lambda)
+        if trt_lambda is not None or collision == "trt":
+            raise ValueError("collision='trt' is the 3D fluid's operator; in 2D use collision='mrt', "
+                             "whose mrt_lambda (default 3/16) gives the same wall placement")
         if type not in _FLUID_PRESETS:
             raise ValueError(f"Unknown fluid type: {type!r}. "
                              f"Choose from {list(_FLUID_PRESETS.keys())}")
@@ -462,6 +532,100 @@ class SoftFlowSimulation:
         self._fluid_config = config
         return self
 
+    def _fluid_3d(self, type, tau, density, viscosity, inlet_velocity, outlet_density,
+                  inlet_density, use_mrt, collision, max_lattice_force, mrt_lambda, trt_lambda):
+        if type not in _FLUID_PRESETS:
+            raise ValueError(f"Unknown fluid type: {type!r}. Choose from {list(_FLUID_PRESETS.keys())}")
+        if type == "none":
+            raise not_in_3d("fluid(type='none')", "particles")
+        if use_mrt or collision == "mrt" or mrt_lambda is not None:
+            raise not_in_3d("collision='mrt'", "mrt")
+        if collision not in ("bgk", "trt", "regularized"):
+            raise ValueError(f"3D collision must be 'bgk', 'trt' or 'regularized', got {collision!r}")
+        if inlet_density is not None:
+            raise not_in_3d("fluid(inlet_density=...)", "pressure_inlet")
+        preset = _FLUID_PRESETS[type]
+        config = {"type": type, "method": "lbm", "tau": preset.get("tau", 0.8),
+                  "rho0": preset.get("rho0", 1.0), "collision": collision}
+        if viscosity is not None:
+            config["tau"] = 3.0 * viscosity + 0.5
+        if tau is not None:
+            config["tau"] = tau
+        if density is not None:
+            config["rho0"] = density
+        if inlet_velocity is not None:
+            config["inlet_velocity"] = (float(inlet_velocity) if np.isscalar(inlet_velocity)
+                                        else _dim3.as_vec3(inlet_velocity, "inlet_velocity"))
+        if outlet_density is not None:
+            config["outlet_density"] = outlet_density
+        if trt_lambda is not None:
+            config["trt_lambda"] = float(trt_lambda)
+        if max_lattice_force is not None:
+            config["max_lattice_force"] = float(max_lattice_force)   # used with particles
+        self._fluid_config = config
+        return self
+
+    def rheology(self, model: str = "newtonian", *, K: float = 0.1, n: float = 0.5,
+                 nu_0: float = 0.1667, nu_inf: float = 0.0033, lam: float = 3.313,
+                 tau_min: float = 0.505, tau_max: float = 2.0) -> "SoftFlowSimulation":
+        """Viscosity model of the suspending fluid, the same in 2D and 3D.
+
+        Parameters
+        ----------
+        model : str
+            ``"newtonian"`` (default, viscosity from ``fluid(tau=...)``),
+            ``"power_law"`` (nu = K * gamma_dot**(n - 1)) or ``"carreau"``
+            (nu = nu_inf + (nu_0 - nu_inf) * (1 + (lam gamma_dot)**2)**((n - 1)/2)).
+        K, n : float
+            Power-law consistency and index (n < 1 shear-thinning); ``n`` is
+            also the Carreau index.
+        nu_0, nu_inf, lam : float
+            Carreau zero- and infinite-shear viscosity and time constant.
+        tau_min, tau_max : float
+            Bounds on the local relaxation time, for stability.
+        """
+        models = ("newtonian", "power_law", "carreau")
+        if model not in models:
+            raise ValueError(f"model must be one of {models}, got {model!r}")
+        if not (0.5 < tau_min < tau_max):
+            raise ValueError("need 0.5 < tau_min < tau_max")
+        if model == "newtonian":
+            self._rheology = {}
+        else:
+            self._rheology = {"model": model, "K": float(K), "n": float(n), "nu_0": float(nu_0),
+                              "nu_inf": float(nu_inf), "lam": float(lam),
+                              "tau_min": float(tau_min), "tau_max": float(tau_max)}
+        return self
+
+    def solid_mask(self, mask) -> "SoftFlowSimulation":
+        """3D: mark solid nodes from a boolean array of shape (nz, ny, nx), e.g. a
+        voxelised porous medium. Added to the obstacles; half-way bounce-back."""
+        self._require_domain("solid_mask")
+        if self._dim != 3:
+            raise ValueError("solid_mask() is for 3D domains; in 2D use obstacle() or polygon_domain()")
+        d = self._domain
+        m = np.asarray(mask, dtype=bool)
+        if m.shape != (d["nz"], d["ny"], d["nx"]):
+            raise ValueError(f"mask must have shape (nz, ny, nx) = {(d['nz'], d['ny'], d['nx'])}")
+        self._solid_mask = m
+        return self
+
+    def inlet_profile(self, profile) -> "SoftFlowSimulation":
+        """3D, ``x="inlet_outlet"``: inlet velocity per (z, y) node, an array of
+        shape (nz, ny) for u_x or (3, nz, ny) for all three components."""
+        self._require_domain("inlet_profile")
+        if self._dim != 3:
+            raise ValueError("inlet_profile() is for 3D domains; 2D inlets take fluid(inlet_velocity=...)")
+        d = self._domain
+        prof = np.asarray(profile, dtype=float)
+        if prof.ndim == 2:
+            prof = np.stack([prof, np.zeros_like(prof), np.zeros_like(prof)])
+        if prof.shape != (3, d["nz"], d["ny"]):
+            raise ValueError(f"profile must have shape (nz, ny) or (3, nz, ny) = (3, {d['nz']}, {d['ny']})")
+        self._inlet_profile = prof
+        return self
+
+    @two_d_only("particles")
     def fluid_fill(self, mode: str = "all", name: Optional[str] = None) -> "SoftFlowSimulation":
         """Define the area to fill with fluid.
 
@@ -479,6 +643,7 @@ class SoftFlowSimulation:
         self._fluid_fill_region = name
         return self
 
+    @two_d_only("multiphase")
     def fluid_phases(self, n: int = 1, G: float = -1.0,
                      eos: str = "carnahan_starling",
                      T: float = 0.06, a: float = 1.0,
@@ -514,6 +679,7 @@ class SoftFlowSimulation:
     # 3. Particle types (extended with membrane models)
     # ══════════════════════════════════════════════════════════
 
+    @two_d_only("particles")
     def particle_type(
         self,
         name: str,
@@ -737,6 +903,7 @@ class SoftFlowSimulation:
     # 4. Physical parameters
     # ══════════════════════════════════════════════════════════
 
+    @two_d_only("gravity")
     def gravity(self, gx: float = 0.0, gy: float = 0.0,
                 apply_to: str = "all") -> "SoftFlowSimulation":
         """Set gravitational acceleration (lattice units).
@@ -759,29 +926,39 @@ class SoftFlowSimulation:
         self._gravity_target = apply_to
         return self
 
-    def body_force(self, fx: float = 0.0, fy: float = 0.0) -> "SoftFlowSimulation":
+    def body_force(self, fx: float = 0.0, fy: float = 0.0, fz: float = 0.0) -> "SoftFlowSimulation":
         """Set a constant uniform body force on the fluid (lattice units).
 
         Used to drive flow in periodic channels (Poiseuille).
         Unlike gravity, this is NOT multiplied by density.
+        ``fz`` is for 3D domains.
         """
+        if fz != 0.0 and self._dim != 3:
+            raise ValueError("body_force(fz=...) needs a 3D domain")
         self._body_force = (fx, fy)
+        self._body_force3 = (float(fx), float(fy), float(fz))
         return self
 
-    def pressure_gradient(self, dp_dx: float = 0.0, dp_dy: float = 0.0) -> "SoftFlowSimulation":
+    def pressure_gradient(self, dp_dx: float = 0.0, dp_dy: float = 0.0,
+                          dp_dz: float = 0.0) -> "SoftFlowSimulation":
         """Set a pressure gradient (converted to equivalent body force).
 
         In LBM: F = -dp/dx / (rho * cs^2), where cs^2 = 1/3.
+        ``dp_dz`` is for 3D domains.
         """
+        if dp_dz != 0.0 and self._dim != 3:
+            raise ValueError("pressure_gradient(dp_dz=...) needs a 3D domain")
         rho0 = self._fluid_config.get("rho0", 1.0)
         cs2 = 1.0 / 3.0
         self._body_force = (-dp_dx / (rho0 * cs2), -dp_dy / (rho0 * cs2))
+        self._body_force3 = self._body_force + (-dp_dz / (rho0 * cs2),)
         return self
 
     # ══════════════════════════════════════════════════════════
     # 5. Coupling (extended with IBM iterations)
     # ══════════════════════════════════════════════════════════
 
+    @two_d_only("ibm")
     def coupling(
         self,
         method: str = "ibm",
@@ -813,6 +990,7 @@ class SoftFlowSimulation:
         }
         return self
 
+    @two_d_only("ibm")
     def ibm(self, iterations: int = 2) -> "SoftFlowSimulation":
         """Configure the rigid-body constraint forcing (Luo et al. 2007).
 
@@ -841,6 +1019,7 @@ class SoftFlowSimulation:
     # 6. Interactions
     # ══════════════════════════════════════════════════════════
 
+    @two_d_only("contact")
     def interaction(
         self,
         pair: str,
@@ -882,6 +1061,7 @@ class SoftFlowSimulation:
     # 7. Advanced physics modules
     # ══════════════════════════════════════════════════════════
 
+    @two_d_only("quasi2d")
     def quasi2d(
         self,
         gap: float,
@@ -928,6 +1108,7 @@ class SoftFlowSimulation:
                              keep_2d_lubrication=keep_2d_lubrication)
         return self
 
+    @two_d_only("gravity")
     def tilted_gravity(self, g: float, tilt_deg: float, direction: str = "-y",
                        target: str = "capsules") -> "SoftFlowSimulation":  # apply_to of gravity()
         """Gravity of a quasi-2D cell tilted by ``tilt_deg`` from horizontal.
@@ -959,6 +1140,7 @@ class SoftFlowSimulation:
         self._seed = int(value)
         return self
 
+    @two_d_only("particles")
     def clog_monitor(
         self,
         throat_x: float,
@@ -1029,6 +1211,7 @@ class SoftFlowSimulation:
         )
         return self
 
+    @two_d_only("particles")
     def clog_events(self) -> list:
         """Clog events recorded so far (list of dicts)."""
         self._ensure_initialized()
@@ -1044,6 +1227,7 @@ class SoftFlowSimulation:
                             q_ratio=e.q_ratio, declogged=e.declogged))
         return out
 
+    @two_d_only("particles")
     def groups(self) -> dict:
         """Dimensionless groups of the running set-up (v1.2, from C++):
         Re and Ma at channel and throat, compressibility 3|F|Lx/rho0, Ca,
@@ -1051,6 +1235,7 @@ class SoftFlowSimulation:
         self._ensure_initialized()
         return dict(self._core.dimensionlessGroups())
 
+    @two_d_only("contact")
     def lubrication(
         self,
         enabled: bool = True,
@@ -1086,6 +1271,7 @@ class SoftFlowSimulation:
         }
         return self
 
+    @two_d_only("particles")
     def stability(
         self,
         max_mach: float = 0.05,
@@ -1109,6 +1295,7 @@ class SoftFlowSimulation:
                                       ibm_wall_renormalization=bool(ibm_wall_renormalization))
         return self
 
+    @two_d_only("contact")
     def adhesion(
         self,
         enabled: bool = True,
@@ -1248,6 +1435,7 @@ class SoftFlowSimulation:
         }
         return self
 
+    @two_d_only("scalar")
     def scalar_transport(
         self,
         enabled: bool = True,
@@ -1288,6 +1476,7 @@ class SoftFlowSimulation:
         }
         return self
 
+    @two_d_only("scalar")
     def scalar_source(
         self,
         type_name: str,
@@ -1374,6 +1563,7 @@ class SoftFlowSimulation:
                     self._core.setAdsorptionParams(tid, k_adsorb, k_desorb, Gamma_max)
         return self
 
+    @two_d_only("particles")
     def viscosity_contrast(
         self,
         enabled: bool = True,
@@ -1410,6 +1600,7 @@ class SoftFlowSimulation:
         }
         return self
 
+    @two_d_only("particles")
     def metrics(self, interval: int = 5000) -> "SoftFlowSimulation":
         """Enable segregation metrics computation.
 
@@ -1425,6 +1616,7 @@ class SoftFlowSimulation:
         self._metrics_config = {"interval": interval}
         return self
 
+    @two_d_only("checkpoint")
     def checkpoint(self, interval: int = 10000) -> "SoftFlowSimulation":
         """Enable periodic checkpoint saving for restart capability.
 
@@ -1436,6 +1628,7 @@ class SoftFlowSimulation:
         self._checkpoint_config = {"interval": interval}
         return self
 
+    @two_d_only("multiphase")
     def enable_free_surface(
         self,
         rho_atm: float = 1.0,
@@ -1475,6 +1668,7 @@ class SoftFlowSimulation:
         }
         return self
 
+    @two_d_only("multiphase")
     def set_empty_region(
         self,
         x: tuple,
@@ -1518,12 +1712,37 @@ class SoftFlowSimulation:
             "top_velocity": top_velocity,
             "bottom_velocity": bottom_velocity,
         }
+        self._wall_velocities = {"y+": (float(top_velocity), 0.0, 0.0),
+                                 "y-": (float(bottom_velocity), 0.0, 0.0)}
         return self
+
+    def wall_velocity(self, face: str, velocity) -> "SoftFlowSimulation":
+        """Velocity of one wall, the same command in 2D and 3D.
+
+        ``face`` is ``"y-"`` or ``"y+"`` (bottom, top) in 2D, where the wall
+        moves along x, so ``velocity=(u, 0)``; in 3D any of ``"x-"``, ``"x+"``,
+        ``"y-"``, ``"y+"``, ``"z-"``, ``"z+"`` with ``velocity=(ux, uy, uz)``
+        tangential to it. ``moving_wall(top, bottom)`` is the 2D shortcut.
+        """
+        v = _dim3.as_vec3(velocity, "wall_velocity")
+        if self._dim == 3:
+            if face not in _dim3.FACES:
+                raise ValueError(f"face must be one of {_dim3.FACES}")
+            self._wall_velocities[face] = v
+            return self
+        if face not in ("y-", "y+"):
+            raise ValueError("2D walls that move are 'y-' (bottom) and 'y+' (top)")
+        if v[1] != 0.0 or v[2] != 0.0:
+            raise ValueError("a 2D wall moves along x only: velocity=(u, 0)")
+        mw = dict(self._moving_wall_config) or {"top_velocity": 0.0, "bottom_velocity": 0.0}
+        mw["top_velocity" if face == "y+" else "bottom_velocity"] = v[0]
+        return self.moving_wall(mw["top_velocity"], mw["bottom_velocity"])
 
     # ══════════════════════════════════════════════════════════
     # 8. Regions & particle generation
     # ══════════════════════════════════════════════════════════
 
+    @two_d_only("particles")
     def region(
         self,
         name: str,
@@ -1549,6 +1768,7 @@ class SoftFlowSimulation:
         self._regions[name] = (x0, y0, x1, y1)
         return self
 
+    @two_d_only("particles")
     def generate(
         self,
         type_name: str,
@@ -1640,6 +1860,7 @@ class SoftFlowSimulation:
         })
         return self
 
+    @two_d_only("particles")
     def particle(
         self,
         type_name: str,
@@ -1972,6 +2193,8 @@ class SoftFlowSimulation:
         valid_formats = ("vtk", "vtk_legacy", "csv")
         if format not in valid_formats:
             raise ValueError(f"Output format must be one of {valid_formats}")
+        if self._dim == 3 and format != "vtk":
+            raise ValueError("3D output is 'vtk' (fluid_XXXXXXXX.vti, for ParaView)")
         self._outputs.append({
             "format": format,
             "directory": directory,
@@ -1990,6 +2213,7 @@ class SoftFlowSimulation:
         self._thermo_interval = interval
         return self
 
+    @two_d_only("data_output")
     def data_output(self,
                     enabled: bool = True,
                     interval: int = 0,
@@ -2086,6 +2310,11 @@ class SoftFlowSimulation:
         """
         if self._initialized:
             return self
+        if self._dim == 3:
+            self._validate_3d()
+            self._fluid3d = _dim3.build(self)
+            self._initialized = True
+            return self
 
         self._validate_config()
         from .backends import apply_backend
@@ -2099,8 +2328,12 @@ class SoftFlowSimulation:
         """Advance one timestep."""
         if not self._initialized:
             self.initialize()
+        if self._dim == 3:
+            self._fluid3d.fl.step()
+            return
         self._core.step()
 
+    @two_d_only("checkpoint")
     def save_checkpoint(self, filename: Optional[str] = None) -> str:
         """Save full simulation state to a binary checkpoint file.
 
@@ -2136,6 +2369,7 @@ class SoftFlowSimulation:
             raise RuntimeError(f"Failed to save checkpoint: {filename}")
         return filename
 
+    @two_d_only("checkpoint")
     def restart(self, filename: str) -> None:
         """Restart simulation from a checkpoint file.
 
@@ -2175,6 +2409,7 @@ class SoftFlowSimulation:
         if not ok:
             raise RuntimeError(f"Failed to load checkpoint: {filename}")
 
+    @two_d_only("particles")
     def warmup(self, steps: int = 2000, ramp_steps: int = 1000) -> None:
         """Run a warm-up phase to equilibrate densely packed capsules.
 
@@ -2269,6 +2504,9 @@ class SoftFlowSimulation:
 
         if not self._initialized:
             self.initialize()
+        if self._dim == 3:
+            _dim3.run(self, num_steps)
+            return
 
         # Determine print interval
         if self._thermo_interval > 0:
@@ -2699,18 +2937,21 @@ class SoftFlowSimulation:
     # ══════════════════════════════════════════════════════════
 
     @property
+    @two_d_only("particles")
     def field(self) -> _sc.LatticeField:
         """Access the fluid lattice field."""
         self._ensure_initialized()
         return self._core.field()
 
     @property
+    @two_d_only("particles")
     def capsules(self) -> _sc.CapsuleSystem:
         """Access the capsule system."""
         self._ensure_initialized()
         return self._core.capsules()
 
     @property
+    @two_d_only("particles")
     def lbm_solver(self) -> _sc.LBMSolver:
         """Access the LBM solver."""
         self._ensure_initialized()
@@ -2720,14 +2961,18 @@ class SoftFlowSimulation:
     def current_step(self) -> int:
         """Current simulation timestep."""
         self._ensure_initialized()
+        if self._dim == 3:
+            return self._fluid3d.fl.current_step
         return self._core.currentStep()
 
     @property
+    @two_d_only("particles")
     def params(self) -> _sc.SimulationParams:
         """The simulation parameters struct."""
         return self._params
 
     @property
+    @two_d_only("particles")
     def core(self) -> _sc.Simulation:
         """Direct access to the underlying C++ Simulation object."""
         self._ensure_initialized()
@@ -2741,6 +2986,66 @@ class SoftFlowSimulation:
     def ny(self) -> int:
         return self._domain["ny"] if self._domain else 0
 
+    @property
+    def nz(self) -> int:
+        """Depth in z: 1 for a 2D domain."""
+        return self._domain.get("nz", 1) if self._domain else 0
+
+    @property
+    def dimension(self) -> int:
+        """2 or 3, as set by ``domain()``."""
+        return self._dim
+
+    # ── fluid results, the same calls in 2D and 3D ──
+
+    def fluid_density(self) -> np.ndarray:
+        """Density, shape (ny, nx) in 2D and (nz, ny, nx) in 3D (a copy)."""
+        self._ensure_ready()
+        if self._dim == 3:
+            return self._fluid3d.density()
+        return np.array(self._core.field().density())
+
+    def fluid_velocity(self) -> np.ndarray:
+        """Velocity, shape (2, ny, nx) in 2D and (3, nz, ny, nx) in 3D (a copy)."""
+        self._ensure_ready()
+        if self._dim == 3:
+            return self._fluid3d.velocity()
+        f = self._core.field()
+        return np.stack([np.array(f.velocity_x()), np.array(f.velocity_y())])
+
+    def shear_rate(self) -> np.ndarray:
+        """3D: local shear rate sqrt(2 S:S), shape (nz, ny, nx)."""
+        self._ensure_ready()
+        if self._dim != 3:
+            raise ValueError("shear_rate() is for 3D runs so far")
+        return self._fluid3d.shear_rate()
+
+    def mass_flux(self, x: int) -> float:
+        """3D: mass flux through the plane at node column x (sum of rho u_x; 0 in a wall layer)."""
+        self._ensure_ready()
+        if self._dim != 3:
+            raise ValueError("mass_flux() is for 3D runs so far")
+        return self._fluid3d.mass_flux(int(x))
+
+    def total_mass(self) -> float:
+        """3D: total fluid mass."""
+        self._ensure_ready()
+        if self._dim != 3:
+            raise ValueError("total_mass() is for 3D runs so far")
+        return self._fluid3d.fl.total_mass()
+
+    def write_vtk(self, path: str) -> str:
+        """3D: write the fluid now as a .vti file (density, velocity, shear rate, solid)."""
+        self._ensure_ready()
+        if self._dim != 3:
+            raise ValueError("write_vtk() is for 3D runs; 2D runs write with output()")
+        return self._fluid3d.write_vti(path)
+
+    def _ensure_ready(self):
+        if not self._initialized:
+            self.initialize()
+
+    @two_d_only("analysis")
     def get_segregation_results(self):
         """Get latest segregation metrics results.
 
@@ -2752,6 +3057,7 @@ class SoftFlowSimulation:
         self._ensure_initialized()
         return self._core.lastSegregationResults()
 
+    @two_d_only("scalar")
     def get_concentration(self, species: int = 0) -> np.ndarray:
         """Get scalar concentration field as numpy array.
 
@@ -2764,6 +3070,7 @@ class SoftFlowSimulation:
         ad = self._core.advectionDiffusion()
         return np.asarray(ad.concentration(species))
 
+    @two_d_only("contact")
     def get_adhesion_bonds(self) -> list:
         """Get list of active adhesion bonds."""
         self._ensure_initialized()
@@ -2793,6 +3100,10 @@ class SoftFlowSimulation:
         except Exception:
             pass
 
+        if self._dim == 3 and self._domain:
+            lines += _dim3.info_lines(self)
+            lines.append("=" * 60)
+            return "\n".join(lines)
         if self._domain:
             lines.append(f"  Domain:       {self._domain['nx']} x {self._domain['ny']}")
         if self._backend != "openmp" or self._threads is not None:
@@ -2906,9 +3217,38 @@ class SoftFlowSimulation:
                 f"Call sim.domain(nx, ny) before sim.{command}().")
 
     def _ensure_initialized(self):
+        if self._dim == 3 and self._initialized:
+            return
         if not self._initialized or self._core is None:
             raise RuntimeError(
                 "Simulation not initialized. Call sim.initialize() or sim.run() first.")
+
+    def _validate_3d(self):
+        """A 3D run: refuse 2D-only settings made before domain(..., dim=3)."""
+        if not self._fluid_config:
+            raise RuntimeError("Fluid not configured. Call sim.fluid(...).")
+        checks = [
+            (self._particle_types or self._particle_specs, "particle_type() / particle()", "particles"),
+            (self._gravity != (0.0, 0.0), "gravity()", "gravity"),
+            (self._quasi2d, "quasi2d()", "quasi2d"),
+            (self._interactions or self._lubrication_config or self._adhesion_config,
+             "interaction() / lubrication() / adhesion()", "contact"),
+            (self._scalar_config or self._scalar_sources, "scalar_transport()", "scalar"),
+            (self._fluid_phases > 1, "fluid_phases()", "multiphase"),
+            (self._viscosity_contrast_config.get("enabled"), "viscosity_contrast()", "particles"),
+            (self._clog_config, "clog_monitor()", "particles"),
+            (self._data_output_config.get("enabled"), "data_output()", "data_output"),
+            (self._checkpoint_config, "checkpoint()", "checkpoint"),
+        ]
+        for bad, name, feature in checks:
+            if bad:
+                raise not_in_3d(name, feature)
+        if self._fluid_config.get("collision") == "mrt" or self._fluid_config.get("type") == "none" \
+                or "inlet_density" in self._fluid_config:
+            raise RuntimeError("fluid() was set for 2D; call it again after domain(..., dim=3)")
+        for ob in self._obstacles:
+            if "cx" in ob or "x0" in ob or ob["shape"] == "polygon":
+                raise RuntimeError("obstacle() was called before domain(..., dim=3); call it after")
 
     def _validate_config(self):
         """Check that all required configuration is present."""
@@ -3031,6 +3371,15 @@ class SoftFlowSimulation:
         if self._moving_wall_config:
             fp.top_wall_velocity = self._moving_wall_config.get("top_velocity", 0.0)
             fp.bottom_wall_velocity = self._moving_wall_config.get("bottom_velocity", 0.0)
+
+        # Viscosity model (rheology(); untouched when never called)
+        if self._rheology:
+            r = self._rheology
+            fp.non_newtonian_model = (_sc.NonNewtonianModel.POWER_LAW if r["model"] == "power_law"
+                                      else _sc.NonNewtonianModel.CARREAU)
+            fp.nn_K, fp.nn_n = r["K"], r["n"]
+            fp.nn_nu_0, fp.nn_nu_inf, fp.nn_lambda = r["nu_0"], r["nu_inf"], r["lam"]
+            fp.nn_tau_min, fp.nn_tau_max = r["tau_min"], r["tau_max"]
 
         # Viscosity contrast
         if self._viscosity_contrast_config.get("enabled"):

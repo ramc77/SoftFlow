@@ -83,10 +83,10 @@ def __getattr__(name):
         globals()["_CoreSimulation"] = obj
         return obj
 
-    if name == "Fluid3D":
-        from .fluid3d import Fluid3D
-        globals()["Fluid3D"] = Fluid3D
-        return Fluid3D
+    if name == "NotAvailableIn3D":
+        from ._dim3 import NotAvailableIn3D
+        globals()["NotAvailableIn3D"] = NotAvailableIn3D
+        return NotAvailableIn3D
 
     if name in ("available_backends", "build_info", "supported_dimensions"):
         from . import backends
@@ -117,7 +117,7 @@ __all__ = [
     # High-level API (loaded on access)
     "SoftFlowSimulation",
     "available_backends", "build_info", "supported_dimensions",
-    "Fluid3D",
+    "NotAvailableIn3D",
     "Simulation",
     # Core types (loaded on access)
     "Vec2d", "CellType", "BoundaryType",

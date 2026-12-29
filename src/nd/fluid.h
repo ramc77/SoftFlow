@@ -1,7 +1,8 @@
 #pragma once
-// SoftFlow 3.0 stage 1: three-dimensional lattice Boltzmann fluid.
+// SoftFlow 3.0: the lattice Boltzmann fluid, written once for 2D and 3D.
 //
-// One solver, templated on the lattice (D3Q19 or D3Q27), with
+// One solver, templated on the lattice (D2Q9, D3Q19 or D3Q27; the dimension
+// comes from L::D), with
 //   * BGK, TRT (two relaxation times, magic parameter Lambda) and
 //     regularised BGK collisions, all with Guo forcing;
 //   * Newtonian, power-law and Carreau viscosity (local relaxation time from
@@ -12,7 +13,10 @@
 //   * a solid mask for obstacles inside the domain (half-way bounce-back);
 //   * a uniform body force density.
 // Structure-of-arrays storage, 64-bit indices (Grid<3>), OpenMP over z.
-// The 2D engine does not use this file.
+// A 2D lattice runs on the same code with nz = 1: its velocities have no z
+// component, so the z axis is periodic and never streamed across.
+// The v2.x 2D engine (capsules, IBM, quasi-2D) does not use this file, so
+// its results stay bit for bit as in v2.0.3.
 #include "../core/types.h"
 #include "grid.h"
 #include "lattice_descriptor.h"
@@ -24,37 +28,37 @@
 
 namespace softflow::nd {
 
-enum class Collision3D : int { BGK = 0, TRT = 1, REGULARIZED = 2 };
-enum class Rheology3D : int { NEWTONIAN = 0, POWER_LAW = 1, CARREAU = 2 };
-enum class Face3D : int { PERIODIC = 0, WALL = 1, VELOCITY = 2, PRESSURE = 3 };
+enum class LBCollision : int { BGK = 0, TRT = 1, REGULARIZED = 2 };
+enum class LBRheology : int { NEWTONIAN = 0, POWER_LAW = 1, CARREAU = 2 };
+enum class LBFace : int { PERIODIC = 0, WALL = 1, VELOCITY = 2, PRESSURE = 3 };
 
-struct Fluid3DParams {
+struct LBFluidParams {
     Index nx = 32, ny = 32, nz = 32;
     Real tau = 0.8;                 // Newtonian relaxation time, nu = (tau - 1/2)/3
     Real rho0 = 1.0;
-    Collision3D collision = Collision3D::BGK;
+    LBCollision collision = LBCollision::BGK;
     Real trt_lambda = 3.0 / 16.0;   // TRT magic parameter (3/16: walls exactly half-way for Poiseuille)
     std::array<Real, 3> body_force{0.0, 0.0, 0.0};
 
     // Faces in order x-, x+, y-, y+, z-, z+. A periodic axis must be periodic on both faces.
-    std::array<Face3D, 6> faces{Face3D::PERIODIC, Face3D::PERIODIC, Face3D::PERIODIC,
-                                Face3D::PERIODIC, Face3D::PERIODIC, Face3D::PERIODIC};
+    std::array<LBFace, 6> faces{LBFace::PERIODIC, LBFace::PERIODIC, LBFace::PERIODIC,
+                                LBFace::PERIODIC, LBFace::PERIODIC, LBFace::PERIODIC};
     std::array<std::array<Real, 3>, 6> wall_velocity{};  // WALL faces: tangential wall velocity
     std::array<Real, 3> inlet_velocity{0.0, 0.0, 0.0};   // VELOCITY face(s)
     Real outlet_density = 1.0;                           // PRESSURE face(s)
 
-    Rheology3D rheology = Rheology3D::NEWTONIAN;
+    LBRheology rheology = LBRheology::NEWTONIAN;
     Real nn_K = 0.1, nn_n = 0.5;                          // power law: nu = K gamma_dot^(n - 1)
     Real nn_nu_0 = 0.1667, nn_nu_inf = 0.0033, nn_lambda = 3.313;  // Carreau
     Real nn_tau_min = 0.505, nn_tau_max = 2.0;
 };
 
 template <class L>
-class Fluid3D {
-    static_assert(L::D == 3, "Fluid3D needs a 3D lattice");
+class LBFluid {
+    static_assert(L::D == 2 || L::D == 3, "LBFluid needs a 2D or 3D lattice");
 
 public:
-    explicit Fluid3D(const Fluid3DParams& p);
+    explicit LBFluid(const LBFluidParams& p);
 
     // ── setup ──
     void setSolid(Index x, Index y, Index z, bool solid);
@@ -77,7 +81,7 @@ public:
 
     // ── results ──
     const Grid<3>& grid() const { return grid_; }
-    const Fluid3DParams& params() const { return p_; }
+    const LBFluidParams& params() const { return p_; }
     const std::vector<Real>& density() const { return rho_; }
     const std::vector<Real>& velocity(int axis) const { return u_[axis]; }
     const std::vector<Real>& distributions() const { return f_; }
@@ -98,7 +102,7 @@ private:
     void macroscopic();
     Real tauFromShear(Real gamma_dot) const;
 
-    Fluid3DParams p_;
+    LBFluidParams p_;
     Grid<3> grid_;
     Index N_;
     std::vector<Real> f_, ftmp_;
@@ -111,7 +115,8 @@ private:
     std::int64_t step_ = 0;
 };
 
-extern template class Fluid3D<D3Q19Lattice>;
-extern template class Fluid3D<D3Q27Lattice>;
+extern template class LBFluid<D2Q9Lattice>;
+extern template class LBFluid<D3Q19Lattice>;
+extern template class LBFluid<D3Q27Lattice>;
 
 }  // namespace softflow::nd

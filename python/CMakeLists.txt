@@ -8,7 +8,7 @@ if(NOT pybind11_FOUND)
     FetchContent_MakeAvailable(pybind11)
 endif()
 
-pybind11_add_module(softflow_core bindings.cpp bindings_fluid3d.cpp)
+pybind11_add_module(softflow_core bindings.cpp bindings_fluid.cpp)
 target_link_libraries(softflow_core PRIVATE softflow)
 
 # Wheel and editable installs (pip install ., pip install -e .; scikit-build-core

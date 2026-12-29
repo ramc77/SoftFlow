@@ -1,1 +1,1 @@
-softflow_add_test(test_v30_fluid3d test_fluid3d.cpp)
+softflow_add_test(test_v30_fluid test_fluid.cpp)

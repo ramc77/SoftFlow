@@ -37,7 +37,7 @@ def test_build_reports_backends_and_dimensions():
     info = sf.build_info()
     assert info["openmp"] == ("openmp" in have)
     assert isinstance(info["fast_math"], bool)
-    assert sf.supported_dimensions() == [2]
+    assert sf.supported_dimensions() == [2, 3]
 
 
 def test_dimension_checks():
@@ -50,10 +50,8 @@ def test_dimension_checks():
         backends.resolve_dimension(2, 16)             # 2D takes no nz
     with pytest.raises(ValueError):
         backends.resolve_dimension(3, None)           # 3D needs nz
-    with pytest.raises(NotImplementedError):
-        SoftFlowSimulation().domain(32, 32, nz=32)    # 3D: later stage
-    with pytest.raises(NotImplementedError):
-        sf.Simulation(32, 32, nz=32)
+    assert SoftFlowSimulation().domain(32, 32, nz=32)._dim == 3   # nz given: 3D
+    assert sf.Simulation(32, 32, nz=32).dim == 3
 
 
 def test_backend_checks():

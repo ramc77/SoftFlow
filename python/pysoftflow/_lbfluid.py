@@ -1,20 +1,16 @@
-"""Three-dimensional fluid (SoftFlow 3.0, stage 1 of the 3D plan).
+"""Internal: the lattice Boltzmann fluid shared by 2D and 3D (src/nd/fluid.h).
 
-A lattice Boltzmann fluid on D3Q19 (default) or D3Q27 with BGK, TRT or
-regularised collisions, Newtonian, power-law or Carreau viscosity, walls,
-periodic axes, a body force, velocity or pressure planes on the x faces and
-solid obstacles. Particles come in later stages; 2D and quasi-2D runs keep
-using :class:`pysoftflow.SoftFlowSimulation` and are unchanged.
+One C++ code, instantiated for D2Q9, D3Q19 and D3Q27. Users do not call
+this module; they write
 
-    import pysoftflow as sf
-    fl = sf.Fluid3D(1, 32, 32, tau=0.8, collision="trt")
-    fl.boundary(x="periodic", y="wall", z="wall")
-    fl.body_force(1e-6)
-    fl.run(20000)
-    u = fl.velocity()            # shape (3, nz, ny, nx)
-    fl.write_vti("duct.vti")     # open in ParaView
+    sim = SoftFlowSimulation()
+    sim.domain(64, 32, 32, dim=3)       # or Simulation(..., nz=32, dim=3)
 
-All arrays use the shape (nz, ny, nx), index [z, y, x], in lattice units.
+and SoftFlowSimulation sends 3D runs here. 2D runs with capsules, IBM and
+quasi-2D keep the v2.x engine, whose results stay bit for bit as in v2.0.3.
+
+All arrays use the shape (nz, ny, nx), index [z, y, x], in lattice units
+(nz = 1 for D2Q9).
 """
 from __future__ import annotations
 
@@ -27,6 +23,7 @@ import numpy as np
 
 _COLLISIONS = ("bgk", "trt", "regularized")
 _RHEOLOGY = ("newtonian", "power_law", "carreau")
+_LATTICES = ("D3Q19", "D3Q27", "D2Q9")
 
 
 def _core():
@@ -34,8 +31,8 @@ def _core():
     return softflow_core
 
 
-class Fluid3D:
-    """A 3D lattice Boltzmann fluid of nx x ny x nz nodes.
+class LBFluid:
+    """A lattice Boltzmann fluid of nx x ny x nz nodes (nz = 1 on D2Q9).
 
     Parameters
     ----------
@@ -46,7 +43,7 @@ class Fluid3D:
     viscosity : float, optional
         Kinematic viscosity instead of tau.
     lattice : str
-        ``"D3Q19"`` (default) or ``"D3Q27"``.
+        ``"D3Q19"`` (default), ``"D3Q27"`` or ``"D2Q9"`` (needs nz = 1).
     collision : str
         ``"bgk"`` (default), ``"trt"`` (two relaxation times, walls exactly
         half-way for any tau) or ``"regularized"``.
@@ -67,8 +64,10 @@ class Fluid3D:
             if int(v) < 1:
                 raise ValueError(f"{name} must be at least 1")
         lattice = lattice.upper()
-        if lattice not in ("D3Q19", "D3Q27"):
-            raise ValueError("lattice must be 'D3Q19' or 'D3Q27'")
+        if lattice not in _LATTICES:
+            raise ValueError(f"lattice must be one of {_LATTICES}")
+        if lattice == "D2Q9" and int(nz) != 1:
+            raise ValueError("the D2Q9 lattice needs nz = 1")
         if collision.lower() not in _COLLISIONS:
             raise ValueError(f"collision must be one of {_COLLISIONS}")
         if tau is not None and viscosity is not None:
@@ -76,13 +75,13 @@ class Fluid3D:
         sc = _core()
         self.backend = resolve_backend(backend, fallback)
         apply_backend(self.backend, threads)
-        p = sc.Fluid3DParams()
+        p = sc.LBFluidParams()
         p.nx, p.ny, p.nz = int(nx), int(ny), int(nz)
         p.tau = float(tau) if tau is not None else (
             3.0 * float(viscosity) + 0.5 if viscosity is not None else 0.8)
         p.rho0 = float(density)
-        p.collision = {"bgk": sc.Collision3D.BGK, "trt": sc.Collision3D.TRT,
-                       "regularized": sc.Collision3D.REGULARIZED}[collision.lower()]
+        p.collision = {"bgk": sc.LBCollision.BGK, "trt": sc.LBCollision.TRT,
+                       "regularized": sc.LBCollision.REGULARIZED}[collision.lower()]
         self.lattice = lattice
         self._p = p
         self._solid: Optional[np.ndarray] = None
@@ -96,7 +95,7 @@ class Fluid3D:
         if self._core is not None:
             raise RuntimeError("change the setup before the first step")
 
-    def boundary(self, x: str = "periodic", y: str = "periodic", z: str = "periodic") -> "Fluid3D":
+    def boundary(self, x: str = "periodic", y: str = "periodic", z: str = "periodic") -> "LBFluid":
         """Boundaries per axis.
 
         ``"periodic"`` or ``"wall"`` on any axis; on x also ``"inlet_outlet"``
@@ -106,7 +105,7 @@ class Fluid3D:
         """
         self._setup()
         sc = _core()
-        F = sc.Face3D
+        F = sc.LBFace
         faces = []
         for axis, kind in (("x", x), ("y", y), ("z", z)):
             kind = kind.lower()
@@ -122,7 +121,7 @@ class Fluid3D:
         self._p.faces = faces
         return self
 
-    def wall_velocity(self, face: str, velocity: Sequence[float]) -> "Fluid3D":
+    def wall_velocity(self, face: str, velocity: Sequence[float]) -> "LBFluid":
         """Velocity of one wall face (``"x-"``, ``"x+"``, ``"y-"``, ``"y+"``, ``"z-"``, ``"z+"``)."""
         self._setup()
         names = ["x-", "x+", "y-", "y+", "z-", "z+"]
@@ -134,7 +133,7 @@ class Fluid3D:
         return self
 
     def inlet(self, velocity: Sequence[float] = (0.01, 0.0, 0.0), *, profile=None,
-              outlet_density: float = 1.0) -> "Fluid3D":
+              outlet_density: float = 1.0) -> "LBFluid":
         """Inlet velocity (uniform, or ``profile`` = array of shape (3, nz, ny)
         or (nz, ny) for u_x only) and outlet density for ``x="inlet_outlet"``."""
         self._setup()
@@ -150,7 +149,7 @@ class Fluid3D:
             self._inlet_profile = prof
         return self
 
-    def body_force(self, fx: float = 0.0, fy: float = 0.0, fz: float = 0.0) -> "Fluid3D":
+    def body_force(self, fx: float = 0.0, fy: float = 0.0, fz: float = 0.0) -> "LBFluid":
         """Uniform body force density (lattice units), e.g. a pressure gradient."""
         self._setup()
         self._p.body_force = [float(fx), float(fy), float(fz)]
@@ -158,7 +157,7 @@ class Fluid3D:
 
     def rheology(self, model: str = "newtonian", *, K: float = 0.1, n: float = 0.5,
                  nu_0: float = 0.1667, nu_inf: float = 0.0033, lam: float = 3.313,
-                 tau_min: float = 0.505, tau_max: float = 2.0) -> "Fluid3D":
+                 tau_min: float = 0.505, tau_max: float = 2.0) -> "LBFluid":
         """Power law (nu = K gamma_dot^(n-1)) or Carreau viscosity, with tau clamped."""
         self._setup()
         sc = _core()
@@ -166,13 +165,13 @@ class Fluid3D:
         if model not in _RHEOLOGY:
             raise ValueError(f"model must be one of {_RHEOLOGY}")
         p = self._p
-        p.rheology = {"newtonian": sc.Rheology3D.NEWTONIAN, "power_law": sc.Rheology3D.POWER_LAW,
-                      "carreau": sc.Rheology3D.CARREAU}[model]
+        p.rheology = {"newtonian": sc.LBRheology.NEWTONIAN, "power_law": sc.LBRheology.POWER_LAW,
+                      "carreau": sc.LBRheology.CARREAU}[model]
         p.nn_K, p.nn_n, p.nn_nu_0, p.nn_nu_inf, p.nn_lambda = K, n, nu_0, nu_inf, lam
         p.nn_tau_min, p.nn_tau_max = tau_min, tau_max
         return self
 
-    def solid(self, mask) -> "Fluid3D":
+    def solid(self, mask) -> "LBFluid":
         """Solid nodes from a boolean array of shape (nz, ny, nx); half-way bounce-back."""
         self._setup()
         m = np.asarray(mask, dtype=bool)
@@ -181,7 +180,7 @@ class Fluid3D:
         self._solid = m.astype(np.uint8)
         return self
 
-    def initial(self, density=None, velocity=None) -> "Fluid3D":
+    def initial(self, density=None, velocity=None) -> "LBFluid":
         """Initial fields: density (nz, ny, nx) and velocity (3, nz, ny, nx); default rest."""
         self._setup()
         self._initial = (density, velocity)
@@ -193,7 +192,7 @@ class Fluid3D:
     def core(self):
         if self._core is None:
             sc = _core()
-            cls = sc.Fluid3D_D3Q19 if self.lattice == "D3Q19" else sc.Fluid3D_D3Q27
+            cls = getattr(sc, "LBFluid_" + self.lattice)
             c = cls(self._p)
             if self._solid is not None:
                 c.setSolidMask(self._solid)
@@ -250,35 +249,39 @@ class Fluid3D:
     # ── output ────────────────────────────────────────────────────────────
 
     def write_vti(self, path: str) -> str:
-        """Write density, velocity, shear rate and the solid mask as VTK ImageData.
-
-        Binary (base64) XML that ParaView and VisIt read directly.
-        """
+        """Write density, velocity, shear rate and the solid mask as VTK ImageData."""
         c = self.core
-        nx, ny, nz = self._p.nx, self._p.ny, self._p.nz
         arrays = [("density", 1, c.density()), ("velocity", 3, self.velocity()),
                   ("shear_rate", 1, c.shearRate())]
         if self._solid is not None:
             arrays.append(("solid", 1, self._solid.astype(np.float64)))
+        return write_vti(path, arrays)
 
-        def encode(a, comps):
-            if comps == 3:
-                data = np.ascontiguousarray(np.moveaxis(a, 0, -1), dtype="<f8")  # (nz,ny,nx,3)
-            else:
-                data = np.ascontiguousarray(a, dtype="<f8")
-            raw = data.tobytes()
-            return base64.b64encode(struct.pack("<Q", len(raw)) + raw).decode("ascii")
 
-        lines = ['<?xml version="1.0"?>',
-                 '<VTKFile type="ImageData" version="1.0" byte_order="LittleEndian" header_type="UInt64">',
-                 f'  <ImageData WholeExtent="0 {nx - 1} 0 {ny - 1} 0 {nz - 1}" Origin="0 0 0" Spacing="1 1 1">',
-                 f'    <Piece Extent="0 {nx - 1} 0 {ny - 1} 0 {nz - 1}">',
-                 '      <PointData Scalars="density" Vectors="velocity">']
-        for name, comps, arr in arrays:
-            lines.append(f'        <DataArray type="Float64" Name="{name}" NumberOfComponents="{comps}" '
-                         f'format="binary">{encode(arr, comps)}</DataArray>')
-        lines += ['      </PointData>', '    </Piece>', '  </ImageData>', '</VTKFile>', '']
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        with open(path, "w") as fh:
-            fh.write("\n".join(lines))
-        return path
+def write_vti(path: str, arrays) -> str:
+    """Write point arrays as VTK ImageData: binary (base64) XML that ParaView and
+    VisIt read directly. ``arrays`` holds (name, components, array) with arrays
+    of shape (nz, ny, nx) or (3, nz, ny, nx)."""
+    first = arrays[0][2] if arrays[0][1] == 1 else arrays[0][2][0]
+    nz, ny, nx = first.shape
+    def encode(a, comps):
+        if comps == 3:
+            data = np.ascontiguousarray(np.moveaxis(a, 0, -1), dtype="<f8")  # (nz,ny,nx,3)
+        else:
+            data = np.ascontiguousarray(a, dtype="<f8")
+        raw = data.tobytes()
+        return base64.b64encode(struct.pack("<Q", len(raw)) + raw).decode("ascii")
+
+    lines = ['<?xml version="1.0"?>',
+             '<VTKFile type="ImageData" version="1.0" byte_order="LittleEndian" header_type="UInt64">',
+             f'  <ImageData WholeExtent="0 {nx - 1} 0 {ny - 1} 0 {nz - 1}" Origin="0 0 0" Spacing="1 1 1">',
+             f'    <Piece Extent="0 {nx - 1} 0 {ny - 1} 0 {nz - 1}">',
+             '      <PointData Scalars="density" Vectors="velocity">']
+    for name, comps, arr in arrays:
+        lines.append(f'        <DataArray type="Float64" Name="{name}" NumberOfComponents="{comps}" '
+                     f'format="binary">{encode(arr, comps)}</DataArray>')
+    lines += ['      </PointData>', '    </Piece>', '  </ImageData>', '</VTKFile>', '']
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write("\n".join(lines))
+    return path

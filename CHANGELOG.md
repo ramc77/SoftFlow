@@ -1,23 +1,42 @@
 # Changelog
 
-## v3.0 stage 1 (unreleased): 3D fluid
+## v3.0 stage 1 (unreleased): 3D fluid on the same commands as 2D
 
-A 3D lattice Boltzmann fluid beside the 2D code. **No 2D or quasi-2D result
-changes** (bit for bit against 53e2341 in the strict build).
+A 3D lattice Boltzmann fluid, chosen once with `domain(..., dim=3)` or
+`Simulation(..., nz=..., dim=3)`, as in LAMMPS's `dimension` command.
+**No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
+strict build).
 
 ### Added
-- **`pysoftflow.Fluid3D`** and `softflow::nd::Fluid3D<D3Q19|D3Q27>`
-  (`src/nd/fluid3d.{h,cpp}`): BGK, TRT and regularised collisions with Guo
-  forcing; Newtonian, power-law and Carreau viscosity; half-way
-  bounce-back walls with optional wall velocity on any face; solid masks;
-  velocity inlet (uniform or profile) and pressure outlet on the x faces;
-  body force; OpenMP; `write_vti()` for ParaView. Bindings in
-  `python/bindings_fluid3d.cpp`.
-- **Verification** `test_v30_fluid3d`: square-duct Poiseuille at second
-  order (2.1e-4 at 32 nodes across), 3D Taylor-Green decay in all three
-  planes, mass balance with open planes, power-law slit, Carreau limit,
-  Couette, mass conservation, mask vs face walls, thread-count
-  independence. Python tests in `tests/python/test_v30_fluid3d.py`.
+- **One front end for 2D and 3D**: `boundary` (with `z=`), `fluid`
+  (`collision="trt"` in 3D), `body_force` and `pressure_gradient` (with
+  `fz`, `dp_dz`), `moving_wall`, `obstacle` (sphere, box, cylinder; 2D shapes
+  extruded in z), `polygon_domain`, `output("vtk")`, `thermo`, `run`, `info`
+  act in the dimension set by `domain()`. New in both: `rheology()` (power law,
+  Carreau), `wall_velocity(face, velocity)`, `fluid_velocity()`,
+  `fluid_density()`, `dimension`, `nz`. 3D only for now: `solid_mask`,
+  `inlet_profile`, `shear_rate`, `mass_flux`, `total_mass`, `write_vtk`.
+  `Simulation` gains `nz`, `dim`/`dimension`, `lattice`, `quasi2d=`,
+  `set_body_force`, `set_rheology`, and `add_wall("z" | "all")` in 3D.
+- **`NotAvailableIn3D`** (a `NotImplementedError`): 2D-only commands
+  (particles, contact, IBM, quasi-2D, scalars, multiphase, gravity,
+  checkpoints, data files) raise it in a 3D run and name the plan stage that
+  brings them; settings made before `domain(..., dim=3)` are checked at
+  `initialize()`.
+- **One fluid code** `softflow::nd::LBFluid<D2Q9|D3Q19|D3Q27>`
+  (`src/nd/fluid.{h,cpp}`): BGK, TRT and regularised collisions with Guo
+  forcing; Newtonian, power-law and Carreau viscosity; half-way bounce-back
+  walls with wall velocity; solid masks; velocity inlet (uniform or profile)
+  and pressure outlet on the x faces; body force; OpenMP. Bindings
+  `LBFluid_D2Q9`, `LBFluid_D3Q19`, `LBFluid_D3Q27` in
+  `python/bindings_fluid.cpp`.
+- **Verification** `test_v30_fluid`: square-duct Poiseuille at second order
+  (2.1e-4 at 32 nodes across), 3D Taylor-Green decay in all three planes,
+  mass balance with open planes, power-law slit, Carreau limit, Couette,
+  mass conservation, mask vs face walls, thread-count independence, D2Q9
+  Poiseuille, D2Q9 = one-node D3Q19 slab. Python:
+  `tests/python/test_v30_dimension.py` (the same script in 2D and 3D,
+  2D-only commands in 3D, both front ends).
 - `docs/3d/stage1.md`, `examples/3d/duct_flow.py`.
 
 ## v3.0 groundwork (unreleased, stage 0 of the 3D plan)

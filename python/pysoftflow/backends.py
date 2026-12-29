@@ -1,10 +1,10 @@
 """Simulation mode (2D or 3D) and compute backend, chosen from Python.
 
-SoftFlow 3.0 will run in 2D, quasi-2D or 3D, on OpenMP, a GPU or MPI.
-This module is the single place that checks those choices. In the current
-build (stage 0 of the 3D plan) only 2D and quasi-2D run, on OpenMP or on one
-core; asking for 3D or a GPU gives a clear error, or, for the backend, a
-warning and the fallback you name.
+SoftFlow 3.0 runs in 2D, quasi-2D or 3D, on OpenMP, a GPU or MPI. This
+module is the single place that checks those choices. In the current build
+(stage 1 of the 3D plan) 2D and quasi-2D run everything, 3D runs the fluid,
+and both run on OpenMP or on one core; asking for a GPU gives a clear error,
+or a warning and the fallback you name.
 
     import pysoftflow as sf
     sf.available_backends()        # e.g. ['openmp', 'serial']
@@ -54,7 +54,7 @@ def available_backends() -> list:
 
 
 def supported_dimensions() -> list:
-    """Dimensions this build can run (``[2]`` until the 3D solver lands)."""
+    """Dimensions this build can run (``[2, 3]`` from stage 1 on)."""
     core = _core()
     if hasattr(core, "supported_dimensions"):
         return list(core.supported_dimensions())
@@ -65,8 +65,7 @@ def resolve_dimension(dim: Optional[int] = None, nz: Optional[int] = None) -> in
     """Check the requested dimension and return it.
 
     ``dim`` defaults to 3 when ``nz`` is given and to 2 otherwise. A 2D run
-    takes no ``nz`` (or ``nz=1``). 3D raises ``NotImplementedError`` until the
-    3D solver is in the build.
+    takes no ``nz`` (or ``nz=1``).
     """
     if dim is None:
         dim = 3 if (nz is not None and nz != 1) else 2
@@ -78,10 +77,8 @@ def resolve_dimension(dim: Optional[int] = None, nz: Optional[int] = None) -> in
         if nz is None or int(nz) < 3:
             raise ValueError("a 3D domain needs nz >= 3")
         if 3 not in supported_dimensions():
-            raise NotImplementedError(
-                "3D runs with particles are not in this build yet (stages 2 to 4 of "
-                "the SoftFlow 3D plan). Fluid-only 3D runs use pysoftflow.Fluid3D. "
-                "2D and quasi-2D run as before.")
+            raise NotImplementedError("this SoftFlow build has no 3D solver; "
+                                      "2D and quasi-2D run as before.")
     return dim
 
 

@@ -182,5 +182,5 @@ TEST_CASE("Build reports its backends and dimensions") {
 #ifdef _OPENMP
     CHECK(b.front() == "openmp");
 #endif
-    CHECK(supportedDimensions() == std::vector<int>{2});
+    CHECK(supportedDimensions() == std::vector<int>{2, 3});
 }

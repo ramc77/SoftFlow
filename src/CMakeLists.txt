@@ -40,7 +40,7 @@ set(SOFTFLOW_SOURCES
     io/global_stats_writer.cpp
     io/checkpoint.cpp
     engine/simulation.cpp
-    nd/fluid3d.cpp
+    nd/fluid.cpp
 )
 
 add_library(softflow STATIC ${SOFTFLOW_SOURCES})

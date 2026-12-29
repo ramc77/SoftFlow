@@ -14,6 +14,17 @@ Example
     sim.set_output(directory="results", interval=200)
     sim.initialize()
     sim.run(20000, progress=True)
+
+The same class runs 3D when given a depth, as LAMMPS does after
+``dimension 3``: the fluid calls below then act in 3D.
+
+    sim = Simulation(nx=120, ny=40, nz=40, dim=3)   # D3Q19
+    sim.set_fluid(tau=0.8, inlet_velocity=0.01, collision="trt")
+    sim.add_wall("all")                               # walls in y and z: a duct
+    sim.run(20000)
+    ux, uy, uz = sim.fluid_velocity()                 # each (nz, ny, nx)
+
+Particles in 3D come in later stages; their calls raise ``NotAvailableIn3D``.
 """
 
 from __future__ import annotations
@@ -24,6 +35,8 @@ from typing import Optional, Tuple, Union, List
 import numpy as np
 
 import softflow_core as _sc
+
+from ._dim3 import two_d_only, not_in_3d
 
 
 # Membrane model name → enum mapping
@@ -47,6 +60,8 @@ class Simulation:
 
     def __init__(self, nx: int = 200, ny: int = 50, dx: float = 1.0, *,
                  nz: Optional[int] = None, dim: Optional[int] = None,
+                 dimension: Optional[int] = None, lattice: Optional[str] = None,
+                 quasi2d=None,
                  backend: str = "openmp", fallback: Optional[str] = None,
                  threads: Optional[int] = None):
         """Create a new simulation domain.
@@ -60,16 +75,39 @@ class Simulation:
         dx : float
             Lattice spacing (default 1.0 in lattice units).
         nz, dim : int, optional
-            3D depth and dimension; see ``pysoftflow.backends``. ``dim=2``
-            (the default) is the v2.x behaviour; 3D is not in this build yet.
+            3D depth and dimension (``dimension`` is the same as ``dim``).
+            ``dim=2`` (the default) is the v2.x behaviour; ``dim=3`` (the
+            default when ``nz`` is given) runs the 3D fluid on the same calls.
+        lattice : str, optional
+            3D: ``"D3Q19"`` (default) or ``"D3Q27"``.
+        quasi2d : float or dict, optional
+            2D only: the gap thickness, or the keyword arguments of
+            :meth:`enable_quasi2d`; the same as calling it.
         backend, fallback, threads :
             Where to run: ``"openmp"`` (default) or ``"serial"``; ``"gpu"``
             is planned. See ``SoftFlowSimulation.backend``.
         """
         from .backends import resolve_dimension, resolve_backend, apply_backend
+        if dimension is not None:
+            if dim is not None and dim != dimension:
+                raise ValueError("give dim or dimension, not both")
+            dim = dimension
         self.dim = resolve_dimension(dim, nz)
+        self._dim = self.dim
         self.backend = resolve_backend(backend, fallback)
         apply_backend(self.backend, threads)
+        self._initialized = False
+        if self.dim == 3:
+            if quasi2d is not None:
+                raise not_in_3d("quasi2d", "quasi2d")
+            from .setup import SoftFlowSimulation
+            self._s3 = SoftFlowSimulation().domain(nx, ny, nz, dim=3, lattice=lattice)
+            self._s3.backend(self.backend, threads=threads)
+            self._b3 = {"x": "inlet_outlet", "y": "periodic", "z": "periodic"}
+            self._fluid3 = {}
+            return
+        if lattice not in (None, "D2Q9", "d2q9"):
+            raise ValueError("2D runs use the D2Q9 lattice; D3Q19 and D3Q27 need dim=3")
         self._params = _sc.SimulationParams()
         self._params.nx = nx
         self._params.ny = ny
@@ -80,6 +118,11 @@ class Simulation:
         self._scalar_sources: list = []
         self._initialized = False
         self._core: Optional[_sc.Simulation] = None
+        if quasi2d is not None:
+            if isinstance(quasi2d, dict):
+                self.enable_quasi2d(**quasi2d)
+            else:
+                self.enable_quasi2d(float(quasi2d))
 
     # -- Fluid configuration --
 
@@ -107,8 +150,17 @@ class Simulation:
         tau : float, optional
             BGK relaxation time (overrides viscosity if both given).
         collision : str
-            Collision operator: ``"bgk"``, ``"mrt"``, or ``"regularized"``.
+            Collision operator: ``"bgk"``, ``"mrt"``, or ``"regularized"``;
+            in 3D ``"bgk"``, ``"trt"`` or ``"regularized"``.
         """
+        if self.dim == 3:
+            kw = {k: v for k, v in dict(viscosity=viscosity, density=density,
+                                        inlet_velocity=inlet_velocity,
+                                        outlet_density=outlet_density, tau=tau).items()
+                  if v is not None}
+            self._fluid3 = dict(kw, collision=collision)
+            self._s3.fluid(**self._fluid3)
+            return self
         fp = self._params.fluid
         if viscosity is not None:
             fp.tau = 3.0 * viscosity + 0.5
@@ -130,7 +182,18 @@ class Simulation:
     # -- Geometry helpers --
 
     def add_wall(self, which: str = "both") -> "Simulation":
-        """Add solid walls (``"top"``, ``"bottom"``, or ``"both"``)."""
+        """Add solid walls (``"top"``, ``"bottom"``, or ``"both"``).
+
+        In 3D, ``"both"`` (also ``"y"``) puts walls at the y faces, ``"z"`` at
+        the z faces and ``"all"`` at both pairs, which makes a duct.
+        """
+        if self.dim == 3:
+            axes = {"both": "y", "top": "y", "bottom": "y", "y": "y", "z": "z", "all": "yz"}
+            if which not in axes:
+                raise ValueError(f"3D walls: one of {tuple(axes)}, got {which!r}")
+            for a in axes[which]:
+                self._b3[a] = "wall"
+            return self
         if which in ("both", "top", "bottom"):
             self._builder.addWalls()
         else:
@@ -140,7 +203,25 @@ class Simulation:
     def add_obstacle(
         self, obstacle: Union[_sc.CircleObstacle, _sc.RectObstacle, dict]
     ) -> "Simulation":
-        """Add a solid obstacle to the channel."""
+        """Add a solid obstacle to the channel (3D: extruded through z, or a
+        dict with ``type`` ``"sphere"``, ``"box"`` or ``"cylinder"`` and the
+        arguments of ``SoftFlowSimulation.obstacle``)."""
+        if self.dim == 3:
+            if isinstance(obstacle, _sc.CircleObstacle):
+                return self.add_circle_obstacle(obstacle.getCx(), obstacle.getCy(), obstacle.getRadius())
+            if isinstance(obstacle, _sc.RectObstacle):
+                return self.add_rect_obstacle(obstacle.getX0(), obstacle.getY0(),
+                                              obstacle.getX1(), obstacle.getY1())
+            if isinstance(obstacle, dict):
+                d = dict(obstacle)
+                t = d.pop("type", "")
+                if t == "circle":
+                    return self.add_circle_obstacle(d["cx"], d["cy"], d["radius"])
+                if t == "rect":
+                    return self.add_rect_obstacle(d["x0"], d["y0"], d["x1"], d["y1"])
+                self._s3.obstacle(t, **d)
+                return self
+            raise TypeError(f"Unsupported obstacle type: {type(obstacle)}")
         if isinstance(obstacle, _sc.CircleObstacle):
             self._builder.addCirclePillar(
                 obstacle.getCx(), obstacle.getCy(), obstacle.getRadius()
@@ -170,24 +251,34 @@ class Simulation:
     def add_circle_obstacle(
         self, cx: float, cy: float, radius: float
     ) -> "Simulation":
-        """Shortcut: add a circular pillar."""
+        """Shortcut: add a circular pillar (3D: a cylinder along z)."""
+        if self.dim == 3:
+            self._s3.obstacle("circle", center=(cx, cy), radius=radius)
+            return self
         self._builder.addCirclePillar(cx, cy, radius)
         return self
 
     def add_rect_obstacle(
         self, x0: float, y0: float, x1: float, y1: float
     ) -> "Simulation":
-        """Shortcut: add a rectangular pillar."""
+        """Shortcut: add a rectangular pillar (3D: extruded along z)."""
+        if self.dim == 3:
+            self._s3.obstacle("rect", p1=(x0, y0), p2=(x1, y1))
+            return self
         self._builder.addRectPillar(x0, y0, x1, y1)
         return self
 
     def add_polygon_obstacle(self, vertices: List[Tuple[float, float]]) -> "Simulation":
-        """Add a polygon obstacle defined by a list of (x, y) vertices."""
+        """Add a polygon obstacle defined by a list of (x, y) vertices (3D: a prism along z)."""
+        if self.dim == 3:
+            self._s3.obstacle("polygon", vertices=vertices)
+            return self
         self._polygon_obstacles.append(vertices)
         return self
 
     # -- Capsule (deformable particle) placement --
 
+    @two_d_only("particles")
     def add_capsules(
         self,
         count: int,
@@ -273,6 +364,7 @@ class Simulation:
         ))
         return self
 
+    @two_d_only("particles")
     def add_single_capsule(
         self,
         center: Tuple[float, float],
@@ -329,7 +421,13 @@ class Simulation:
         format: str = "vtk",
         interval: int = 100,
     ) -> "Simulation":
-        """Configure file output."""
+        """Configure file output (3D: ``.vti`` files for ParaView)."""
+        if self.dim == 3:
+            if format != "vtk":
+                raise ValueError("3D output is 'vtk'")
+            self._s3._outputs = []
+            self._s3.output("vtk", directory=directory, interval=interval)
+            return self
         self._params.output_dir = directory
         self._params.output_format = format
         self._params.output_interval = interval
@@ -337,6 +435,7 @@ class Simulation:
 
     # -- Optional physics modules --
 
+    @two_d_only("contact")
     def enable_lubrication(
         self,
         h_threshold: float = 1.5,
@@ -350,6 +449,7 @@ class Simulation:
         self._params.lubrication = lp
         return self
 
+    @two_d_only("contact")
     def enable_adhesion(
         self,
         k_on: float = 0.001,
@@ -400,6 +500,7 @@ class Simulation:
         self._params.adhesion = ap
         return self
 
+    @two_d_only("contact")
     def set_contact(
         self,
         friction: float = 0.0,
@@ -429,6 +530,7 @@ class Simulation:
         self._params.repulsion = rp
         return self
 
+    @two_d_only("quasi2d")
     def enable_quasi2d(self, gap: float, **kwargs) -> "Simulation":
         """Quasi-2D (Hele-Shaw) mode in one call (v2.0); keyword arguments
         are the fields of ``Quasi2DParams`` (friction_coeff, gap_inertia,
@@ -446,10 +548,17 @@ class Simulation:
         return self
 
     def set_seed(self, seed: int) -> "Simulation":
+        if self.dim == 3:
+            self._s3.seed(seed)
+            return self
+        return self._set_seed_2d(seed)
+
+    def _set_seed_2d(self, seed: int) -> "Simulation":
         """Master random seed (every random stream derives from it)."""
         self._params.rng_seed = int(seed)
         return self
 
+    @two_d_only("particles")
     def enable_clog_monitor(self, throat_x: float, throat_y: Tuple[float, float],
                             surfaces: Tuple[int, int] = (-1, -2), **kwargs) -> "Simulation":
         """C++ clog/passage monitor; keyword arguments are the fields of
@@ -465,11 +574,13 @@ class Simulation:
         self._clog_params = cm
         return self
 
+    @two_d_only("particles")
     def groups(self) -> dict:
         """Dimensionless groups (Re, Ma, Da, Ca, compressibility, w/d)."""
         self._ensure_initialized()
         return dict(self._core.dimensionlessGroups())
 
+    @two_d_only("scalar")
     def enable_scalar_transport(
         self,
         diffusivity: float = 0.01,
@@ -485,6 +596,7 @@ class Simulation:
         self._params.scalar = sp
         return self
 
+    @two_d_only("particles")
     def enable_viscosity_contrast(
         self,
         update_interval: int = 10,
@@ -496,11 +608,13 @@ class Simulation:
         self._params.fluid = fp
         return self
 
+    @two_d_only("particles")
     def enable_metrics(self, interval: int = 5000) -> "Simulation":
         """Enable segregation metrics computation."""
         self._params.metrics_interval = interval
         return self
 
+    @two_d_only("ibm")
     def set_ibm_iterations(self, iterations: int = 2) -> "Simulation":
         """Set multi-direct forcing IBM iterations."""
         self._params.ibm_iterations = iterations
@@ -511,13 +625,18 @@ class Simulation:
         top_velocity: float = 0.0,
         bottom_velocity: float = 0.0,
     ) -> "Simulation":
-        """Set moving wall velocities for Couette flow."""
+        """Set moving wall velocities for Couette flow (the y walls, moving along x)."""
+        if self.dim == 3:
+            self._b3["y"] = "wall"
+            self._s3.moving_wall(top_velocity, bottom_velocity)
+            return self
         fp = self._params.fluid
         fp.top_wall_velocity = top_velocity
         fp.bottom_wall_velocity = bottom_velocity
         self._params.fluid = fp
         return self
 
+    @two_d_only("ibm")
     def enable_ml_surrogate(
         self,
         warmup: int = 5000,
@@ -541,6 +660,7 @@ class Simulation:
         self._params.ml = ml
         return self
 
+    @two_d_only("multiphase")
     def enable_surface_tension(self, G: float = -5.0) -> "Simulation":
         """Enable Shan-Chen multiphase surface tension."""
         sc = self._params.shan_chen
@@ -555,6 +675,10 @@ class Simulation:
         body_force_y: float = 0.0,
     ) -> "Simulation":
         """Use periodic boundary conditions in x-direction."""
+        if self.dim == 3:
+            self._b3["x"] = "periodic"
+            self._s3.body_force(body_force_x, body_force_y)
+            return self
         fp = self._params.fluid
         fp.boundary_type = _sc.BoundaryType.PERIODIC
         fp.body_force_x = body_force_x
@@ -562,13 +686,50 @@ class Simulation:
         self._params.fluid = fp
         return self
 
+    def set_body_force(self, fx: float = 0.0, fy: float = 0.0, fz: float = 0.0) -> "Simulation":
+        """Uniform body force on the fluid, in 2D and 3D (``fz`` in 3D only)."""
+        if self.dim == 3:
+            self._s3.body_force(fx, fy, fz)
+            return self
+        if fz != 0.0:
+            raise ValueError("set_body_force(fz=...) needs a 3D simulation")
+        fp = self._params.fluid
+        fp.body_force_x = fx
+        fp.body_force_y = fy
+        self._params.fluid = fp
+        return self
+
+    def set_rheology(self, model: str = "newtonian", **kwargs) -> "Simulation":
+        """Power-law or Carreau viscosity, in 2D and 3D; see
+        ``SoftFlowSimulation.rheology`` for the arguments."""
+        if self.dim == 3:
+            self._s3.rheology(model, **kwargs)
+            return self
+        from .setup import SoftFlowSimulation
+        r = SoftFlowSimulation().rheology(model, **kwargs)._rheology
+        fp = self._params.fluid
+        if not r:
+            fp.non_newtonian_model = _sc.NonNewtonianModel.NONE
+        else:
+            fp.non_newtonian_model = (_sc.NonNewtonianModel.POWER_LAW if r["model"] == "power_law"
+                                      else _sc.NonNewtonianModel.CARREAU)
+            fp.nn_K, fp.nn_n = r["K"], r["n"]
+            fp.nn_nu_0, fp.nn_nu_inf, fp.nn_lambda = r["nu_0"], r["nu_inf"], r["lam"]
+            fp.nn_tau_min, fp.nn_tau_max = r["tau_min"], r["tau_max"]
+        self._params.fluid = fp
+        return self
+
     def set_periodic_y(self) -> "Simulation":
         """Enable periodic boundaries in y-direction."""
+        if self.dim == 3:
+            self._b3["y"] = "periodic"
+            return self
         fp = self._params.fluid
         fp.periodic_y = True
         self._params.fluid = fp
         return self
 
+    @two_d_only("checkpoint")
     def enable_checkpoint(self, interval: int = 10000) -> "Simulation":
         """Enable periodic checkpoint saving."""
         self._params.checkpoint_interval = interval
@@ -605,6 +766,15 @@ class Simulation:
 
     def initialize(self) -> "Simulation":
         """Build the C++ simulation and initialize all subsystems."""
+        if self.dim == 3:
+            if not self._fluid3:
+                self._s3.fluid(tau=0.8)
+            elif self._s3._fluid_config == {}:
+                self._s3.fluid(**self._fluid3)
+            self._s3.boundary(x=self._b3["x"], y=self._b3["y"], z=self._b3["z"])
+            self._s3.initialize()
+            self._initialized = True
+            return self
         ap = self._params.adhesion
         if ap.enabled and len(ap.adhesion_matrix) == 0:
             mat = getattr(self, "_adhesion_matrix", None)
@@ -667,10 +837,30 @@ class Simulation:
     def step(self) -> None:
         """Advance one timestep."""
         self._ensure_initialized()
+        if self.dim == 3:
+            self._s3.step()
+            return
         self._core.step()
 
     def run(self, num_steps: int, progress: bool = True) -> None:
         """Run *num_steps* timesteps."""
+        if self.dim == 3:
+            if not self._initialized:
+                self.initialize()
+            from . import _dim3
+            chunks = 100 if progress else 1
+            done = 0
+            for k in range(chunks):
+                n = (num_steps * (k + 1)) // chunks - done
+                if n:
+                    _dim3.run(self._s3, n)
+                    done += n
+                if progress:
+                    sys.stderr.write(f"\r  step {self._s3.current_step:>8d}  ({100.0 * done / num_steps:5.1f}%)")
+                    sys.stderr.flush()
+            if progress:
+                sys.stderr.write("\n")
+            return
         self._ensure_initialized()
 
         if not progress:
@@ -694,8 +884,11 @@ class Simulation:
     @property
     def current_step(self) -> int:
         self._ensure_initialized()
+        if self.dim == 3:
+            return self._s3.current_step
         return self._core.currentStep()
 
+    @two_d_only("particles")
     def particle_positions(self) -> np.ndarray:
         """Return capsule centroids as an (N, 2) numpy array."""
         self._ensure_initialized()
@@ -709,56 +902,74 @@ class Simulation:
         return out
 
     def fluid_density(self) -> np.ndarray:
-        """Return the fluid density field as a (ny, nx) numpy array view."""
+        """Return the fluid density field as a (ny, nx) numpy array view
+        ((nz, ny, nx) copy in 3D)."""
         self._ensure_initialized()
+        if self.dim == 3:
+            return self._s3.fluid_density()
         return np.asarray(self._core.field().density())
 
     def fluid_velocity(self) -> Tuple[np.ndarray, np.ndarray]:
-        """Return (ux, uy) fluid velocity fields as numpy array views."""
+        """Return (ux, uy) fluid velocity fields as numpy array views
+        ((ux, uy, uz), each (nz, ny, nx), in 3D)."""
         self._ensure_initialized()
+        if self.dim == 3:
+            return tuple(self._s3.fluid_velocity())
         field = self._core.field()
         return np.asarray(field.velocity_x()), np.asarray(field.velocity_y())
 
+    @two_d_only("analysis")
     def get_segregation_results(self):
         """Get latest segregation metrics results."""
         self._ensure_initialized()
         return self._core.lastSegregationResults()
 
+    @two_d_only("scalar")
     def get_concentration(self, species: int = 0) -> np.ndarray:
         """Get scalar concentration field as numpy array."""
         self._ensure_initialized()
         ad = self._core.advectionDiffusion()
         return np.asarray(ad.concentration(species))
 
+    @two_d_only("checkpoint")
     def save_checkpoint(self, path: str) -> None:
         """Save simulation state to file."""
         self._ensure_initialized()
         self._core.saveCheckpoint(path)
 
+    @two_d_only("checkpoint")
     def load_checkpoint(self, path: str) -> None:
         """Load simulation state from checkpoint."""
         self._ensure_initialized()
         self._core.loadCheckpoint(path)
 
     @property
+    @two_d_only("particles")
     def core(self) -> _sc.Simulation:
         """Direct access to the underlying C++ ``Simulation`` object."""
         self._ensure_initialized()
         return self._core
 
     @property
+    @two_d_only("particles")
     def params(self) -> _sc.SimulationParams:
         return self._params
 
     @property
     def nx(self) -> int:
-        return self._params.nx
+        return self._s3.nx if self.dim == 3 else self._params.nx
 
     @property
     def ny(self) -> int:
-        return self._params.ny
+        return self._s3.ny if self.dim == 3 else self._params.ny
+
+    @property
+    def nz(self) -> int:
+        return self._s3.nz if self.dim == 3 else 1
 
     def _ensure_initialized(self) -> None:
+        if self.dim == 3 and self._initialized:
+            return
         if not self._initialized or self._core is None:
             raise RuntimeError(
                 "Simulation has not been initialized. Call .initialize() first."

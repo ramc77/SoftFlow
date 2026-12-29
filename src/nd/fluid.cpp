@@ -1,11 +1,11 @@
 // SoftFlow 3.0 stage 1: three-dimensional lattice Boltzmann fluid.
-// See fluid3d.h for the model. References:
+// See fluid.h for the model. References:
 //   Guo, Zheng & Shi, Phys. Rev. E 65, 046308 (2002)   forcing
 //   Guo, Zheng & Shi, Chinese Phys. 11, 366 (2002)     non-equilibrium extrapolation
 //   Ginzburg, Verhaeghe & d'Humieres, CiCP 3, 427 (2008)  TRT, Lambda = 3/16
 //   Latt & Chopard, Math. Comput. Simul. 72, 165 (2006)   regularised BGK
 //   Krueger et al., The Lattice Boltzmann Method (Springer 2017), ch. 5-7
-#include "fluid3d.h"
+#include "fluid.h"
 
 #include <algorithm>
 #include <cmath>
@@ -19,53 +19,60 @@ namespace softflow::nd {
 
 namespace {
 
-inline bool periodicAxis(const Fluid3DParams& p, int a) {
-    return p.faces[2 * a] == Face3D::PERIODIC;
+inline bool periodicAxis(const LBFluidParams& p, int a) {
+    return p.faces[2 * a] == LBFace::PERIODIC;
 }
 
 }  // namespace
 
 template <class L>
-Fluid3D<L>::Fluid3D(const Fluid3DParams& p)
+LBFluid<L>::LBFluid(const LBFluidParams& p)
     : p_(p), grid_({{p.nx, p.ny, p.nz}}), N_(grid_.size()) {
-    if (!(p.tau > 0.5)) throw std::invalid_argument("Fluid3D: tau must be > 0.5");
-    if (!(p.rho0 > 0.0)) throw std::invalid_argument("Fluid3D: rho0 must be > 0");
+    if (!(p.tau > 0.5)) throw std::invalid_argument("LBFluid: tau must be > 0.5");
+    if (!(p.rho0 > 0.0)) throw std::invalid_argument("LBFluid: rho0 must be > 0");
     for (int a = 0; a < 3; ++a) {
-        const bool lo = p.faces[2 * a] == Face3D::PERIODIC, hi = p.faces[2 * a + 1] == Face3D::PERIODIC;
-        if (lo != hi) throw std::invalid_argument("Fluid3D: a periodic axis must be periodic on both faces");
+        const bool lo = p.faces[2 * a] == LBFace::PERIODIC, hi = p.faces[2 * a + 1] == LBFace::PERIODIC;
+        if (lo != hi) throw std::invalid_argument("LBFluid: a periodic axis must be periodic on both faces");
         if (a > 0)
             for (int s = 0; s < 2; ++s) {
-                const Face3D f = p.faces[2 * a + s];
-                if (f == Face3D::VELOCITY || f == Face3D::PRESSURE)
-                    throw std::invalid_argument("Fluid3D: velocity and pressure planes are on the x faces only");
+                const LBFace f = p.faces[2 * a + s];
+                if (f == LBFace::VELOCITY || f == LBFace::PRESSURE)
+                    throw std::invalid_argument("LBFluid: velocity and pressure planes are on the x faces only");
             }
     }
-    if (p.collision == Collision3D::TRT && !(p.trt_lambda > 0.0))
-        throw std::invalid_argument("Fluid3D: trt_lambda must be > 0");
-    if (p.rheology != Rheology3D::NEWTONIAN && !(p.nn_tau_min > 0.5 && p.nn_tau_max > p.nn_tau_min))
-        throw std::invalid_argument("Fluid3D: need 0.5 < nn_tau_min < nn_tau_max");
+    if (L::D == 2) {
+        if (p.nz != 1) throw std::invalid_argument("LBFluid: a 2D lattice needs nz = 1");
+        if (p.faces[4] != LBFace::PERIODIC || p.faces[5] != LBFace::PERIODIC)
+            throw std::invalid_argument("LBFluid: a 2D lattice has no z walls");
+        if (p.body_force[2] != 0.0 || p.inlet_velocity[2] != 0.0)
+            throw std::invalid_argument("LBFluid: a 2D lattice has no z velocity or force");
+    }
+    if (p.collision == LBCollision::TRT && !(p.trt_lambda > 0.0))
+        throw std::invalid_argument("LBFluid: trt_lambda must be > 0");
+    if (p.rheology != LBRheology::NEWTONIAN && !(p.nn_tau_min > 0.5 && p.nn_tau_max > p.nn_tau_min))
+        throw std::invalid_argument("LBFluid: need 0.5 < nn_tau_min < nn_tau_max");
     f_.assign(static_cast<size_t>(L::Q * N_), 0.0);
     ftmp_.assign(f_.size(), 0.0);
     rho_.assign(N_, p.rho0);
     for (auto& v : u_) v.assign(N_, 0.0);
     shear_.assign(N_, 0.0);
     solid_.assign(N_, 0);
-    if (p.rheology != Rheology3D::NEWTONIAN) tau_.assign(N_, p.tau);
+    if (p.rheology != LBRheology::NEWTONIAN) tau_.assign(N_, p.tau);
 }
 
 template <class L>
-void Fluid3D<L>::setSolid(Index x, Index y, Index z, bool solid) {
+void LBFluid<L>::setSolid(Index x, Index y, Index z, bool solid) {
     solid_[grid_.index({{x, y, z}})] = solid ? 1 : 0;
 }
 
 template <class L>
-void Fluid3D<L>::setSolidMask(const std::vector<std::uint8_t>& mask) {
-    if (static_cast<Index>(mask.size()) != N_) throw std::invalid_argument("Fluid3D: mask size != nx*ny*nz");
+void LBFluid<L>::setSolidMask(const std::vector<std::uint8_t>& mask) {
+    if (static_cast<Index>(mask.size()) != N_) throw std::invalid_argument("LBFluid: mask size != nx*ny*nz");
     solid_ = mask;
 }
 
 template <class L>
-void Fluid3D<L>::setInletProfile(const std::vector<Real>& ux, const std::vector<Real>& uy,
+void LBFluid<L>::setInletProfile(const std::vector<Real>& ux, const std::vector<Real>& uy,
                                  const std::vector<Real>& uz) {
     const size_t m = static_cast<size_t>(grid_.n[1] * grid_.n[2]);
     if (ux.empty() && uy.empty() && uz.empty()) {
@@ -73,22 +80,22 @@ void Fluid3D<L>::setInletProfile(const std::vector<Real>& ux, const std::vector<
         return;
     }
     if (ux.size() != m || uy.size() != m || uz.size() != m)
-        throw std::invalid_argument("Fluid3D: inlet profile size != ny*nz");
+        throw std::invalid_argument("LBFluid: inlet profile size != ny*nz");
     inlet_profile_ = {ux, uy, uz};
 }
 
 template <class L>
-void Fluid3D<L>::initialize(const std::array<Real, 3>& u) {
+void LBFluid<L>::initialize(const std::array<Real, 3>& u) {
     std::vector<Real> r(N_, p_.rho0), a(N_, u[0]), b(N_, u[1]), c(N_, u[2]);
     initializeFields(r, a, b, c);
 }
 
 template <class L>
-void Fluid3D<L>::initializeFields(const std::vector<Real>& rho, const std::vector<Real>& ux,
+void LBFluid<L>::initializeFields(const std::vector<Real>& rho, const std::vector<Real>& ux,
                                   const std::vector<Real>& uy, const std::vector<Real>& uz) {
     if (static_cast<Index>(rho.size()) != N_ || static_cast<Index>(ux.size()) != N_ ||
         static_cast<Index>(uy.size()) != N_ || static_cast<Index>(uz.size()) != N_)
-        throw std::invalid_argument("Fluid3D: field size != nx*ny*nz");
+        throw std::invalid_argument("LBFluid: field size != nx*ny*nz");
     const auto& F = p_.body_force;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
@@ -110,7 +117,7 @@ void Fluid3D<L>::initializeFields(const std::vector<Real>& rho, const std::vecto
 }
 
 template <class L>
-void Fluid3D<L>::macroscopic() {
+void LBFluid<L>::macroscopic() {
     const auto& F = p_.body_force;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
@@ -131,9 +138,9 @@ void Fluid3D<L>::macroscopic() {
 }
 
 template <class L>
-Real Fluid3D<L>::tauFromShear(Real g) const {
+Real LBFluid<L>::tauFromShear(Real g) const {
     Real nu;
-    if (p_.rheology == Rheology3D::POWER_LAW) {
+    if (p_.rheology == LBRheology::POWER_LAW) {
         nu = p_.nn_K * std::pow(std::max(g, 1e-14), p_.nn_n - 1.0);
     } else {
         const Real lg = p_.nn_lambda * g;
@@ -144,10 +151,10 @@ Real Fluid3D<L>::tauFromShear(Real g) const {
 }
 
 template <class L>
-void Fluid3D<L>::collide() {
+void LBFluid<L>::collide() {
     const auto& F = p_.body_force;
-    const bool newtonian = p_.rheology == Rheology3D::NEWTONIAN;
-    const bool need_pi = !newtonian || p_.collision == Collision3D::REGULARIZED;
+    const bool newtonian = p_.rheology == LBRheology::NEWTONIAN;
+    const bool need_pi = !newtonian || p_.collision == LBCollision::REGULARIZED;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -190,11 +197,11 @@ void Fluid3D<L>::collide() {
             if (!newtonian) tau_[n] = tauFromShear(g);   // used from the next step on
         }
         switch (p_.collision) {
-        case Collision3D::BGK:
+        case LBCollision::BGK:
             for (int q = 0; q < L::Q; ++q)
                 f_[q * N_ + n] = f[q] - om * (f[q] - fe[q]) + (1.0 - 0.5 * om) * S[q];
             break;
-        case Collision3D::TRT: {
+        case LBCollision::TRT: {
             const Real omm = 1.0 / (p_.trt_lambda / (tau - 0.5) + 0.5);
             for (int q = 0; q < L::Q; ++q) {
                 const int o = L::opp[q];
@@ -206,7 +213,7 @@ void Fluid3D<L>::collide() {
             }
             break;
         }
-        case Collision3D::REGULARIZED: {
+        case LBCollision::REGULARIZED: {
             // With Guo forcing the physical non-equilibrium part is
             // g = f - feq + S/2 (its second moment Pi + (F u + u F)/2), and
             // BGK reads f* = feq + (1 - om) g + S/2. Regularising projects g
@@ -229,7 +236,7 @@ void Fluid3D<L>::collide() {
 }
 
 template <class L>
-void Fluid3D<L>::stream() {
+void LBFluid<L>::stream() {
     const Index n3[3] = {grid_.n[0], grid_.n[1], grid_.n[2]};
     bool per[3];
     for (int a = 0; a < 3; ++a) per[a] = periodicAxis(p_, a);
@@ -256,7 +263,7 @@ void Fluid3D<L>::stream() {
                                 s[a] = (s[a] + n3[a]) % n3[a];
                             } else {
                                 const int face = 2 * a + (s[a] < 0 ? 0 : 1);
-                                if (p_.faces[face] == Face3D::WALL) { if (wall_face < 0) wall_face = face; }
+                                if (p_.faces[face] == LBFace::WALL) { if (wall_face < 0) wall_face = face; }
                                 else open = true;
                             }
                         }
@@ -280,12 +287,12 @@ void Fluid3D<L>::stream() {
 }
 
 template <class L>
-void Fluid3D<L>::openPlanes() {
+void LBFluid<L>::openPlanes() {
     const auto& F = p_.body_force;
     const Index nx = grid_.n[0], ny = grid_.n[1], nz = grid_.n[2];
     for (int side = 0; side < 2; ++side) {
-        const Face3D face = p_.faces[side];
-        if (face != Face3D::VELOCITY && face != Face3D::PRESSURE) continue;
+        const LBFace face = p_.faces[side];
+        if (face != LBFace::VELOCITY && face != LBFace::PRESSURE) continue;
         const Index xb = side == 0 ? 0 : nx - 1, xn = side == 0 ? 1 : nx - 2;
 #ifdef _OPENMP
 #pragma omp parallel for collapse(2) schedule(static)
@@ -303,7 +310,7 @@ void Fluid3D<L>::openPlanes() {
                 const Real un[3] = {(mn[0] + 0.5 * F[0]) / rn, (mn[1] + 0.5 * F[1]) / rn,
                                     (mn[2] + 0.5 * F[2]) / rn};
                 Real rb, ub[3];
-                if (face == Face3D::VELOCITY) {
+                if (face == LBFace::VELOCITY) {
                     rb = rn;
                     const bool prof = !inlet_profile_[0].empty();
                     for (int a = 0; a < 3; ++a)
@@ -322,7 +329,7 @@ void Fluid3D<L>::openPlanes() {
 }
 
 template <class L>
-void Fluid3D<L>::step() {
+void LBFluid<L>::step() {
     collide();
     stream();
     openPlanes();
@@ -331,13 +338,13 @@ void Fluid3D<L>::step() {
 }
 
 template <class L>
-std::vector<Real> Fluid3D<L>::relaxationTime() const {
+std::vector<Real> LBFluid<L>::relaxationTime() const {
     if (tau_.empty()) return std::vector<Real>(N_, p_.tau);
     return tau_;
 }
 
 template <class L>
-Real Fluid3D<L>::massFluxX(Index i) const {
+Real LBFluid<L>::massFluxX(Index i) const {
     Real s = 0.0;
     const Index nx = grid_.n[0], ny = grid_.n[1], nz = grid_.n[2];
     for (Index z = 0; z < nz; ++z)
@@ -349,14 +356,15 @@ Real Fluid3D<L>::massFluxX(Index i) const {
 }
 
 template <class L>
-Real Fluid3D<L>::totalMass() const {
+Real LBFluid<L>::totalMass() const {
     Real s = 0.0;
     for (Index n = 0; n < N_; ++n)
         if (!solid_[n]) s += rho_[n];
     return s;
 }
 
-template class Fluid3D<D3Q19Lattice>;
-template class Fluid3D<D3Q27Lattice>;
+template class LBFluid<D2Q9Lattice>;
+template class LBFluid<D3Q19Lattice>;
+template class LBFluid<D3Q27Lattice>;
 
 }  // namespace softflow::nd

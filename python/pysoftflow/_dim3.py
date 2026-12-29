@@ -1,0 +1,348 @@
+"""Internal: how SoftFlowSimulation runs when ``domain(..., dim=3)``.
+
+The user-facing commands are the same in 2D and 3D, as in LAMMPS, where
+``dimension 3`` switches every command to its 3D form:
+
+    sim = SoftFlowSimulation()
+    sim.domain(120, 40, 40, dim=3)
+    sim.boundary(x="inlet_outlet", y="wall", z="wall")
+    sim.fluid(tau=0.8, inlet_velocity=0.01, collision="trt")
+    sim.rheology("power_law", K=0.05, n=0.7)
+    sim.obstacle("sphere", center=(40, 20, 20), radius=6)
+    sim.output("vtk", directory="out", interval=1000)
+    sim.run(20000)
+
+This module holds what is specific to 3D: turning the stored commands into
+the shared lattice Boltzmann fluid (``_lbfluid.LBFluid``), rasterising 3D
+obstacles, the 3D output and the console lines. Commands that have no 3D
+version yet raise :class:`NotAvailableIn3D`, which names the plan stage
+that brings them.
+"""
+from __future__ import annotations
+
+import functools
+import os
+from typing import Optional, Sequence
+
+import numpy as np
+
+
+class NotAvailableIn3D(NotImplementedError):
+    """A command or feature that SoftFlow has in 2D but not yet in 3D."""
+
+
+# Which stage of the SoftFlow 3D plan brings each missing feature.
+_STAGES = {
+    "particles": "particles in 3D arrive in stages 2 to 4 of the SoftFlow 3D plan "
+                 "(rigid spheres in stage 2, capsules in stage 3, red cells and "
+                 "contact in stage 4)",
+    "contact": "3D contact, lubrication and adhesion arrive in stage 4 of the SoftFlow 3D plan",
+    "ibm": "the 3D immersed boundary arrives with rigid spheres in stage 2 of the SoftFlow 3D plan",
+    "scalar": "3D scalar transport (D3Q7) is planned after stage 4 of the SoftFlow 3D plan",
+    "multiphase": "Shan-Chen multiphase and free surface are not ported to 3D yet "
+                  "(not on the 3D critical path of the plan)",
+    "quasi2d": "quasi-2D is a 2D mode by design: it models a thin 3D gap with a 2D lattice",
+    "gravity": "density-weighted gravity is not in the 3D fluid yet; for a uniform "
+               "driving force use body_force(fx, fy, fz)",
+    "checkpoint": "3D checkpoints arrive with the MPI work in stage 6 of the SoftFlow 3D plan",
+    "analysis": "this analysis works on capsules, which arrive in 3D in stages 2 to 4",
+    "mrt": "MRT for D3Q19 comes after stage 1; in 3D use collision='trt', which puts "
+           "walls at the same place for every tau",
+    "pressure_inlet": "a density (pressure) inlet is not in the 3D fluid yet; use "
+                      "inlet_velocity with outlet_density",
+    "data_output": "3D data files come with particles; for the fluid use "
+                   "output('vtk', ...) or fluid_velocity() and fluid_density()",
+}
+
+
+def two_d_only(feature: str):
+    """Decorator for SoftFlowSimulation commands that exist only in 2D so far.
+
+    In a 2D run the command is called unchanged. In a 3D run it raises
+    :class:`NotAvailableIn3D` with the reason and the stage that brings it.
+    """
+    why = _STAGES[feature]
+
+    def deco(fn):
+        name = fn.__name__
+
+        @functools.wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            if getattr(self, "_dim", 2) == 3:
+                raise NotAvailableIn3D(f"{name}() is not in 3D yet: {why}. "
+                                       f"2D and quasi-2D runs have it.")
+            return fn(self, *args, **kwargs)
+        return wrapper
+    return deco
+
+
+def not_in_3d(name: str, feature: str) -> NotAvailableIn3D:
+    return NotAvailableIn3D(f"{name} is not in 3D yet: {_STAGES[feature]}. "
+                            f"2D and quasi-2D runs have it.")
+
+
+# ── 3D boundary names → per-face kinds ────────────────────────────────────
+
+_X_KINDS = ("periodic", "inlet_outlet", "wall", "closed")
+_YZ_KINDS = ("wall", "periodic")
+FACES = ("x-", "x+", "y-", "y+", "z-", "z+")
+
+
+def check_boundary_3d(x: str, y: str, z: str, capsules: str) -> dict:
+    if x not in _X_KINDS:
+        raise ValueError(f"x boundary in 3D must be one of {_X_KINDS}, got {x!r}")
+    for axis, kind in (("y", y), ("z", z)):
+        if kind not in _YZ_KINDS:
+            extra = " ('open' is 2D only)" if kind == "open" else ""
+            raise ValueError(f"{axis} boundary in 3D must be one of {_YZ_KINDS}, got {kind!r}{extra}")
+    if capsules != "follow":
+        raise not_in_3d("boundary(capsules=...)", "particles")
+    return {"x": "wall" if x == "closed" else x, "y": y, "z": z, "capsules": "follow"}
+
+
+# ── geometry ─────────────────────────────────────────────────────────────
+
+def _point_in_polygon(px, py, verts):
+    """Even-odd ray cast, vectorised over px, py."""
+    inside = np.zeros(np.shape(px), dtype=bool)
+    n = len(verts)
+    for i in range(n):
+        x0, y0 = verts[i]
+        x1, y1 = verts[(i + 1) % n]
+        cond = (y0 > py) != (y1 > py)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            xc = x0 + (py - y0) * (x1 - x0) / (y1 - y0)
+        inside ^= cond & (px < xc)
+    return inside
+
+
+def check_obstacle_3d(shape: str, kwargs: dict) -> dict:
+    """Validate a 3D obstacle and return its stored form.
+
+    3D shapes: ``"sphere"`` (center=(x, y, z), radius), ``"box"``
+    (p1=(x0, y0, z0), p2=(x1, y1, z1)), ``"cylinder"`` (center, radius,
+    axis="x"|"y"|"z", and for the default axis z, center=(cx, cy)). The 2D
+    shapes ``"circle"``, ``"rect"`` and ``"polygon"`` are extruded through the
+    whole depth in z, so a 2D pillar layout becomes a 3D one unchanged.
+    """
+    if shape == "sphere":
+        c, r = kwargs.get("center"), kwargs.get("radius")
+        if c is None or r is None or len(c) != 3:
+            raise ValueError("sphere obstacle needs center=(x, y, z) and radius=r")
+        return {"shape": "sphere", "center": tuple(map(float, c)), "radius": float(r)}
+    if shape == "box":
+        p1, p2 = kwargs.get("p1"), kwargs.get("p2")
+        if p1 is None or p2 is None or len(p1) != 3 or len(p2) != 3:
+            raise ValueError("box obstacle needs p1=(x0, y0, z0) and p2=(x1, y1, z1)")
+        return {"shape": "box", "p1": tuple(map(float, p1)), "p2": tuple(map(float, p2))}
+    if shape in ("cylinder", "circle"):
+        axis = kwargs.get("axis", "z") if shape == "cylinder" else "z"
+        if axis not in ("x", "y", "z"):
+            raise ValueError("cylinder axis must be 'x', 'y' or 'z'")
+        c, r = kwargs.get("center"), kwargs.get("radius")
+        if c is None or r is None or len(c) != 2:
+            raise ValueError(f"{shape} obstacle needs center=(a, b) across the {axis} axis and radius=r")
+        return {"shape": "cylinder", "axis": axis, "center": tuple(map(float, c)), "radius": float(r)}
+    if shape == "rect":
+        p1, p2 = kwargs.get("p1"), kwargs.get("p2")
+        if p1 is None or p2 is None:
+            raise ValueError("rect obstacle requires p1=(x0,y0) and p2=(x1,y1)")
+        return {"shape": "box", "p1": (float(p1[0]), float(p1[1]), -np.inf),
+                "p2": (float(p2[0]), float(p2[1]), np.inf)}
+    if shape == "polygon":
+        v = kwargs.get("vertices")
+        if v is None or len(v) < 3:
+            raise ValueError("polygon obstacle requires vertices=[(x0,y0), ...] with at least 3 vertices")
+        return {"shape": "prism", "vertices": [(float(a), float(b)) for a, b in v]}
+    raise ValueError(f"Unknown obstacle shape {shape!r}. In 3D use 'sphere', 'box', 'cylinder', "
+                     f"or the 2D shapes 'circle', 'rect', 'polygon', which are extruded in z.")
+
+
+def solid_mask(nx, ny, nz, obstacles, polygon_domains, extra_mask=None) -> Optional[np.ndarray]:
+    """Boolean (nz, ny, nx) mask of solid nodes; node centres at integer coordinates."""
+    if not obstacles and not polygon_domains and extra_mask is None:
+        return None
+    z, y, x = np.meshgrid(np.arange(nz, dtype=float), np.arange(ny, dtype=float),
+                          np.arange(nx, dtype=float), indexing="ij")
+    m = np.zeros((nz, ny, nx), dtype=bool)
+    for ob in obstacles:
+        s = ob["shape"]
+        if s == "sphere":
+            cx, cy, cz = ob["center"]
+            m |= (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 <= ob["radius"] ** 2
+        elif s == "box":
+            (x0, y0, z0), (x1, y1, z1) = ob["p1"], ob["p2"]
+            m |= ((x >= min(x0, x1)) & (x <= max(x0, x1)) & (y >= min(y0, y1)) & (y <= max(y0, y1))
+                  & (z >= min(z0, z1)) & (z <= max(z0, z1)))
+        elif s == "cylinder":
+            a, b = ob["center"]
+            u, v = {"z": (x, y), "y": (x, z), "x": (y, z)}[ob["axis"]]
+            m |= (u - a) ** 2 + (v - b) ** 2 <= ob["radius"] ** 2
+        elif s == "prism":
+            m |= _point_in_polygon(x, y, ob["vertices"])
+    for verts in polygon_domains:
+        m |= ~_point_in_polygon(x, y, verts)
+    if extra_mask is not None:
+        m |= extra_mask
+    return m
+
+
+# ── build and run ────────────────────────────────────────────────────────
+
+class Fluid3DView:
+    """The 3D fluid seen on the user's grid, laid out as in 2D.
+
+    In the 2D engine a wall is a layer of solid nodes: ``domain(nx, ny)`` with
+    y walls has fluid rows 1 to ny - 2 and the bounce-back walls half a node
+    inside the first and last rows. The 3D front end keeps that layout, so a
+    script means the same channel in 2D and 3D: on each wall axis the solid
+    layers are left out of the lattice (whose own walls sit half a node
+    outside its first and last layers) and added back as zeros in the
+    returned arrays. Coordinates (obstacles, profiles, flux planes) are on
+    the user's grid.
+    """
+
+    def __init__(self, fl, shape, pad):
+        self.fl, self.shape, self.pad = fl, shape, pad   # shape (nz, ny, nx), pad (pz, py, px)
+        nz, ny, nx = shape
+        pz, py, px = pad
+        self.inner = (slice(pz, nz - pz), slice(py, ny - py), slice(px, nx - px))
+
+    def _full(self, a, comps=1):
+        out = np.zeros(((comps,) if comps > 1 else ()) + self.shape)
+        out[(slice(None),) * (comps > 1) + self.inner] = a
+        return out
+
+    def velocity(self):
+        return self._full(self.fl.velocity(), 3)
+
+    def density(self):
+        return self._full(self.fl.density())
+
+    def shear_rate(self):
+        return self._full(self.fl.shear_rate())
+
+    def relaxation_time(self):
+        return self._full(self.fl.relaxation_time())
+
+    def solid(self):
+        s = np.ones(self.shape)
+        s[self.inner] = 0.0 if self.fl._solid is None else self.fl._solid
+        return s
+
+    def mass_flux(self, x: int) -> float:
+        px = self.pad[2]
+        if not px <= x < self.shape[2] - px:
+            return 0.0
+        return self.fl.mass_flux_x(int(x) - px)
+
+    def write_vti(self, path):
+        from ._lbfluid import write_vti
+        return write_vti(path, [("density", 1, self.density()), ("velocity", 3, self.velocity()),
+                                ("shear_rate", 1, self.shear_rate()), ("solid", 1, self.solid())])
+
+
+def build(sim):
+    """Make the shared lattice Boltzmann fluid from a 3D SoftFlowSimulation."""
+    from ._lbfluid import LBFluid
+    d = sim._domain
+    nx, ny, nz = d["nx"], d["ny"], d["nz"]
+    b = sim._boundary
+    pad = tuple(1 if b[a] == "wall" else 0 for a in ("z", "y", "x"))
+    inner = (nz - 2 * pad[0], ny - 2 * pad[1], nx - 2 * pad[2])
+    if min(inner) < 1:
+        raise ValueError("each wall axis needs at least 3 nodes (two wall layers and one fluid layer)")
+    fc = sim._fluid_config
+    fl = LBFluid(inner[2], inner[1], inner[0], tau=fc.get("tau", 0.8), lattice=sim._lattice,
+                 collision=fc.get("collision", "bgk"), density=fc.get("rho0", 1.0),
+                 backend=sim._backend, threads=sim._threads)
+    if "trt_lambda" in fc:
+        fl._p.trt_lambda = float(fc["trt_lambda"])
+    fl.boundary(x=b["x"], y=b["y"], z=b["z"])
+    fx, fy, fz = sim._body_force3
+    fl.body_force(fx, fy, fz)
+    if b["x"] == "inlet_outlet":
+        u = fc.get("inlet_velocity", 0.0)
+        u = (float(u), 0.0, 0.0) if np.isscalar(u) else tuple(map(float, u))
+        prof = sim._inlet_profile
+        if prof is not None:
+            prof = prof[:, pad[0]:nz - pad[0], pad[1]:ny - pad[1]]
+        fl.inlet(u, profile=prof, outlet_density=fc.get("outlet_density", 1.0))
+    for face, vel in sim._wall_velocities.items():
+        fl.wall_velocity(face, vel)
+    if sim._rheology:
+        r = dict(sim._rheology)
+        fl.rheology(r.pop("model"), **r)
+    mask = solid_mask(nx, ny, nz, sim._obstacles, sim._polygon_domains, sim._solid_mask)
+    view = Fluid3DView(fl, (nz, ny, nx), pad)
+    if mask is not None:
+        fl.solid(mask[view.inner])
+    fl.core   # build the C++ object and set the initial state now
+    return view
+
+
+def write_outputs(sim, step: int) -> None:
+    for out in sim._outputs:
+        if out["interval"] > 0 and step % out["interval"] == 0:
+            os.makedirs(out["directory"], exist_ok=True)
+            sim._fluid3d.write_vti(os.path.join(out["directory"], f"fluid_{step:08d}.vti"))
+
+
+def thermo_header() -> str:
+    return f"{'Step':>10} {'u_max':>12} {'<u_x>':>12} {'mass':>14}"
+
+
+def thermo_line(view) -> str:
+    fl = view.fl
+    u = fl.velocity()
+    speed = np.sqrt((u * u).sum(axis=0))
+    fluid = fl._solid == 0 if fl._solid is not None else np.ones(speed.shape, bool)
+    return (f"{fl.current_step:>10d} {speed.max():>12.4e} {u[0][fluid].mean():>12.4e} "
+            f"{fl.total_mass():>14.6f}")
+
+
+def run(sim, num_steps: int) -> None:
+    view = sim._fluid3d
+    fl = view.fl
+    every = [o["interval"] for o in sim._outputs if o["interval"] > 0]
+    stops = sorted(set(every + ([sim._thermo_interval] if sim._thermo_interval > 0 else [])))
+    if sim._thermo_interval > 0 and fl.current_step == 0:
+        print(thermo_header())
+        print(thermo_line(view))
+    if fl.current_step == 0:
+        write_outputs(sim, 0)
+    end = fl.current_step + int(num_steps)
+    while fl.current_step < end:
+        now = fl.current_step
+        nxt = end
+        for k in stops:
+            nxt = min(nxt, (now // k + 1) * k)
+        fl.run(nxt - now)
+        s = fl.current_step
+        if sim._thermo_interval > 0 and s % sim._thermo_interval == 0:
+            print(thermo_line(view))
+        write_outputs(sim, s)
+
+
+def info_lines(sim) -> list:
+    d, b, fc = sim._domain, sim._boundary, sim._fluid_config
+    lines = [f"  Domain: {d['nx']} x {d['ny']} x {d['nz']} (3D, {sim._lattice})",
+             f"  Boundaries: x={b['x']}, y={b['y']}, z={b['z']}",
+             f"  Fluid: tau={fc.get('tau', 0.8)}, collision={fc.get('collision', 'bgk')}, "
+             f"rho0={fc.get('rho0', 1.0)}"]
+    if sim._rheology:
+        lines.append(f"  Rheology: {sim._rheology['model']}")
+    if any(sim._body_force3):
+        lines.append(f"  Body force: {sim._body_force3}")
+    if sim._obstacles:
+        lines.append(f"  Obstacles: {len(sim._obstacles)}")
+    return lines
+
+
+def as_vec3(v: Sequence[float], what: str):
+    v = tuple(float(a) for a in v)
+    if len(v) == 2:
+        v = v + (0.0,)
+    if len(v) != 3:
+        raise ValueError(f"{what} needs 2 or 3 components")
+    return v
