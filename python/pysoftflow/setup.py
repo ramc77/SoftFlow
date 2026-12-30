@@ -637,7 +637,6 @@ class SoftFlowSimulation:
         self._inlet_profile = prof
         return self
 
-    @two_d_only("particles")
     def fluid_fill(self, mode: str = "all", name: Optional[str] = None) -> "SoftFlowSimulation":
         """Define the area to fill with fluid.
 
@@ -1083,7 +1082,6 @@ class SoftFlowSimulation:
     # 5. Coupling (extended with IBM iterations)
     # ══════════════════════════════════════════════════════════
 
-    @two_d_only("ibm")
     def coupling(
         self,
         method: str = "ibm",
@@ -1273,7 +1271,6 @@ class SoftFlowSimulation:
         self._seed = int(value)
         return self
 
-    @two_d_only("particles")
     def clog_monitor(
         self,
         throat_x: float,
@@ -1295,6 +1292,7 @@ class SoftFlowSimulation:
         flux_output_interval: int = 100,
         upstream_window: float = -1.0,
         output_prefix: str = "clog",
+        throat_z: Optional[tuple] = None,
     ) -> "SoftFlowSimulation":
         """Watch a throat for clogs and passages (v1.2, C++ ``ClogMonitor``).
 
@@ -1327,6 +1325,15 @@ class SoftFlowSimulation:
 
         Output: ``<output>/<prefix>_events.csv``, ``_passages.csv``,
         ``_flux.csv``. Analyse with :mod:`pysoftflow.analysis.clogging`.
+
+        3D: the same monitor. The aperture is ``throat_y`` by ``throat_z``
+        (default: the whole fluid depth in z) in the plane x = throat_x, Q is
+        the sum of u_x over it, surfaces are ``-1``/``-2`` the y walls,
+        ``-3``/``-4`` the z walls, ``k >= 0`` obstacle k (its distance from the
+        obstacle's own mask); rigid spheres take part in arches and passages,
+        and ``phi_local`` is a volume fraction. Passages are counted every
+        ``interval`` steps (exact while a particle moves less than half the
+        box between two counts). See pysoftflow/_monitor3d.py.
         """
         modes = {"none": 0, "body_force": 1, "gravity": 2, "both": 3}
         if declog not in modes:
@@ -1342,12 +1349,18 @@ class SoftFlowSimulation:
             flux_output_interval=flux_output_interval, upstream_window=upstream_window,
             output_prefix=output_prefix,
         )
+        if throat_z is not None:
+            if self._dim != 3:
+                raise ValueError("clog_monitor(throat_z=...) needs a 3D domain")
+            self._clog_config.update(throat_z0=float(throat_z[0]), throat_z1=float(throat_z[1]))
         return self
 
-    @two_d_only("particles")
     def clog_events(self) -> list:
         """Clog events recorded so far (list of dicts)."""
         self._ensure_initialized()
+        if self._dim == 3:
+            mon = getattr(self, "_clog3d", None)
+            return [] if mon is None else [dict(e) for e in mon.events]
         mon = self._core.clogMonitor()
         if mon is None:
             return []
@@ -1360,12 +1373,14 @@ class SoftFlowSimulation:
                             q_ratio=e.q_ratio, declogged=e.declogged))
         return out
 
-    @two_d_only("particles")
     def groups(self) -> dict:
         """Dimensionless groups of the running set-up (v1.2, from C++):
         Re and Ma at channel and throat, compressibility 3|F|Lx/rho0, Ca,
         Damkoehler Da = k_on d / U, Bell ratio mu U / F_crit, w/d."""
         self._ensure_initialized()
+        if self._dim == 3:
+            from . import _monitor3d
+            return _monitor3d.groups(self)
         return dict(self._core.dimensionlessGroups())
 
     def lubrication(
@@ -1421,7 +1436,6 @@ class SoftFlowSimulation:
         }
         return self
 
-    @two_d_only("particles")
     def stability(
         self,
         max_mach: float = 0.05,
@@ -1770,7 +1784,6 @@ class SoftFlowSimulation:
         }
         return self
 
-    @two_d_only("particles")
     def metrics(self, interval: int = 5000) -> "SoftFlowSimulation":
         """Enable segregation metrics computation.
 
@@ -2679,7 +2692,6 @@ class SoftFlowSimulation:
         if not ok:
             raise RuntimeError(f"Failed to load checkpoint: {filename}")
 
-    @two_d_only("particles")
     def warmup(self, steps: int = 2000, ramp_steps: int = 1000) -> None:
         """Run a warm-up phase to equilibrate densely packed capsules.
 
@@ -2697,6 +2709,10 @@ class SoftFlowSimulation:
         """
         if not self._initialized:
             self.initialize()
+        if self._dim == 3:
+            from . import _monitor3d
+            _monitor3d.warmup(self, steps, ramp_steps)
+            return
 
         # Save original forces
         fp = self._core.params().fluid
@@ -3385,7 +3401,6 @@ class SoftFlowSimulation:
         if not self._initialized:
             self.initialize()
 
-    @two_d_only("analysis")
     def get_segregation_results(self):
         """Get latest segregation metrics results.
 
@@ -3393,8 +3408,16 @@ class SoftFlowSimulation:
         margination_parameter, mixing_entropy, cfl_bottom, cfl_top,
         mean_deformation, lateral_distribution, separation_efficiency,
         rdf_r, rdf_g.
+
+        3D: the same fields (from the last metrics() step, or computed now).
         """
         self._ensure_initialized()
+        if self._dim == 3:
+            r = getattr(self, "_metrics3d_last", None)
+            if r is None:
+                from . import _monitor3d
+                r = _monitor3d.segregation_metrics(self)
+            return r
         return self._core.lastSegregationResults()
 
     def get_concentration(self, species: int = 0) -> np.ndarray:
@@ -3601,7 +3624,6 @@ class SoftFlowSimulation:
             (any(v.get("style", "morse") not in ("morse", "dem") for v in self._interactions.values()),
              "interaction() styles other than 'morse' and 'dem'", "contact"),
             (self._fluid_phases > 1, "fluid_phases()", "multiphase"),
-            (self._clog_config, "clog_monitor()", "particles"),
         ]
         for bad, name, feature in checks:
             if bad:

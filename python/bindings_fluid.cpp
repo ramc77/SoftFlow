@@ -2,6 +2,7 @@
 // one class per lattice. Arrays come back as NumPy arrays of shape
 // (nz, ny, nx), index [z, y, x]; nz = 1 for D2Q9. The front end is
 // pysoftflow.SoftFlowSimulation with domain(..., dim=3).
+#include <algorithm>
 #include <tuple>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -82,6 +83,23 @@ void bindFluid(py::module_& m, const char* name) {
             return out;
         })
         .def("massFluxX", &F::massFluxX, py::arg("i"))
+        .def("throatFlux", [](const F& f, Index ix, Index y0, Index y1, Index z0, Index z1) {
+            // sum of u_x over the fluid nodes of plane x = ix with y0 <= y <= y1, z0 <= z <= z1
+            const auto& g = f.grid();
+            const auto& ux = f.velocity(0);
+            Real q = 0.0;
+            ix = ((ix % g.n[0]) + g.n[0]) % g.n[0];
+            for (Index z = std::max<Index>(z0, 0); z <= std::min(z1, g.n[2] - 1); ++z)
+                for (Index y = std::max<Index>(y0, 0); y <= std::min(y1, g.n[1] - 1); ++y) {
+                    const Index n = ix + g.n[0] * (y + g.n[1] * z);
+                    if (!f.solidAt(n)) q += ux[static_cast<size_t>(n)];
+                }
+            return q;
+        }, py::arg("x"), py::arg("y0"), py::arg("y1"), py::arg("z0"), py::arg("z1"))
+        .def("setBodyForce", &F::setBodyForce, py::arg("force"))
+        .def("setGravity", &F::setGravity, py::arg("g"))
+        .def("setInletScale", &F::setInletScale, py::arg("scale"))
+        .def("params", [](const F& f) { return f.params(); })
         .def("totalMass", &F::totalMass)
         .def("viscosity", &F::viscosity)
         .def_property_readonly("shape", [](const F& f) {
@@ -112,6 +130,7 @@ void bindSpheres(py::module_& m, const char* name) {
         .def("setViscosityUpdateInterval", &S::setViscosityUpdateInterval, py::arg("k"))
         .def("insideNodes", &S::insideNodes, py::arg("i"))
         .def("setLubrication", &S::setLubrication, py::arg("params"))
+        .def("setGravity", &S::setGravity, py::arg("g"))
         .def("setAdhesion", &S::setAdhesion, py::arg("params"), py::arg("types") = std::vector<int>{})
         .def("addAdhesionLigands", &S::addAdhesionLigands, py::arg("points"))
         .def("numBonds", [](const S& s, int i) { return s.adhesion() ? s.adhesion()->numBonds(i) : 0; }, py::arg("i"))

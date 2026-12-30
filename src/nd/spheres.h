@@ -162,6 +162,8 @@ public:
     void load(class CheckpointReader& r);
     const LBFluid<L>& fluid() const { return fluid_; }
     const SphereParams& params() const { return p_; }
+    /// Gravity on the particles during a run (warm-up ramps, declogging pulses).
+    void setGravity(const std::array<Real, 3>& g) { p_.gravity = g; }
 
     /// Interpolated fluid velocity at a point (immersed-boundary kernel).
     std::array<Real, 3> interpolateVelocity(const std::array<Real, 3>& x) const;

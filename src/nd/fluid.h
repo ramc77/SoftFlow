@@ -91,6 +91,15 @@ public:
     /// updateMacroscopic() and then sets the new field (see spheres.h).
     void collideAndStream();
     void updateMacroscopic() { macroscopic(); }
+    /// Driving forces during a run (warm-up ramps, declogging pulses). The
+    /// inlet scale multiplies the inlet velocity or profile (1: as set).
+    void setBodyForce(const std::array<Real, 3>& F) { p_.body_force = F; }
+    void setGravity(const std::array<Real, 3>& g) {
+        p_.gravity = g;
+        has_gravity_ = g[0] != 0.0 || g[1] != 0.0 || g[2] != 0.0;
+    }
+    void setInletScale(Real s) { inlet_scale_ = s; }
+    Real inletScale() const { return inlet_scale_; }
     /// Checkpoint: populations, fields, local tau, force field and step.
     void save(class CheckpointWriter& w) const;
     void load(class CheckpointReader& r);
@@ -165,6 +174,7 @@ private:
     std::array<std::vector<Real>, 3> force_;   // per-node force density (empty: none)
     std::int64_t step_ = 0;
     bool has_gravity_ = false;
+    Real inlet_scale_ = 1.0;
     // MRT: orthonormal-row moment matrix (Q x Q, row-major), its inverse, and
     // the class of each moment (0 conserved, 1 shear, 2 bulk, 3 odd, 4 ghost)
     std::vector<Real> mrtM_, mrtMinv_;

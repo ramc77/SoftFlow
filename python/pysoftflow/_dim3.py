@@ -1024,6 +1024,11 @@ def save_checkpoint(sim, filename=None) -> str:
         filename = os.path.join(out_dir, f"checkpoint_{view.fl.current_step:08d}.sfck")
     os.makedirs(os.path.dirname(os.path.abspath(filename)), exist_ok=True)
     sc.save_checkpoint_3d(filename, view.fl.core, view.spheres, view.scalar)
+    mon = getattr(sim, "_clog3d", None)
+    if mon is not None:
+        import json
+        with open(filename + ".clog.json", "w") as f:
+            json.dump(mon.state_dict(), f)
     return filename
 
 
@@ -1032,7 +1037,24 @@ def load_checkpoint(sim, filename) -> int:
     view = sim._fluid3d
     if not os.path.exists(filename):
         raise FileNotFoundError(filename)
-    return sc.load_checkpoint_3d(filename, view.fl.core, view.spheres, view.scalar)
+    step = sc.load_checkpoint_3d(filename, view.fl.core, view.spheres, view.scalar)
+    side = filename + ".clog.json"
+    if sim._clog_config and os.path.exists(side):
+        import json
+        from . import _monitor3d
+        out_dir = sim._outputs[0]["directory"] if sim._outputs else "."
+        if getattr(sim, "_clog3d", None) is None:
+            cfg = dict(sim._clog_config)
+            with open(side) as f:
+                st = json.load(f)
+            sim._clog_config["baseline_flux"] = st["q0"] or cfg["baseline_flux"]   # no second baseline run
+            try:
+                sim._clog3d = _monitor3d.ClogMonitor3D(sim, out_dir)
+            finally:
+                sim._clog_config = cfg
+            sim._clog3d.load_state(st)
+            sim._clog3d._drive(view)
+    return step
 
 
 def run(sim, num_steps: int) -> None:
@@ -1040,6 +1062,18 @@ def run(sim, num_steps: int) -> None:
     fl = view.fl
     dconf = sim._data_output_config
     every_c = int(sim._checkpoint_config.get("interval", 0) or 0)
+    from . import _monitor3d
+    out_dir = sim._outputs[0]["directory"] if sim._outputs else "."
+    if sim._clog_config and getattr(sim, "_clog3d", None) is None:
+        sim._clog3d = _monitor3d.ClogMonitor3D(sim, out_dir)
+    mon = getattr(sim, "_clog3d", None) if sim._clog_config else None
+    every_m = int(sim._metrics_config.get("interval", 0) or 0) if sim._metrics_config else 0
+    stab = None
+    if sim._stability_config:
+        if getattr(sim, "_stab3d", None) is None:
+            sim._stab3d = _monitor3d.Stability3D(sim)
+        stab = sim._stab3d
+    every_s = 100 if stab is not None else 0
     data = None
     if dconf.get("enabled"):
         from ._data3d import DataWriter3D
@@ -1048,7 +1082,9 @@ def run(sim, num_steps: int) -> None:
         data = DataWriter3D(sim, d)
     every = [o["interval"] for o in sim._outputs if o["interval"] > 0]
     stops = sorted(set(every + ([sim._thermo_interval] if sim._thermo_interval > 0 else [])
-                       + ([every_d] if data is not None else []) + ([every_c] if every_c > 0 else [])))
+                       + ([every_d] if data is not None else []) + ([every_c] if every_c > 0 else [])
+                       + ([mon.p["interval"]] if mon is not None else []) + ([every_m] if every_m > 0 else [])
+                       + ([every_s] if every_s > 0 else [])))
     if sim._thermo_interval > 0 and fl.current_step == 0:
         print(thermo_header())
         print(thermo_line(view))
@@ -1068,11 +1104,22 @@ def run(sim, num_steps: int) -> None:
             write_outputs(sim, s)
             if data is not None and s % every_d == 0:
                 data.write(s)
+            if stab is not None and s % every_s == 0:
+                stab.check(s)
+            if mon is not None:
+                mon.update(s, view)
+            if every_m > 0 and s % every_m == 0:
+                sim._metrics3d_last = r = _monitor3d.segregation_metrics(sim)
+                os.makedirs(out_dir, exist_ok=True)
+                _monitor3d.write_metrics(os.path.join(out_dir, f"metrics_{s}.csv"), r, s)
             if every_c > 0 and s % every_c == 0:
                 save_checkpoint(sim)
     finally:
         if data is not None:
             data.close(fl.current_step)
+        if mon is not None and mon.files:
+            for f in mon.files.values():
+                f.flush()
 
 
 def info_lines(sim) -> list:

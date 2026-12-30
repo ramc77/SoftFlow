@@ -429,7 +429,7 @@ void LBFluid<L>::openPlanes() {
                     rb = rn;
                     const bool prof = !inlet_profile_[0].empty();
                     for (int a = 0; a < 3; ++a)
-                        ub[a] = prof ? inlet_profile_[a][y + ny * z] : p_.inlet_velocity[a];
+                        ub[a] = inlet_scale_ * (prof ? inlet_profile_[a][y + ny * z] : p_.inlet_velocity[a]);
                 } else {
                     rb = side == 0 ? p_.inlet_density : p_.outlet_density;
                     for (int a = 0; a < 3; ++a) ub[a] = un[a];

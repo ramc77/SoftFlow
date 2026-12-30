@@ -597,11 +597,19 @@ class Simulation:
         self._params.rng_seed = int(seed)
         return self
 
-    @two_d_only("particles")
     def enable_clog_monitor(self, throat_x: float, throat_y: Tuple[float, float],
                             surfaces: Tuple[int, int] = (-1, -2), **kwargs) -> "Simulation":
         """C++ clog/passage monitor; keyword arguments are the fields of
-        ``ClogMonitorParams`` (see ``SoftFlowSimulation.clog_monitor``)."""
+        ``ClogMonitorParams`` (see ``SoftFlowSimulation.clog_monitor``).
+        3D: the same fields, run by the 3D monitor."""
+        if self.dim == 3:
+            self._s3.clog_monitor(throat_x, throat_y, surfaces)
+            cfg = self._s3._clog_config
+            for k, v in kwargs.items():
+                if k not in cfg:
+                    raise AttributeError(f"ClogMonitorParams has no field {k!r}")
+                cfg[k] = v
+            return self
         cm = _sc.ClogMonitorParams()
         cm.throat_x = throat_x
         cm.throat_y0, cm.throat_y1 = throat_y
@@ -613,9 +621,12 @@ class Simulation:
         self._clog_params = cm
         return self
 
-    @two_d_only("particles")
     def groups(self) -> dict:
         """Dimensionless groups (Re, Ma, Da, Ca, compressibility, w/d)."""
+        if self.dim == 3:
+            if not self._initialized:
+                self.initialize()
+            return self._s3.groups()
         self._ensure_initialized()
         return dict(self._core.dimensionlessGroups())
 
@@ -638,27 +649,33 @@ class Simulation:
         self._params.scalar = sp
         return self
 
-    @two_d_only("particles")
     def enable_viscosity_contrast(
         self,
         update_interval: int = 10,
     ) -> "Simulation":
         """Enable spatially varying viscosity (interior vs exterior)."""
+        if self.dim == 3:
+            self._s3.viscosity_contrast(update_interval=update_interval)
+            return self
         fp = self._params.fluid
         fp.viscosity_contrast = True
         fp.viscosity_update_interval = update_interval
         self._params.fluid = fp
         return self
 
-    @two_d_only("particles")
     def enable_metrics(self, interval: int = 5000) -> "Simulation":
         """Enable segregation metrics computation."""
+        if self.dim == 3:
+            self._s3.metrics(interval)
+            return self
         self._params.metrics_interval = interval
         return self
 
-    @two_d_only("ibm")
     def set_ibm_iterations(self, iterations: int = 2) -> "Simulation":
         """Set multi-direct forcing IBM iterations."""
+        if self.dim == 3:
+            self._s3.ibm(iterations)
+            return self
         self._params.ibm_iterations = iterations
         return self
 
@@ -1029,10 +1046,11 @@ class Simulation:
         field = self._core.field()
         return np.asarray(field.velocity_x()), np.asarray(field.velocity_y())
 
-    @two_d_only("analysis")
     def get_segregation_results(self):
         """Get latest segregation metrics results."""
         self._ensure_initialized()
+        if self.dim == 3:
+            return self._s3.get_segregation_results()
         return self._core.lastSegregationResults()
 
     def get_concentration(self, species: int = 0) -> np.ndarray:
