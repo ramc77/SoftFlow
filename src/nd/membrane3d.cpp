@@ -5,6 +5,7 @@
 //   Barthes-Biesel, Diaz & Dhenin, J. Fluid Mech. 460, 211 (2002)  neo-Hookean and Skalak laws
 //   Bridson, Marino & Fedkiw, SCA 2003                              dihedral-angle gradient
 //   Gompper & Kroll, J. Phys. I France 6, 1305 (1996)               k_b = 2 kappa / sqrt(3)
+#include "checkpoint_io.h"
 #include "membrane3d.h"
 
 #include <algorithm>
@@ -211,6 +212,18 @@ void TriMesh::orientOutward() {
 }
 
 // ── dihedral angle ──────────────────────────────────────────────────────
+
+void Membrane3D::save(CheckpointWriter& w) const {
+    w.tag("membrane");
+    w.vec(x_);
+    w.vec(l_prev_);
+}
+
+void Membrane3D::load(CheckpointReader& r) {
+    r.tag("membrane");
+    r.vec(x_, static_cast<std::int64_t>(x_.size()), "capsule vertices");
+    r.vec(l_prev_);
+}
 
 Real dihedral(const V3& a, const V3& b, const V3& c, const V3& d, std::array<V3, 4>* g) {
     const V3 e = sub(b, a);

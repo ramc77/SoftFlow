@@ -1,5 +1,7 @@
 #include "adhesion3d.h"
 
+#include "checkpoint_io.h"
+#include <sstream>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -300,6 +302,36 @@ void Adhesion3D::step(const std::vector<Membrane3D>& caps, std::vector<std::vect
         const V3 f{T * e[0], T * e[1], T * e[2]};
         spread(b.receptor, f);
         if (b.partner_receptor >= 0) spread(b.partner_receptor, V3{-f[0], -f[1], -f[2]});
+    }
+}
+
+void Adhesion3D::save(CheckpointWriter& w) const {
+    w.tag("adhesion");
+    w.pod(static_cast<std::uint64_t>(rec_.size()));
+    w.pod(static_cast<std::uint64_t>(lig_.size()));
+    w.vec(bonds_);
+    std::ostringstream rs;
+    rs << rng_;
+    w.str(rs.str());
+}
+
+void Adhesion3D::load(CheckpointReader& r) {
+    r.tag("adhesion");
+    r.expectSize(static_cast<std::int64_t>(r.pod<std::uint64_t>()), static_cast<std::int64_t>(rec_.size()), "receptors");
+    r.expectSize(static_cast<std::int64_t>(r.pod<std::uint64_t>()), static_cast<std::int64_t>(lig_.size()), "ligands");
+    r.vec(bonds_);
+    std::istringstream rs(r.str());
+    rs >> rng_;
+    for (auto& v : rec_bonds_) v.clear();
+    for (auto& l : lig_) l.nb = 0;
+    for (size_t i = 0; i < bonds_.size(); ++i) {
+        const auto& b = bonds_[i];
+        if (b.receptor < 0 || static_cast<size_t>(b.receptor) >= rec_.size() ||
+            b.partner_receptor >= static_cast<int>(rec_.size()) || b.ligand >= static_cast<int>(lig_.size()))
+            throw std::runtime_error("checkpoint: a bond refers to a receptor or ligand this setup does not have");
+        rec_bonds_[static_cast<size_t>(b.receptor)].push_back(static_cast<int>(i));
+        if (b.partner_receptor >= 0) rec_bonds_[static_cast<size_t>(b.partner_receptor)].push_back(static_cast<int>(i));
+        if (b.ligand >= 0) ++lig_[static_cast<size_t>(b.ligand)].nb;
     }
 }
 

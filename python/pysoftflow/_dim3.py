@@ -47,17 +47,8 @@ _STAGES = {
     "multiphase": "Shan-Chen multiphase and free surface are not ported to 3D yet "
                   "(not on the 3D critical path of the plan)",
     "quasi2d": "quasi-2D is a 2D mode by design: it models a thin 3D gap with a 2D lattice",
-    "gravity": "density-weighted gravity is not in the 3D fluid yet; for a uniform "
-               "driving force use body_force(fx, fy, fz)",
-    "checkpoint": "3D checkpoints arrive with the MPI work in stage 6 of the SoftFlow 3D plan",
     "analysis": "this analysis works on 2D capsules; for 3D capsules use capsule_deformation(), "
                 "capsule_vertices() and capsule_volumes()",
-    "mrt": "MRT for D3Q19 comes after stage 1; in 3D use collision='trt', which puts "
-           "walls at the same place for every tau",
-    "pressure_inlet": "a density (pressure) inlet is not in the 3D fluid yet; use "
-                      "inlet_velocity with outlet_density",
-    "data_output": "3D data files come with particles; for the fluid use "
-                   "output('vtk', ...) or fluid_velocity() and fluid_density()",
 }
 
 
@@ -408,16 +399,26 @@ def build(sim):
                  backend=sim._backend, threads=sim._threads)
     if "trt_lambda" in fc:
         fl._p.trt_lambda = float(fc["trt_lambda"])
+    if fc.get("collision") == "mrt":
+        fl.mrt(lam=fc.get("mrt_lambda", 3.0 / 16.0))
     fl.boundary(x=b["x"], y=b["y"], z=b["z"])
     fx, fy, fz = sim._body_force3
     fl.body_force(fx, fy, fz)
+    fl.gravity(*getattr(sim, "_gravity3_fluid", (0.0, 0.0, 0.0)))
+    if "inlet_density" in fc and b["x"] != "inlet_outlet":
+        raise ValueError("fluid(inlet_density=...) needs boundary(x='inlet_outlet')")
     if b["x"] == "inlet_outlet":
-        u = fc.get("inlet_velocity", 0.0)
-        u = (float(u), 0.0, 0.0) if np.isscalar(u) else tuple(map(float, u))
-        prof = sim._inlet_profile
-        if prof is not None:
-            prof = prof[:, pad[0]:nz - pad[0], pad[1]:ny - pad[1]]
-        fl.inlet(u, profile=prof, outlet_density=fc.get("outlet_density", 1.0))
+        if "inlet_density" in fc:
+            if sim._inlet_profile is not None:
+                raise ValueError("a density inlet takes no inlet velocity profile")
+            fl.inlet(inlet_density=fc["inlet_density"], outlet_density=fc.get("outlet_density", 1.0))
+        else:
+            u = fc.get("inlet_velocity", 0.0)
+            u = (float(u), 0.0, 0.0) if np.isscalar(u) else tuple(map(float, u))
+            prof = sim._inlet_profile
+            if prof is not None:
+                prof = prof[:, pad[0]:nz - pad[0], pad[1]:ny - pad[1]]
+            fl.inlet(u, profile=prof, outlet_density=fc.get("outlet_density", 1.0))
     for face, vel in sim._wall_velocities.items():
         fl.wall_velocity(face, vel)
     if sim._rheology:
@@ -427,6 +428,21 @@ def build(sim):
     view = Fluid3DView(fl, (nz, ny, nx), pad)
     if mask is not None:
         fl.solid(mask[view.inner])
+    gf = getattr(sim, "_gravity3_fluid", (0.0, 0.0, 0.0))
+    if any(gf):
+        # start at rest in the hydrostatic profile rho ~ exp(g . x / cs^2) along
+        # the walled axes (the lattice's own steady state), mean density rho0
+        nzi, nyi, nxi = inner
+        zz, yy, xx = np.meshgrid(np.arange(nzi), np.arange(nyi), np.arange(nxi), indexing="ij")
+        phi = np.zeros(inner)
+        for g, c, axis in ((gf[0], xx, "x"), (gf[1], yy, "y"), (gf[2], zz, "z")):
+            if g and b[axis] != "periodic":
+                phi += 3.0 * g * (c - c.mean())
+        if phi.any():
+            rho = np.exp(phi)
+            fluid = np.ones(inner, bool) if mask is None else ~mask[view.inner].astype(bool)
+            rho *= fc.get("rho0", 1.0) / rho[fluid].mean()
+            fl.initial(density=rho)
     core = fl.core   # build the C++ object and set the initial state now
     specs = expand_specs(sim, mask, pad)
     if specs:
@@ -999,27 +1015,64 @@ def thermo_line(view) -> str:
             f"{fl.total_mass():>14.6f}")
 
 
+def save_checkpoint(sim, filename=None) -> str:
+    """Everything that evolves: fluid, particles, contact springs, bonds, scalars."""
+    import softflow_core as sc
+    view = sim._fluid3d
+    if filename is None:
+        out_dir = sim._outputs[0]["directory"] if sim._outputs else "."
+        filename = os.path.join(out_dir, f"checkpoint_{view.fl.current_step:08d}.sfck")
+    os.makedirs(os.path.dirname(os.path.abspath(filename)), exist_ok=True)
+    sc.save_checkpoint_3d(filename, view.fl.core, view.spheres, view.scalar)
+    return filename
+
+
+def load_checkpoint(sim, filename) -> int:
+    import softflow_core as sc
+    view = sim._fluid3d
+    if not os.path.exists(filename):
+        raise FileNotFoundError(filename)
+    return sc.load_checkpoint_3d(filename, view.fl.core, view.spheres, view.scalar)
+
+
 def run(sim, num_steps: int) -> None:
     view = sim._fluid3d
     fl = view.fl
+    dconf = sim._data_output_config
+    every_c = int(sim._checkpoint_config.get("interval", 0) or 0)
+    data = None
+    if dconf.get("enabled"):
+        from ._data3d import DataWriter3D
+        every_d = int(dconf.get("interval", 0) or sim._thermo_interval or max(1, int(num_steps) // 20))
+        d = dconf.get("directory") or (sim._outputs[0]["directory"] if sim._outputs else ".")
+        data = DataWriter3D(sim, d)
     every = [o["interval"] for o in sim._outputs if o["interval"] > 0]
-    stops = sorted(set(every + ([sim._thermo_interval] if sim._thermo_interval > 0 else [])))
+    stops = sorted(set(every + ([sim._thermo_interval] if sim._thermo_interval > 0 else [])
+                       + ([every_d] if data is not None else []) + ([every_c] if every_c > 0 else [])))
     if sim._thermo_interval > 0 and fl.current_step == 0:
         print(thermo_header())
         print(thermo_line(view))
     if fl.current_step == 0:
         write_outputs(sim, 0)
     end = fl.current_step + int(num_steps)
-    while fl.current_step < end:
-        now = fl.current_step
-        nxt = end
-        for k in stops:
-            nxt = min(nxt, (now // k + 1) * k)
-        view.run(nxt - now)
-        s = fl.current_step
-        if sim._thermo_interval > 0 and s % sim._thermo_interval == 0:
-            print(thermo_line(view))
-        write_outputs(sim, s)
+    try:
+        while fl.current_step < end:
+            now = fl.current_step
+            nxt = end
+            for k in stops:
+                nxt = min(nxt, (now // k + 1) * k)
+            view.run(nxt - now)
+            s = fl.current_step
+            if sim._thermo_interval > 0 and s % sim._thermo_interval == 0:
+                print(thermo_line(view))
+            write_outputs(sim, s)
+            if data is not None and s % every_d == 0:
+                data.write(s)
+            if every_c > 0 and s % every_c == 0:
+                save_checkpoint(sim)
+    finally:
+        if data is not None:
+            data.close(fl.current_step)
 
 
 def info_lines(sim) -> list:

@@ -6,6 +6,7 @@
 //                                                                 rigid-body inner fluid, retraction
 //   Krueger et al., The Lattice Boltzmann Method (Springer 2017), ch. 11
 #include "spheres.h"
+#include "checkpoint_io.h"
 
 #include <algorithm>
 #include <cmath>
@@ -695,6 +696,71 @@ void SphereSuspension<L>::moveCapsules() {
             for (int a = 0; a < 3; ++a) x[v][static_cast<size_t>(a)] += u[v][static_cast<size_t>(a)];
         cap_vel_[static_cast<size_t>(&c - capsules_.data())] = std::move(u);
     }
+}
+
+namespace {
+void saveHistory(CheckpointWriter& w, const ContactHistory3D& h) {
+    w.pod(h.stamp);
+    w.pod(static_cast<std::uint64_t>(h.s.size()));
+    for (const auto& [k, v] : h.s) { w.pod(k); w.pod(v); }
+}
+void loadHistory(CheckpointReader& r, ContactHistory3D& h) {
+    r.pod(h.stamp);
+    const auto n = r.pod<std::uint64_t>();
+    h.s.clear();
+    for (std::uint64_t i = 0; i < n; ++i) {
+        const int k = r.pod<int>();
+        h.s[k] = r.pod<ContactSpring>();
+    }
+}
+}  // namespace
+
+template <class L>
+void SphereSuspension<L>::save(CheckpointWriter& w) const {
+    fluid_.save(w);
+    w.tag("suspension");
+    w.pod(steps_);
+    w.vec(spheres_);
+    w.pod(static_cast<std::uint64_t>(capsules_.size()));
+    for (const auto& c : capsules_) c.save(w);
+    w.vec2(cap_vel_);
+    w.vec(contact_force_);
+    w.pod(static_cast<std::uint64_t>(shist_.size()));
+    for (const auto& h : shist_) saveHistory(w, h);
+    w.pod(static_cast<std::uint64_t>(chist_.size()));
+    for (const auto& [k, h] : chist_) { w.pod(k.first); w.pod(k.second); saveHistory(w, h); }
+    w.pod(static_cast<std::uint8_t>(adh_ != nullptr));
+    if (adh_) adh_->save(w);
+}
+
+template <class L>
+void SphereSuspension<L>::load(CheckpointReader& r) {
+    fluid_.load(r);
+    r.tag("suspension");
+    r.pod(steps_);
+    std::vector<RigidSphere> sp;
+    r.vec(sp, static_cast<std::int64_t>(spheres_.size()), "rigid spheres");
+    for (size_t i = 0; i < sp.size(); ++i)
+        if (sp[i].radius != spheres_[i].radius)
+            throw std::runtime_error("checkpoint: sphere " + std::to_string(i) + " has another radius in this setup");
+    spheres_ = sp;
+    r.expectSize(static_cast<std::int64_t>(r.pod<std::uint64_t>()), static_cast<std::int64_t>(capsules_.size()), "capsules");
+    for (auto& c : capsules_) c.load(r);
+    r.vec2(cap_vel_);
+    r.vec(contact_force_);
+    shist_.resize(r.pod<std::uint64_t>());
+    for (auto& h : shist_) loadHistory(r, h);
+    chist_.clear();
+    const auto nc = r.pod<std::uint64_t>();
+    for (std::uint64_t i = 0; i < nc; ++i) {
+        const int a = r.pod<int>(), b = r.pod<int>();
+        loadHistory(r, chist_[{a, b}]);
+    }
+    const bool had = r.pod<std::uint8_t>() != 0;
+    if (had != (adh_ != nullptr))
+        throw std::runtime_error(std::string("checkpoint: adhesion was ") + (had ? "on" : "off") +
+                                 " in the saved run and is " + (adh_ ? "on" : "off") + " in this setup");
+    if (adh_) adh_->load(r);
 }
 
 template class SphereSuspension<D2Q9Lattice>;

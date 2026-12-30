@@ -79,6 +79,9 @@ public:
     /// Recompute C from the populations (after loading populations).
     void syncConcentration();
     Real totalMass(int species = 0) const;
+    /// Checkpoint: populations, concentrations and the source book-keeping.
+    void save(class CheckpointWriter& w) const;
+    void load(class CheckpointReader& r);
 
     /// Sources and sinks on the capsules and spheres of a suspension, by type
     /// (cap_type[i], sphere_type[j] index `sources`; -1 or past the end: none).

@@ -166,8 +166,6 @@ def test_write_vtk_round_trip(tmp_path):
 @pytest.mark.parametrize("call", [
     lambda s: s.clog_monitor(),
     lambda s: s.quasi2d(gap=4.0),
-    lambda s: s.gravity(0.0, -1e-6),
-    lambda s: s.data_output(),
 ])
 def test_2d_only_commands_say_so_in_3d(call):
     s = SoftFlowSimulation().domain(8, 8, 8, dim=3)
@@ -192,8 +190,8 @@ def test_3d_argument_errors():
     s = SoftFlowSimulation().domain(8, 8, 8, dim=3)
     with pytest.raises(ValueError):
         s.boundary(x="periodic", y="open")
-    with pytest.raises(NotAvailableIn3D):
-        s.fluid(tau=0.8, collision="mrt")
+    with pytest.raises(ValueError):
+        s.fluid(tau=0.8, collision="lbgk")
     with pytest.raises(ValueError):
         s.output("csv")
     with pytest.raises(ValueError):
@@ -276,8 +274,8 @@ def test_capsule_options_not_in_3d_name_the_stage():
     with pytest.raises(ValueError, match="G_s is not used"):
         s.particle_type("hk2", model="hookean", G_s=0.01)
     s.particle_type("net", model="wlc", G_s=0.01)   # the WLC-POW network is 3D too since stage 4
-    with pytest.raises(NotAvailableIn3D):
-        s.gravity(0, -1e-6)                       # gravity on the fluid: not yet in 3D
+    with pytest.raises(ValueError, match="apply_to"):
+        s.gravity(0, -1e-6, apply_to="walls")     # gravity on the fluid is 3D too since stage 5
     s.particle_type("cap", model="neo_hookean", G_s=0.01)
     with pytest.raises(ValueError, match="fluid velocity"):
         s.particle("cap", center=(8, 8, 8), radius=4, velocity=(1e-3, 0, 0))

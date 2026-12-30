@@ -539,15 +539,26 @@ class SoftFlowSimulation:
             raise ValueError(f"Unknown fluid type: {type!r}. Choose from {list(_FLUID_PRESETS.keys())}")
         if type == "none":
             raise not_in_3d("fluid(type='none')", "particles")
-        if use_mrt or collision == "mrt" or mrt_lambda is not None:
-            raise not_in_3d("collision='mrt'", "mrt")
-        if collision not in ("bgk", "trt", "regularized"):
-            raise ValueError(f"3D collision must be 'bgk', 'trt' or 'regularized', got {collision!r}")
+        if use_mrt:
+            collision = "mrt"
+        if collision not in ("bgk", "trt", "regularized", "mrt"):
+            raise ValueError(f"3D collision must be 'bgk', 'trt', 'regularized' or 'mrt', got {collision!r}")
+        if mrt_lambda is not None and collision != "mrt":
+            raise ValueError("mrt_lambda is for collision='mrt'")
+        if mrt_lambda is not None and not mrt_lambda > 0.0:
+            raise ValueError("3D MRT needs mrt_lambda > 0 (3/16 puts walls half-way for every tau)")
         if inlet_density is not None:
-            raise not_in_3d("fluid(inlet_density=...)", "pressure_inlet")
+            if inlet_velocity is not None:
+                raise ValueError("fluid(): give inlet_velocity or inlet_density, not both")
+            if not float(inlet_density) > 0.0:
+                raise ValueError("inlet_density must be > 0")
         preset = _FLUID_PRESETS[type]
         config = {"type": type, "method": "lbm", "tau": preset.get("tau", 0.8),
-                  "rho0": preset.get("rho0", 1.0), "collision": collision}
+                  "rho0": preset.get("rho0", 1.0), "collision": collision, "dim3": True}
+        if mrt_lambda is not None:
+            config["mrt_lambda"] = float(mrt_lambda)
+        if inlet_density is not None:
+            config["inlet_density"] = float(inlet_density)
         if viscosity is not None:
             config["tau"] = 3.0 * viscosity + 0.5
         if tau is not None:
@@ -1018,15 +1029,19 @@ class SoftFlowSimulation:
             (F = (rho_cap - rho_fluid) * A * g on each capsule).
             ``"all"`` — both fluid gravity and capsule buoyancy (default).
             Capsules with ``density=1.0`` are unaffected by buoyancy.
-            In 3D only ``"capsules"`` (``"particles"``) so far: the spheres
-            feel (rho_p - rho_f) V_p g.
+            3D: the same three choices (``"particles"`` is ``"capsules"``);
+            spheres and capsules feel (rho_p - rho_f) V_p g, and with
+            ``"fluid"`` or ``"all"`` the fluid feels rho g at every node (a
+            closed box settles to the hydrostatic profile).
         gz : float
             3D: z component.
         """
         if self._dim == 3:
-            if apply_to not in ("capsules", "particles"):
-                raise not_in_3d("gravity(apply_to='fluid' or 'all')", "gravity")
-            self._gravity3 = (float(gx), float(gy), float(gz))
+            if apply_to not in ("fluid", "capsules", "particles", "all"):
+                raise ValueError(f"apply_to must be 'fluid', 'particles' ('capsules') or 'all', got {apply_to!r}")
+            g = (float(gx), float(gy), float(gz))
+            self._gravity3 = g if apply_to != "fluid" else (0.0, 0.0, 0.0)
+            self._gravity3_fluid = g if apply_to in ("fluid", "all") else (0.0, 0.0, 0.0)
             return self
         if gz != 0.0:
             raise ValueError("gravity(gz=...) needs a 3D domain")
@@ -1226,7 +1241,7 @@ class SoftFlowSimulation:
                              keep_2d_lubrication=keep_2d_lubrication)
         return self
 
-    @two_d_only("gravity")
+    @two_d_only("quasi2d")
     def tilted_gravity(self, g: float, tilt_deg: float, direction: str = "-y",
                        target: str = "capsules") -> "SoftFlowSimulation":  # apply_to of gravity()
         """Gravity of a quasi-2D cell tilted by ``tilt_deg`` from horizontal.
@@ -1771,7 +1786,6 @@ class SoftFlowSimulation:
         self._metrics_config = {"interval": interval}
         return self
 
-    @two_d_only("checkpoint")
     def checkpoint(self, interval: int = 10000) -> "SoftFlowSimulation":
         """Enable periodic checkpoint saving for restart capability.
 
@@ -2462,7 +2476,6 @@ class SoftFlowSimulation:
         self._thermo_interval = interval
         return self
 
-    @two_d_only("data_output")
     def data_output(self,
                     enabled: bool = True,
                     interval: int = 0,
@@ -2507,6 +2520,11 @@ class SoftFlowSimulation:
             **Warning: very large files** (NX × NY × 2 values per snapshot).
         format : str
             File format: ``"csv"`` (comma-separated) or ``"dat"`` (space-separated).
+
+        3D: the same switches, with x, y, z columns, rigid spheres among the
+        particles, and three Taylor deformations (``D_xy``, ``D_xz``,
+        ``D_yz``); see ``pysoftflow/_data3d.py`` for the columns. Files go to
+        ``directory``, else the first ``output()`` directory, else ".".
 
         Examples
         --------
@@ -2582,7 +2600,6 @@ class SoftFlowSimulation:
             return
         self._core.step()
 
-    @two_d_only("checkpoint")
     def save_checkpoint(self, filename: Optional[str] = None) -> str:
         """Save full simulation state to a binary checkpoint file.
 
@@ -2604,6 +2621,8 @@ class SoftFlowSimulation:
         """
         if not self._initialized:
             raise RuntimeError("Simulation not initialized. Call run() first.")
+        if self._dim == 3:
+            return _dim3.save_checkpoint(self, filename)
 
         if filename is None:
             out_dir = self._outputs[0].get("directory", ".") if self._outputs else "."
@@ -2618,7 +2637,6 @@ class SoftFlowSimulation:
             raise RuntimeError(f"Failed to save checkpoint: {filename}")
         return filename
 
-    @two_d_only("checkpoint")
     def restart(self, filename: str) -> None:
         """Restart simulation from a checkpoint file.
 
@@ -2653,6 +2671,9 @@ class SoftFlowSimulation:
         """
         if not self._initialized:
             self.initialize()
+        if self._dim == 3:
+            _dim3.load_checkpoint(self, filename)
+            return
 
         ok = self._core.loadCheckpoint(filename)
         if not ok:
@@ -3575,14 +3596,12 @@ class SoftFlowSimulation:
              "particle_type() set before domain(..., dim=3)", "particles"),
             (any(sp.get("mode") not in ("sphere3d", "capsule3d", "generate3d") for sp in self._particle_specs),
              "particle() or generate() set before domain(..., dim=3)", "particles"),
-            (self._gravity != (0.0, 0.0), "gravity()", "gravity"),
+            (self._gravity != (0.0, 0.0), "gravity() before domain(..., dim=3)", "particles"),
             (self._quasi2d, "quasi2d()", "quasi2d"),
             (any(v.get("style", "morse") not in ("morse", "dem") for v in self._interactions.values()),
              "interaction() styles other than 'morse' and 'dem'", "contact"),
             (self._fluid_phases > 1, "fluid_phases()", "multiphase"),
             (self._clog_config, "clog_monitor()", "particles"),
-            (self._data_output_config.get("enabled"), "data_output()", "data_output"),
-            (self._checkpoint_config, "checkpoint()", "checkpoint"),
         ]
         for bad, name, feature in checks:
             if bad:
@@ -3590,8 +3609,9 @@ class SoftFlowSimulation:
         for v in self._interactions.values():
             if v.get("friction_model", "cundall_strack") not in ("cundall_strack", "kinetic"):
                 raise ValueError("friction_model must be 'cundall_strack' or 'kinetic'")
-        if self._fluid_config.get("collision") == "mrt" or self._fluid_config.get("type") == "none" \
-                or "inlet_density" in self._fluid_config:
+        fc = self._fluid_config
+        if not fc.get("dim3") and (fc.get("collision") == "mrt" or fc.get("type") == "none"
+                                   or "inlet_density" in fc or "mrt_lambda" in fc):
             raise RuntimeError("fluid() was set for 2D; call it again after domain(..., dim=3)")
         for ob in self._obstacles:
             if "cx" in ob or "x0" in ob or ob["shape"] == "polygon":

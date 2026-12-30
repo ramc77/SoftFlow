@@ -64,6 +64,10 @@ struct AdhesionParams3D {
 class Adhesion3D {
 public:
     enum Kind : int { CELL = 0, WALL = 1, OBSTACLE = 2 };
+    /// Checkpoint: bonds and the random-number state (receptors and ligands
+    /// come from the setup).
+    void save(class CheckpointWriter& w) const;
+    void load(class CheckpointReader& r);
     struct Receptor { int capsule, tri; Real w[3]; };
     struct Ligand { V3 x; int kind; int face; int nb = 0; };   // face: wall face, -1 for an obstacle
     struct Bond {

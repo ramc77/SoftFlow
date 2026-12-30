@@ -157,6 +157,9 @@ public:
     void run(std::int64_t steps) { for (std::int64_t s = 0; s < steps; ++s) step(); }
 
     LBFluid<L>& fluid() { return fluid_; }
+    /// Checkpoint of the fluid, spheres, capsules, contact springs and bonds.
+    void save(class CheckpointWriter& w) const;
+    void load(class CheckpointReader& r);
     const LBFluid<L>& fluid() const { return fluid_; }
     const SphereParams& params() const { return p_; }
 

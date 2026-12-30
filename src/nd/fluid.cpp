@@ -5,10 +5,12 @@
 //   Ginzburg, Verhaeghe & d'Humieres, CiCP 3, 427 (2008)  TRT, Lambda = 3/16
 //   Latt & Chopard, Math. Comput. Simul. 72, 165 (2006)   regularised BGK
 //   Krueger et al., The Lattice Boltzmann Method (Springer 2017), ch. 5-7
+#include "checkpoint_io.h"
 #include "fluid.h"
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <stdexcept>
 
 #ifdef _OPENMP
@@ -58,6 +60,80 @@ LBFluid<L>::LBFluid(const LBFluidParams& p)
     shear_.assign(N_, 0.0);
     solid_.assign(N_, 0);
     if (p.rheology != LBRheology::NEWTONIAN) tau_.assign(N_, p.tau);
+    has_gravity_ = p.gravity[0] != 0.0 || p.gravity[1] != 0.0 || p.gravity[2] != 0.0;
+    if (L::D == 2 && p.gravity[2] != 0.0) throw std::invalid_argument("LBFluid: a 2D lattice has no z gravity");
+    if (p.collision == LBCollision::MRT) {
+        if (!(p.mrt_lambda > 0.0)) throw std::invalid_argument("LBFluid: mrt_lambda must be > 0");
+        if (!(p.mrt_s_bulk > 0.0 && p.mrt_s_bulk < 2.0) || !(p.mrt_s_ghost > 0.0 && p.mrt_s_ghost < 2.0))
+            throw std::invalid_argument("LBFluid: MRT rates must be in (0, 2)");
+        buildMRT();
+    }
+    if (!(p.inlet_density > 0.0) || !(p.outlet_density > 0.0))
+        throw std::invalid_argument("LBFluid: inlet and outlet densities must be > 0");
+}
+
+// Orthogonal moments by Gram-Schmidt on the lattice velocities (unweighted
+// inner product, as in d'Humieres et al. 2002): 1, c, c^2, the five traceless
+// second moments, then the odd and even higher polynomials. For D3Q19 the
+// span and classes are those of the paper's basis; D3Q27 adds the remaining
+// monomials. Each row keeps the class of the polynomial it came from.
+template <class L>
+void LBFluid<L>::buildMRT() {
+    constexpr int Q = L::Q;
+    using Poly = std::function<Real(const int*)>;
+    std::vector<std::pair<Poly, int>> cand = {
+        {[](const int*) { return 1.0; }, 0},
+        {[](const int* c) { return Real(c[0]); }, 0},
+        {[](const int* c) { return Real(c[1]); }, 0},
+        {[](const int* c) { return Real(c[2]); }, 0},
+        {[](const int* c) { return Real(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]); }, 2},
+        {[](const int* c) { return Real(2 * c[0] * c[0] - c[1] * c[1] - c[2] * c[2]); }, 1},
+        {[](const int* c) { return Real(c[1] * c[1] - c[2] * c[2]); }, 1},
+        {[](const int* c) { return Real(c[0] * c[1]); }, 1},
+        {[](const int* c) { return Real(c[1] * c[2]); }, 1},
+        {[](const int* c) { return Real(c[0] * c[2]); }, 1},
+    };
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b)
+            for (int d = 0; d < 3; ++d) {
+                const int deg = a + b + d;
+                if (deg < 2) continue;
+                cand.push_back({[a, b, d](const int* c) {
+                    return std::pow(Real(c[0]), a) * std::pow(Real(c[1]), b) * std::pow(Real(c[2]), d);
+                }, deg % 2 ? 3 : 4});
+            }
+    std::vector<std::array<Real, Q>> rows;
+    mrtClass_.clear();
+    for (const auto& [poly, cls] : cand) {
+        if (static_cast<int>(rows.size()) == Q) break;
+        std::array<Real, Q> v{};
+        for (int q = 0; q < Q; ++q) {
+            const int c[3] = {L::c[q][0], L::c[q][1], L::c[q][2]};
+            v[q] = poly(c);
+        }
+        for (const auto& r : rows) {
+            Real dot = 0.0, rr = 0.0;
+            for (int q = 0; q < Q; ++q) { dot += v[q] * r[q]; rr += r[q] * r[q]; }
+            for (int q = 0; q < Q; ++q) v[q] -= dot / rr * r[q];
+        }
+        Real nn = 0.0;
+        for (int q = 0; q < Q; ++q) nn += v[q] * v[q];
+        if (nn < 1e-9) continue;   // not independent on this lattice
+        rows.push_back(v);
+        mrtClass_.push_back(cls);
+    }
+    if (static_cast<int>(rows.size()) != Q) throw std::logic_error("LBFluid: MRT basis is incomplete");
+    // M has orthogonal rows: M^-1 = M^T diag(1 / |row|^2)
+    mrtM_.assign(static_cast<size_t>(Q * Q), 0.0);
+    mrtMinv_.assign(static_cast<size_t>(Q * Q), 0.0);
+    for (int k = 0; k < Q; ++k) {
+        Real nn = 0.0;
+        for (int q = 0; q < Q; ++q) nn += rows[k][q] * rows[k][q];
+        for (int q = 0; q < Q; ++q) {
+            mrtM_[static_cast<size_t>(k * Q + q)] = rows[k][q];
+            mrtMinv_[static_cast<size_t>(q * Q + k)] = rows[k][q] / nn;
+        }
+    }
 }
 
 template <class L>
@@ -96,7 +172,6 @@ void LBFluid<L>::initializeFields(const std::vector<Real>& rho, const std::vecto
     if (static_cast<Index>(rho.size()) != N_ || static_cast<Index>(ux.size()) != N_ ||
         static_cast<Index>(uy.size()) != N_ || static_cast<Index>(uz.size()) != N_)
         throw std::invalid_argument("LBFluid: field size != nx*ny*nz");
-    const auto& F = p_.body_force;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -108,6 +183,9 @@ void LBFluid<L>::initializeFields(const std::vector<Real>& rho, const std::vecto
         // Equilibrium at u - F/(2 rho), so that the macroscopic velocity
         // (which adds F/2 back, Guo forcing) is exactly the given u.
         const Real r = rho[n];
+        Real F[3] = {p_.body_force[0], p_.body_force[1], p_.body_force[2]};
+        if (has_gravity_)
+            for (int a = 0; a < 3; ++a) F[a] += r * p_.gravity[a];
         const Real v[3] = {ux[n] - F[0] / (2.0 * r), uy[n] - F[1] / (2.0 * r), uz[n] - F[2] / (2.0 * r)};
         for (int q = 0; q < L::Q; ++q) f_[q * N_ + n] = feq<L>(q, r, v);
     }
@@ -123,8 +201,6 @@ void LBFluid<L>::macroscopic() {
 #endif
     for (Index n = 0; n < N_; ++n) {
         if (solid_[n]) { rho_[n] = 0.0; u_[0][n] = u_[1][n] = u_[2][n] = 0.0; continue; }
-        Real F[3];
-        nodeForce(n, F);
         Real r = 0.0, m[3] = {0.0, 0.0, 0.0};
         for (int q = 0; q < L::Q; ++q) {
             const Real fq = f_[q * N_ + n];
@@ -133,6 +209,8 @@ void LBFluid<L>::macroscopic() {
             m[1] += fq * L::c[q][1];
             m[2] += fq * L::c[q][2];
         }
+        Real F[3];
+        nodeForce(n, r, F);
         rho_[n] = r;
         for (int a = 0; a < 3; ++a) u_[a][n] = (m[a] + 0.5 * F[a]) / r;
     }
@@ -224,6 +302,31 @@ void LBFluid<L>::collide() {
             }
             break;
         }
+        case LBCollision::MRT: {
+            constexpr int Q = L::Q;
+            const Real sq = 1.0 / (p_.mrt_lambda / (tau - 0.5) + 0.5);
+            Real dm[Q];
+            for (int k = 0; k < Q; ++k) {
+                const Real* Mk = &mrtM_[static_cast<size_t>(k * Q)];
+                Real mk = 0.0, sk = 0.0;
+                for (int q = 0; q < Q; ++q) { mk += Mk[q] * (f[q] - fe[q]); sk += Mk[q] * S[q]; }
+                Real rate;
+                switch (mrtClass_[static_cast<size_t>(k)]) {
+                case 2: rate = p_.mrt_s_bulk; break;
+                case 3: rate = sq; break;
+                case 4: rate = p_.mrt_s_ghost; break;
+                default: rate = om; break;   // conserved (any rate gives the same) and shear
+                }
+                dm[k] = -rate * mk + (1.0 - 0.5 * rate) * sk;
+            }
+            for (int q = 0; q < Q; ++q) {
+                const Real* Mi = &mrtMinv_[static_cast<size_t>(q * Q)];
+                Real d = 0.0;
+                for (int k = 0; k < Q; ++k) d += Mi[k] * dm[k];
+                f_[q * N_ + n] = f[q] + d;
+            }
+            break;
+        }
         case LBCollision::REGULARIZED: {
             // With Guo forcing the physical non-equilibrium part is
             // g = f - feq + S/2 (its second moment Pi + (F u + u F)/2), and
@@ -311,15 +414,14 @@ void LBFluid<L>::openPlanes() {
             for (Index y = 0; y < ny; ++y) {
                 const Index b = xb + nx * (y + ny * z), m = xn + nx * (y + ny * z);
                 if (solid_[b] || solid_[m]) continue;
-                Real F[3], Fb[3];
-                nodeForce(m, F);
-                nodeForce(b, Fb);
                 Real rn = 0.0, mn[3] = {0, 0, 0};
                 for (int q = 0; q < L::Q; ++q) {
                     const Real fq = f_[q * N_ + m];
                     rn += fq;
                     for (int a = 0; a < 3; ++a) mn[a] += fq * L::c[q][a];
                 }
+                Real F[3], Fb[3];
+                nodeForce(m, rn, F);
                 const Real un[3] = {(mn[0] + 0.5 * F[0]) / rn, (mn[1] + 0.5 * F[1]) / rn,
                                     (mn[2] + 0.5 * F[2]) / rn};
                 Real rb, ub[3];
@@ -329,9 +431,10 @@ void LBFluid<L>::openPlanes() {
                     for (int a = 0; a < 3; ++a)
                         ub[a] = prof ? inlet_profile_[a][y + ny * z] : p_.inlet_velocity[a];
                 } else {
-                    rb = p_.outlet_density;
+                    rb = side == 0 ? p_.inlet_density : p_.outlet_density;
                     for (int a = 0; a < 3; ++a) ub[a] = un[a];
                 }
+                nodeForce(b, rb, Fb);
                 // Store populations whose macroscopic velocity (with +F/2) is ub.
                 const Real ubs[3] = {ub[0] - Fb[0] / (2.0 * rb), ub[1] - Fb[1] / (2.0 * rb), ub[2] - Fb[2] / (2.0 * rb)};
                 const Real uns[3] = {un[0] - F[0] / (2.0 * rn), un[1] - F[1] / (2.0 * rn), un[2] - F[2] / (2.0 * rn)};
@@ -395,6 +498,40 @@ Real LBFluid<L>::totalMass() const {
     for (Index n = 0; n < N_; ++n)
         if (!solid_[n]) s += rho_[n];
     return s;
+}
+
+template <class L>
+void LBFluid<L>::save(CheckpointWriter& w) const {
+    w.tag("fluid");
+    w.pod(static_cast<std::int32_t>(L::Q));
+    for (int a = 0; a < 3; ++a) w.pod(grid_.n[a]);
+    w.pod(step_);
+    w.vec(f_);
+    w.vec(rho_);
+    for (const auto& v : u_) w.vec(v);
+    w.vec(tau_);
+    w.vec(shear_);
+    w.vec(visc_);
+    for (const auto& v : force_) w.vec(v);
+    w.vec(solid_);
+}
+
+template <class L>
+void LBFluid<L>::load(CheckpointReader& r) {
+    r.tag("fluid");
+    r.expectSize(r.pod<std::int32_t>(), L::Q, "lattice velocities");
+    for (int a = 0; a < 3; ++a) r.expectSize(r.pod<Index>(), grid_.n[a], "lattice size");
+    r.pod(step_);
+    r.vec(f_, static_cast<std::int64_t>(f_.size()), "populations");
+    r.vec(rho_, N_, "density");
+    for (auto& v : u_) r.vec(v, N_, "velocity");
+    r.vec(tau_, static_cast<std::int64_t>(tau_.size()), "local relaxation times");
+    r.vec(shear_, N_, "shear rate");
+    r.vec(visc_);
+    for (auto& v : force_) r.vec(v, static_cast<std::int64_t>(v.size()), "force field");
+    std::vector<std::uint8_t> solid;
+    r.vec(solid, N_, "solid mask");
+    if (solid != solid_) throw std::runtime_error("checkpoint: the solid nodes differ from this setup");
 }
 
 template class LBFluid<D2Q9Lattice>;

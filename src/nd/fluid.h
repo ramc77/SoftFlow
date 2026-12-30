@@ -3,15 +3,17 @@
 //
 // One solver, templated on the lattice (D2Q9, D3Q19 or D3Q27; the dimension
 // comes from L::D), with
-//   * BGK, TRT (two relaxation times, magic parameter Lambda) and
-//     regularised BGK collisions, all with Guo forcing;
+//   * BGK, TRT (two relaxation times, magic parameter Lambda), regularised
+//     BGK and MRT (orthogonal moments, d'Humieres et al. 2002) collisions,
+//     all with Guo forcing;
 //   * Newtonian, power-law and Carreau viscosity (local relaxation time from
 //     the non-equilibrium stress, lagged by one step, clamped);
 //   * per-face boundaries: periodic, wall (half-way bounce-back, optional
 //     wall velocity), and on the x faces velocity or pressure planes
 //     (non-equilibrium extrapolation, Guo, Zheng & Shi 2002);
 //   * a solid mask for obstacles inside the domain (half-way bounce-back);
-//   * a uniform body force density.
+//   * a uniform body force density, and gravity weighted by the local
+//     density (F = rho g).
 // Structure-of-arrays storage, 64-bit indices (Grid<3>), OpenMP over z.
 // A 2D lattice runs on the same code with nz = 1: its velocities have no z
 // component, so the z axis is periodic and never streamed across.
@@ -28,7 +30,7 @@
 
 namespace softflow::nd {
 
-enum class LBCollision : int { BGK = 0, TRT = 1, REGULARIZED = 2 };
+enum class LBCollision : int { BGK = 0, TRT = 1, REGULARIZED = 2, MRT = 3 };
 enum class LBRheology : int { NEWTONIAN = 0, POWER_LAW = 1, CARREAU = 2 };
 enum class LBFace : int { PERIODIC = 0, WALL = 1, VELOCITY = 2, PRESSURE = 3 };
 
@@ -39,13 +41,21 @@ struct LBFluidParams {
     LBCollision collision = LBCollision::BGK;
     Real trt_lambda = 3.0 / 16.0;   // TRT magic parameter (3/16: walls exactly half-way for Poiseuille)
     std::array<Real, 3> body_force{0.0, 0.0, 0.0};
+    std::array<Real, 3> gravity{0.0, 0.0, 0.0};   // force density rho g (zero: none, same bits)
+    // MRT: shear moments relax at 1/tau, odd moments at the rate set by the
+    // magic parameter (as TRT), the energy (bulk) moment at mrt_s_bulk and
+    // the other even moments at mrt_s_ghost (d'Humieres et al. 2002 values).
+    Real mrt_lambda = 3.0 / 16.0;
+    Real mrt_s_bulk = 1.19;
+    Real mrt_s_ghost = 1.4;
 
     // Faces in order x-, x+, y-, y+, z-, z+. A periodic axis must be periodic on both faces.
     std::array<LBFace, 6> faces{LBFace::PERIODIC, LBFace::PERIODIC, LBFace::PERIODIC,
                                 LBFace::PERIODIC, LBFace::PERIODIC, LBFace::PERIODIC};
     std::array<std::array<Real, 3>, 6> wall_velocity{};  // WALL faces: tangential wall velocity
     std::array<Real, 3> inlet_velocity{0.0, 0.0, 0.0};   // VELOCITY face(s)
-    Real outlet_density = 1.0;                           // PRESSURE face(s)
+    Real outlet_density = 1.0;                           // PRESSURE face at x+
+    Real inlet_density = 1.0;                            // PRESSURE face at x- (a density inlet)
 
     LBRheology rheology = LBRheology::NEWTONIAN;
     Real nn_K = 0.1, nn_n = 0.5;                          // power law: nu = K gamma_dot^(n - 1)
@@ -81,6 +91,9 @@ public:
     /// updateMacroscopic() and then sets the new field (see spheres.h).
     void collideAndStream();
     void updateMacroscopic() { macroscopic(); }
+    /// Checkpoint: populations, fields, local tau, force field and step.
+    void save(class CheckpointWriter& w) const;
+    void load(class CheckpointReader& r);
 
     // ── per-node force field (immersed boundary), added to the body force ──
     /// Allocate (and zero) or free the per-node force density field.
@@ -125,13 +138,18 @@ private:
     Real tauFromShear(Real gamma_dot) const;
     /// Total force density at node n: the body force plus the force field.
     /// Without a field this is the body force alone, the same bits as before.
-    void nodeForce(Index n, Real F[3]) const {
+    void nodeForce(Index n, Real F[3]) const { nodeForce(n, rho_[n], F); }
+    /// The same with gravity weighted by the given density.
+    void nodeForce(Index n, Real rho, Real F[3]) const {
         if (force_[0].empty()) {
             F[0] = p_.body_force[0]; F[1] = p_.body_force[1]; F[2] = p_.body_force[2];
         } else {
             for (int a = 0; a < 3; ++a) F[a] = p_.body_force[a] + force_[a][static_cast<size_t>(n)];
         }
+        if (has_gravity_)
+            for (int a = 0; a < 3; ++a) F[a] += rho * p_.gravity[a];
     }
+    void buildMRT();
 
     LBFluidParams p_;
     Grid<3> grid_;
@@ -146,6 +164,11 @@ private:
     std::array<std::vector<Real>, 3> inlet_profile_;
     std::array<std::vector<Real>, 3> force_;   // per-node force density (empty: none)
     std::int64_t step_ = 0;
+    bool has_gravity_ = false;
+    // MRT: orthonormal-row moment matrix (Q x Q, row-major), its inverse, and
+    // the class of each moment (0 conserved, 1 shear, 2 bulk, 3 odd, 4 ghost)
+    std::vector<Real> mrtM_, mrtMinv_;
+    std::vector<int> mrtClass_;
 };
 
 extern template class LBFluid<D2Q9Lattice>;

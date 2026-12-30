@@ -10,6 +10,7 @@
 #include "../src/nd/fluid.h"
 #include "../src/nd/spheres.h"
 #include "../src/nd/scalar3d.h"
+#include "../src/nd/checkpoint_io.h"
 
 namespace py = pybind11;
 using namespace softflow;
@@ -286,6 +287,34 @@ void bindScalarFor(py::class_<Scalar3D>& c) {
       }, py::arg("fluid"), py::arg("x"), py::arg("amount"), py::arg("species") = 0);
 }
 
+template <class L>
+void bindCheckpoint(py::module_& m) {
+    // One file: the suspension (with its fluid) or the fluid alone, then the scalar if any.
+    m.def("save_checkpoint_3d", [](const std::string& path, LBFluid<L>& f, SphereSuspension<L>* sus, Scalar3D* sc) {
+        CheckpointWriter w(path);
+        w.pod(static_cast<std::uint8_t>(sus != nullptr));
+        if (sus) sus->save(w); else f.save(w);
+        w.pod(static_cast<std::uint8_t>(sc != nullptr));
+        if (sc) sc->save(w);
+        w.close();
+    }, py::arg("path"), py::arg("fluid"), py::arg("suspension") = nullptr, py::arg("scalar") = nullptr);
+    m.def("load_checkpoint_3d", [](const std::string& path, LBFluid<L>& f, SphereSuspension<L>* sus, Scalar3D* sc) {
+        CheckpointReader r(path);
+        const bool has_sus = r.pod<std::uint8_t>() != 0;
+        if (has_sus != (sus != nullptr))
+            throw std::runtime_error(std::string("checkpoint: the saved run ") + (has_sus ? "had" : "had no") +
+                                     " particles; this setup " + (sus ? "has" : "has none"));
+        if (sus) sus->load(r); else f.load(r);
+        const bool has_sc = r.pod<std::uint8_t>() != 0;
+        if (has_sc != (sc != nullptr))
+            throw std::runtime_error(std::string("checkpoint: scalar transport was ") + (has_sc ? "on" : "off") +
+                                     " in the saved run and is " + (sc ? "on" : "off") + " in this setup");
+        if (sc) sc->load(r);
+        if (!r.atEnd()) throw std::runtime_error("checkpoint: data after the end; was it written by this version?");
+        return f.currentStep();
+    }, py::arg("path"), py::arg("fluid"), py::arg("suspension") = nullptr, py::arg("scalar") = nullptr);
+}
+
 void bindScalar(py::module_& m) {
     py::class_<ScalarSource3D>(m, "ScalarSource3D")
         .def(py::init<>())
@@ -330,7 +359,7 @@ void bindScalar(py::module_& m) {
 void bind_lbfluid(py::module_& m) {
     py::enum_<LBCollision>(m, "LBCollision")
         .value("BGK", LBCollision::BGK).value("TRT", LBCollision::TRT)
-        .value("REGULARIZED", LBCollision::REGULARIZED);
+        .value("REGULARIZED", LBCollision::REGULARIZED).value("MRT", LBCollision::MRT);
     py::enum_<LBRheology>(m, "LBRheology")
         .value("NEWTONIAN", LBRheology::NEWTONIAN).value("POWER_LAW", LBRheology::POWER_LAW)
         .value("CARREAU", LBRheology::CARREAU);
@@ -344,6 +373,11 @@ void bind_lbfluid(py::module_& m) {
         .def_readwrite("rho0", &LBFluidParams::rho0).def_readwrite("collision", &LBFluidParams::collision)
         .def_readwrite("trt_lambda", &LBFluidParams::trt_lambda)
         .def_readwrite("body_force", &LBFluidParams::body_force)
+        .def_readwrite("gravity", &LBFluidParams::gravity)
+        .def_readwrite("mrt_lambda", &LBFluidParams::mrt_lambda)
+        .def_readwrite("mrt_s_bulk", &LBFluidParams::mrt_s_bulk)
+        .def_readwrite("mrt_s_ghost", &LBFluidParams::mrt_s_ghost)
+        .def_readwrite("inlet_density", &LBFluidParams::inlet_density)
         .def_readwrite("faces", &LBFluidParams::faces)
         .def_readwrite("wall_velocity", &LBFluidParams::wall_velocity)
         .def_readwrite("inlet_velocity", &LBFluidParams::inlet_velocity)
@@ -387,4 +421,6 @@ void bind_lbfluid(py::module_& m) {
     bindSpheres<D3Q19Lattice>(m, "SphereSuspension_D3Q19");
     bindSpheres<D3Q27Lattice>(m, "SphereSuspension_D3Q27");
     bindScalar(m);
+    bindCheckpoint<D3Q19Lattice>(m);
+    bindCheckpoint<D3Q27Lattice>(m);
 }

@@ -104,6 +104,9 @@ public:
     Membrane3D(const TriMesh& reference, const MembraneParams3D& p);
 
     const std::vector<V3>& positions() const { return x_; }
+    /// Checkpoint: the evolving state (vertex positions, viscous edge lengths).
+    void save(class CheckpointWriter& w) const;
+    void load(class CheckpointReader& r);
     std::vector<V3>& positions() { return x_; }
     const std::vector<std::array<int, 3>>& faces() const { return f_; }
     const MembraneParams3D& params() const { return p_; }

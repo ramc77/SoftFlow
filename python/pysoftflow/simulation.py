@@ -152,7 +152,7 @@ class Simulation:
             BGK relaxation time (overrides viscosity if both given).
         collision : str
             Collision operator: ``"bgk"``, ``"mrt"``, or ``"regularized"``;
-            in 3D ``"bgk"``, ``"trt"`` or ``"regularized"``.
+            in 3D also ``"trt"``.
         """
         if self.dim == 3:
             kw = {k: v for k, v in dict(viscosity=viscosity, density=density,
@@ -775,11 +775,13 @@ class Simulation:
         self._ensure_initialized()
         return self._s3.capsule_volumes()
 
-    def set_gravity(self, gx: float = 0.0, gy: float = 0.0, gz: float = 0.0) -> "Simulation":
-        """3D: gravity on the spheres, (rho_p - rho_f) V_p g."""
+    def set_gravity(self, gx: float = 0.0, gy: float = 0.0, gz: float = 0.0,
+                    apply_to: str = "particles") -> "Simulation":
+        """3D: gravity on the particles, (rho_p - rho_f) V_p g; with
+        ``apply_to="fluid"`` or ``"all"`` also rho g on the fluid."""
         if self.dim != 3:
             raise ValueError("set_gravity() is for 3D so far; in 2D set params.fluid.gravity_x/y")
-        self._s3.gravity(gx, gy, apply_to="particles", gz=gz)
+        self._s3.gravity(gx, gy, apply_to=apply_to, gz=gz)
         return self
 
     def particle_velocities(self) -> np.ndarray:
@@ -835,9 +837,11 @@ class Simulation:
         self._params.fluid = fp
         return self
 
-    @two_d_only("checkpoint")
     def enable_checkpoint(self, interval: int = 10000) -> "Simulation":
         """Enable periodic checkpoint saving."""
+        if self.dim == 3:
+            self._s3.checkpoint(interval)
+            return self
         self._params.checkpoint_interval = interval
         return self
 
@@ -1039,15 +1043,21 @@ class Simulation:
         ad = self._core.advectionDiffusion()
         return np.asarray(ad.concentration(species))
 
-    @two_d_only("checkpoint")
     def save_checkpoint(self, path: str) -> None:
         """Save simulation state to file."""
+        if self.dim == 3:
+            self._s3.save_checkpoint(path)
+            return
         self._ensure_initialized()
         self._core.saveCheckpoint(path)
 
-    @two_d_only("checkpoint")
     def load_checkpoint(self, path: str) -> None:
-        """Load simulation state from checkpoint."""
+        """Load simulation state from checkpoint (3D: after the same setup)."""
+        if self.dim == 3:
+            if not self._initialized:
+                self.initialize()
+            self._s3.restart(path)
+            return
         self._ensure_initialized()
         self._core.loadCheckpoint(path)
 

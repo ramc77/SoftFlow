@@ -21,7 +21,7 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-_COLLISIONS = ("bgk", "trt", "regularized")
+_COLLISIONS = ("bgk", "trt", "regularized", "mrt")
 _RHEOLOGY = ("newtonian", "power_law", "carreau")
 _LATTICES = ("D3Q19", "D3Q27", "D2Q9")
 
@@ -81,7 +81,8 @@ class LBFluid:
             3.0 * float(viscosity) + 0.5 if viscosity is not None else 0.8)
         p.rho0 = float(density)
         p.collision = {"bgk": sc.LBCollision.BGK, "trt": sc.LBCollision.TRT,
-                       "regularized": sc.LBCollision.REGULARIZED}[collision.lower()]
+                       "regularized": sc.LBCollision.REGULARIZED,
+                       "mrt": sc.LBCollision.MRT}[collision.lower()]
         self.lattice = lattice
         self._p = p
         self._solid: Optional[np.ndarray] = None
@@ -133,10 +134,28 @@ class LBFluid:
         return self
 
     def inlet(self, velocity: Sequence[float] = (0.01, 0.0, 0.0), *, profile=None,
-              outlet_density: float = 1.0) -> "LBFluid":
+              outlet_density: float = 1.0, inlet_density: Optional[float] = None) -> "LBFluid":
         """Inlet velocity (uniform, or ``profile`` = array of shape (3, nz, ny)
-        or (nz, ny) for u_x only) and outlet density for ``x="inlet_outlet"``."""
+        or (nz, ny) for u_x only) and outlet density for ``x="inlet_outlet"``.
+
+        ``inlet_density`` makes x = 0 a density (pressure) plane instead of
+        a velocity plane: the flow is driven by the pressure difference
+        ``(inlet_density - outlet_density) / 3``."""
         self._setup()
+        if inlet_density is not None:
+            if profile is not None:
+                raise ValueError("a density inlet takes no velocity profile")
+            if not float(inlet_density) > 0.0:
+                raise ValueError("inlet_density must be > 0")
+            sc = _core()
+            faces = list(self._p.faces)
+            if faces[0] != sc.LBFace.VELOCITY:
+                raise ValueError("inlet(inlet_density=...) needs boundary(x='inlet_outlet') first")
+            faces[0] = sc.LBFace.PRESSURE
+            self._p.faces = faces
+            self._p.inlet_density = float(inlet_density)
+            self._p.outlet_density = float(outlet_density)
+            return self
         self._p.inlet_velocity = [float(v) for v in velocity]
         self._p.outlet_density = float(outlet_density)
         if profile is not None:
@@ -153,6 +172,18 @@ class LBFluid:
         """Uniform body force density (lattice units), e.g. a pressure gradient."""
         self._setup()
         self._p.body_force = [float(fx), float(fy), float(fz)]
+        return self
+
+    def gravity(self, gx: float = 0.0, gy: float = 0.0, gz: float = 0.0) -> "LBFluid":
+        """Gravity on the fluid: a force density rho g at each node."""
+        self._setup()
+        self._p.gravity = [float(gx), float(gy), float(gz)]
+        return self
+
+    def mrt(self, *, lam: float = 3.0 / 16.0, s_bulk: float = 1.19, s_ghost: float = 1.4) -> "LBFluid":
+        """MRT rates: the magic parameter for the odd moments, the bulk and the other even rates."""
+        self._setup()
+        self._p.mrt_lambda, self._p.mrt_s_bulk, self._p.mrt_s_ghost = float(lam), float(s_bulk), float(s_ghost)
         return self
 
     def rheology(self, model: str = "newtonian", *, K: float = 0.1, n: float = 0.5,

@@ -1,4 +1,5 @@
 #include "scalar3d.h"
+#include "checkpoint_io.h"
 #include "spheres.h"   // peskin4, SphereSuspension
 #include "contact3d.h"  // vertexAreas
 
@@ -274,6 +275,34 @@ Real Scalar3D::sample(const LBFluid<L>& fluid, const V3& x, int species) const {
     Real c = 0.0;
     for (int k = 0; k < count; ++k) c += wt[k] * C_[static_cast<size_t>(species)][static_cast<size_t>(node[k])];
     return c;
+}
+
+void Scalar3D::save(CheckpointWriter& w) const {
+    w.tag("scalar");
+    w.pod(static_cast<std::int32_t>(ns_));
+    w.pod(grid_.size());
+    w.vec2(g_);
+    w.vec2(C_);
+    w.vec(released_);
+    w.vec(absorbed_);
+    w.vec(reservoir_);
+    w.pod(static_cast<std::uint64_t>(gamma_.size()));
+    for (const auto& gp : gamma_) w.vec2(gp);
+    w.pod(static_cast<std::uint8_t>(sources_started_));
+}
+
+void Scalar3D::load(CheckpointReader& r) {
+    r.tag("scalar");
+    r.expectSize(r.pod<std::int32_t>(), ns_, "scalar species");
+    r.expectSize(r.pod<Index>(), grid_.size(), "scalar lattice size");
+    r.vec2(g_);
+    r.vec2(C_);
+    r.vec(released_);
+    r.vec(absorbed_);
+    r.vec(reservoir_);
+    gamma_.resize(r.pod<std::uint64_t>());
+    for (auto& gp : gamma_) r.vec2(gp);
+    sources_started_ = r.pod<std::uint8_t>() != 0;
 }
 
 std::vector<Real> Scalar3D::adsorbed() const {
