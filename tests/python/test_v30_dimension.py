@@ -164,7 +164,7 @@ def test_write_vtk_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("call", [
-    lambda s: s.fluid_phases(2),
+    lambda s: s.tilted_gravity(1e-5, 10.0),
     lambda s: s.quasi2d(gap=4.0),
 ])
 def test_2d_only_commands_say_so_in_3d(call):

@@ -279,7 +279,6 @@ class Simulation:
 
     # -- Capsule (deformable particle) placement --
 
-    @two_d_only("particles")
     def add_capsules(
         self,
         count: int,
@@ -334,7 +333,25 @@ class Simulation:
             Interior/exterior viscosity ratio.
         capsule_type : int
             Type tag for analysis.
+
+        3D: ``region`` is (x0, y0, z0, x1, y1, z1); the capsules are placed
+        without overlap by ``generate()`` (random sequential addition with a
+        random orientation each), with the same membrane options; the 2D
+        ``gamma_visc`` damping has no 3D counterpart (use the membrane
+        viscosity ``eta_membrane`` of ``particle_type``).
         """
+        if self.dim == 3:
+            if len(region) != 6:
+                raise ValueError("3D: region is (x0, y0, z0, x1, y1, z1)")
+            name = self._type3d(model, k_stretch, G_s, C_skalak, k_bend, k_area, k_perimeter, viscosity_ratio,
+                                shape, aspect_ratio, is_rigid, use_helfrich, kappa_0)
+            rn = f"_region{len(self._s3._regions)}"
+            x0, y0, z0, x1, y1, z1 = region
+            self._s3.region(rn, x=(x0, x1), y=(y0, y1), z=(z0, z1))
+            rr = radius_range if isinstance(radius_range, (int, float)) else tuple(radius_range)
+            self._s3.generate(name, int(count), rn, radius=rr, num_nodes=num_nodes,
+                              seed=12345 + len(self._s3._particle_specs))
+            return self
         if isinstance(radius_range, (int, float)):
             rmin = rmax = float(radius_range)
         else:
@@ -365,7 +382,6 @@ class Simulation:
         ))
         return self
 
-    @two_d_only("particles")
     def add_single_capsule(
         self,
         center: Tuple[float, float],
@@ -389,7 +405,15 @@ class Simulation:
         indent_depth: float = 0.4,
         is_rigid: bool = False,
     ) -> "Simulation":
-        """Add a single capsule at an exact position."""
+        """Add a single capsule at an exact position (3D: center (x, y, z))."""
+        if self.dim == 3:
+            name = self._type3d(model, k_stretch, G_s, C_skalak, k_bend, k_area, k_perimeter, viscosity_ratio,
+                                shape, aspect_ratio, is_rigid, use_helfrich, kappa_0)
+            if is_rigid:
+                self._s3.particle(name, center=center, radius=radius)
+            else:
+                self._s3.particle(name, center=center, radius=radius, num_nodes=num_nodes)
+            return self
         self._capsule_specs.append(dict(
             count=1,
             center=center,
@@ -695,7 +719,7 @@ class Simulation:
         self._params.fluid = fp
         return self
 
-    @two_d_only("ibm")
+    @two_d_only("ml_surrogate")
     def enable_ml_surrogate(
         self,
         warmup: int = 5000,
@@ -719,9 +743,11 @@ class Simulation:
         self._params.ml = ml
         return self
 
-    @two_d_only("multiphase")
     def enable_surface_tension(self, G: float = -5.0) -> "Simulation":
         """Enable Shan-Chen multiphase surface tension."""
+        if self.dim == 3:
+            self._s3.fluid_phases(2, G=G, eos="exponential")
+            return self
         sc = self._params.shan_chen
         sc.enabled = True
         sc.G = G
@@ -744,6 +770,33 @@ class Simulation:
         fp.body_force_y = body_force_y
         self._params.fluid = fp
         return self
+
+    def _type3d(self, model, k_stretch, G_s, C_skalak, k_bend, k_area, k_perimeter, viscosity_ratio,
+                shape, aspect_ratio, is_rigid, use_helfrich, kappa_0):
+        """3D particle type for the 2D-style capsule calls (add_capsules, add_single_capsule)."""
+        if use_helfrich or kappa_0:
+            raise ValueError("use_helfrich and kappa_0 are the 2D bending model; in 3D set k_bend "
+                             "(discrete bending of the triangulated membrane)")
+        if is_rigid:
+            name = "_sphere_rho2.0"
+            if name not in self._s3._particle_types:
+                self._s3.particle_type(name, is_rigid=True, density=2.0)
+            return name
+        shape = {"circle": "sphere", "ellipse": "ellipsoid"}.get(shape, shape)
+        key = ("2d-style", model, float(k_stretch), None if G_s is None else float(G_s), float(C_skalak),
+               float(k_bend), float(k_area), float(k_perimeter), float(viscosity_ratio), shape, repr(aspect_ratio))
+        name = self._capsule_types.get(key)
+        if name is None:
+            name = f"_capsule{len(self._capsule_types)}"
+            kw = dict(model=model, C_skalak=C_skalak, k_bend=k_bend, k_area=k_area, k_perimeter=k_perimeter,
+                      shape=shape, aspect_ratio=aspect_ratio, viscosity_ratio=viscosity_ratio)
+            if model == "hookean":
+                kw["k_stretch"] = k_stretch
+            else:
+                kw["G_s"] = 0.01 if G_s is None else G_s
+            self._s3.particle_type(name, **kw)
+            self._capsule_types[key] = name
+        return name
 
     def add_sphere(self, center, radius: float, *, density: float = 2.0, velocity=(0.0, 0.0, 0.0),
                    fixed: bool = False) -> "Simulation":
@@ -1080,14 +1133,14 @@ class Simulation:
         self._core.loadCheckpoint(path)
 
     @property
-    @two_d_only("particles")
+    @two_d_only("engine2d")
     def core(self) -> _sc.Simulation:
         """Direct access to the underlying C++ ``Simulation`` object."""
         self._ensure_initialized()
         return self._core
 
     @property
-    @two_d_only("particles")
+    @two_d_only("engine2d")
     def params(self) -> _sc.SimulationParams:
         return self._params
 

@@ -87,6 +87,7 @@ class LBFluid:
         self._p = p
         self._solid: Optional[np.ndarray] = None
         self._inlet_profile = None
+        self._empty: Optional[np.ndarray] = None
         self._core = None
         self._initial = None
 
@@ -211,6 +212,31 @@ class LBFluid:
         self._solid = m.astype(np.uint8)
         return self
 
+    def shan_chen(self, G: float, *, eos: str = "exponential", rho0: float = 1.0, a: float = 1.0,
+                  b: float = 4.0, T: float = 0.06, R: float = 1.0) -> "LBFluid":
+        """Shan-Chen pseudopotential force (single component, two phases)."""
+        self._setup()
+        if eos not in ("exponential", "carnahan_starling"):
+            raise ValueError("eos must be 'exponential' or 'carnahan_starling'")
+        p = self._p
+        p.sc_G, p.sc_eos, p.sc_rho0 = float(G), 0 if eos == "exponential" else 1, float(rho0)
+        p.sc_a, p.sc_b, p.sc_T, p.sc_R = float(a), float(b), float(T), float(R)
+        return self
+
+    def free_surface(self, empty, *, rho_atm: float = 1.0, threshold: float = 0.002) -> "LBFluid":
+        """Wet-dry free surface: ``empty`` (nz, ny, nx) marks the empty (air) nodes."""
+        self._setup()
+        m = np.asarray(empty, dtype=bool)
+        if m.shape != (self._p.nz, self._p.ny, self._p.nx):
+            raise ValueError(f"empty must have shape (nz, ny, nx) = {(self._p.nz, self._p.ny, self._p.nx)}")
+        self._p.free_surface, self._p.fs_rho_atm, self._p.fs_threshold = True, float(rho_atm), float(threshold)
+        self._empty = m.astype(np.uint8)
+        return self
+
+    def pressure(self) -> np.ndarray:
+        """p = rho cs^2 (+ G cs^2 psi^2 / 2 with Shan-Chen), shape (nz, ny, nx)."""
+        return np.asarray(self.core.pressure())
+
     def initial(self, density=None, velocity=None) -> "LBFluid":
         """Initial fields: density (nz, ny, nx) and velocity (3, nz, ny, nx); default rest."""
         self._setup()
@@ -227,6 +253,8 @@ class LBFluid:
             c = cls(self._p)
             if self._solid is not None:
                 c.setSolidMask(self._solid)
+            if self._empty is not None:
+                c.setEmptyMask(self._empty)
             if self._inlet_profile is not None:
                 c.setInletProfile(*self._inlet_profile)
             rho, vel = self._initial if self._initial is not None else (None, None)

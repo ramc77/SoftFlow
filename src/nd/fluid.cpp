@@ -70,6 +70,158 @@ LBFluid<L>::LBFluid(const LBFluidParams& p)
     }
     if (!(p.inlet_density > 0.0) || !(p.outlet_density > 0.0))
         throw std::invalid_argument("LBFluid: inlet and outlet densities must be > 0");
+    if (p.sc_G != 0.0) {
+        if (p.sc_eos != 0 && p.sc_eos != 1) throw std::invalid_argument("LBFluid: sc_eos must be 0 or 1");
+        if (!(p.sc_rho0 > 0.0)) throw std::invalid_argument("LBFluid: sc_rho0 must be > 0");
+        for (auto& v : scF_) v.assign(N_, 0.0);
+    }
+    if (p.free_surface) {
+        if (!(p.fs_rho_atm > 0.0) || !(p.fs_threshold > 0.0))
+            throw std::invalid_argument("LBFluid: fs_rho_atm and fs_threshold must be > 0");
+        empty_.assign(N_, 0);
+    }
+}
+
+template <class L>
+void LBFluid<L>::setEmptyMask(const std::vector<std::uint8_t>& mask) {
+    if (!p_.free_surface) throw std::invalid_argument("LBFluid: empty nodes need free_surface = true");
+    if (static_cast<Index>(mask.size()) != N_) throw std::invalid_argument("LBFluid: empty mask size != nx*ny*nz");
+    for (Index n = 0; n < N_; ++n) empty_[n] = (mask[n] && !solid_[n]) ? 1 : 0;
+}
+
+template <class L>
+Real LBFluid<L>::psi(Real rho) const {
+    if (rho < 1e-12) return 0.0;
+    if (p_.sc_eos == 1) {
+        Real eta = std::min(p_.sc_b * rho / 4.0, 0.95);
+        const Real e2 = eta * eta, e3 = e2 * eta, om = 1.0 - eta;
+        const Real pcs = rho * p_.sc_R * p_.sc_T * (1.0 + eta + e2 - e3) / (om * om * om) - p_.sc_a * rho * rho;
+        const Real arg = 2.0 * (pcs - rho * cs2) / (p_.sc_G * cs2);
+        return arg > 0.0 ? std::sqrt(arg) : 0.0;
+    }
+    return p_.sc_rho0 * (1.0 - std::exp(-rho / p_.sc_rho0));
+}
+
+template <class L>
+void LBFluid<L>::shanChenForces() {
+    const Index n3[3] = {grid_.n[0], grid_.n[1], grid_.n[2]};
+    bool per[3];
+    for (int a = 0; a < 3; ++a) per[a] = periodicAxis(p_, a);
+    const Real G = p_.sc_G;
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) schedule(static)
+#endif
+    for (Index z = 0; z < n3[2]; ++z)
+        for (Index y = 0; y < n3[1]; ++y)
+            for (Index x = 0; x < n3[0]; ++x) {
+                const Index n = x + n3[0] * (y + n3[1] * z);
+                if (solid_[n] || emptyAt(n)) { scF_[0][n] = scF_[1][n] = scF_[2][n] = 0.0; continue; }
+                const Real ph = psi(rho_[n]);
+                const Index pnt[3] = {x, y, z};
+                Real F[3] = {0.0, 0.0, 0.0};
+                for (int q = 1; q < L::Q; ++q) {
+                    Index s[3];
+                    bool out = false;
+                    for (int a = 0; a < 3; ++a) {
+                        s[a] = pnt[a] + L::c[q][a];
+                        if (s[a] < 0 || s[a] >= n3[a]) {
+                            if (per[a]) s[a] = (s[a] + n3[a]) % n3[a];
+                            else out = true;
+                        }
+                    }
+                    Real pn = ph;   // walls, open planes, solid and empty nodes: local psi (neutral)
+                    if (!out) {
+                        const Index m = s[0] + n3[0] * (s[1] + n3[1] * s[2]);
+                        if (!solid_[m] && !emptyAt(m)) pn = psi(rho_[m]);
+                    }
+                    for (int a = 0; a < 3; ++a) F[a] += L::w[q] * pn * L::c[q][a];
+                }
+                for (int a = 0; a < 3; ++a) scF_[a][n] = -G * ph * F[a];
+            }
+}
+
+template <class L>
+std::vector<Real> LBFluid<L>::pressure() const {
+    std::vector<Real> p(N_, 0.0);
+    for (Index n = 0; n < N_; ++n) {
+        if (solid_[n] || emptyAt(n)) continue;
+        const Real ps = p_.sc_G != 0.0 ? psi(rho_[n]) : 0.0;
+        p[n] = rho_[n] * cs2 + 0.5 * p_.sc_G * cs2 * ps * ps;
+    }
+    return p;
+}
+
+template <class L>
+void LBFluid<L>::freeSurfaceStep() {
+    const Index n3[3] = {grid_.n[0], grid_.n[1], grid_.n[2]};
+    bool per[3];
+    for (int a = 0; a < 3; ++a) per[a] = periodicAxis(p_, a);
+    // "up" is against gravity along its largest component (+y without gravity, as in 2D)
+    int up = 1, sgn = 1;
+    {
+        Real gm = 0.0;
+        for (int a = 0; a < 3; ++a)
+            if (std::abs(p_.gravity[a]) > gm) { gm = std::abs(p_.gravity[a]); up = a; sgn = p_.gravity[a] > 0 ? -1 : 1; }
+    }
+    const Real trig = p_.fs_rho_atm * (1.0 + p_.fs_threshold);
+    const Real drain = p_.fs_rho_atm * (1.0 - 5.0 * p_.fs_threshold);
+    std::vector<Index> wet, dry;
+    auto neighbour = [&](Index x, Index y, Index z, int q, Index& m) {
+        const Index pnt[3] = {x, y, z};
+        Index s[3];
+        for (int a = 0; a < 3; ++a) {
+            s[a] = pnt[a] + L::c[q][a];
+            if (s[a] < 0 || s[a] >= n3[a]) {
+                if (!per[a]) return false;
+                s[a] = (s[a] + n3[a]) % n3[a];
+            }
+        }
+        m = s[0] + n3[0] * (s[1] + n3[1] * s[2]);
+        return true;
+    };
+    for (Index z = 0; z < n3[2]; ++z)
+        for (Index y = 0; y < n3[1]; ++y)
+            for (Index x = 0; x < n3[0]; ++x) {
+                const Index n = x + n3[0] * (y + n3[1] * z);
+                if (solid_[n]) continue;
+                if (empty_[n]) {
+                    for (int q = 1; q < L::Q; ++q) {
+                        Index m;
+                        if (!neighbour(x, y, z, q, m) || solid_[m] || empty_[m]) continue;
+                        if (rho_[m] > trig) { wet.push_back(n); break; }
+                    }
+                } else if (rho_[n] < drain) {
+                    for (int q = 1; q < L::Q; ++q) {
+                        if (L::c[q][up] * sgn <= 0) continue;   // only neighbours above
+                        Index m;
+                        if (neighbour(x, y, z, q, m) && empty_[m]) { dry.push_back(n); break; }
+                    }
+                }
+            }
+    // wetting keeps the populations streamed in (mass-conserving); emptying refills at rho_atm
+    for (Index n : wet) {
+        empty_[n] = 0;
+        Real r = 0.0, m[3] = {0, 0, 0};
+        for (int q = 0; q < L::Q; ++q) {
+            const Real fq = f_[q * N_ + n];
+            r += fq;
+            for (int a = 0; a < 3; ++a) m[a] += fq * L::c[q][a];
+        }
+        rho_[n] = r;
+        Real F[3];
+        nodeForce(n, r, F);
+        for (int a = 0; a < 3; ++a) u_[a][n] = r > 1e-10 ? (m[a] + 0.5 * F[a]) / r : 0.0;
+    }
+    for (Index n : dry) {
+        empty_[n] = 1;
+        rho_[n] = 0.0;
+        u_[0][n] = u_[1][n] = u_[2][n] = 0.0;
+    }
+    wetted_ += static_cast<std::int64_t>(wet.size());
+    const Real zero[3] = {0.0, 0.0, 0.0};
+    for (Index n = 0; n < N_; ++n)
+        if (empty_[n])
+            for (int q = 0; q < L::Q; ++q) f_[q * N_ + n] = feq<L>(q, p_.fs_rho_atm, zero);
 }
 
 // Orthogonal moments by Gram-Schmidt on the lattice velocities (unweighted
@@ -172,6 +324,10 @@ void LBFluid<L>::initializeFields(const std::vector<Real>& rho, const std::vecto
     if (static_cast<Index>(rho.size()) != N_ || static_cast<Index>(ux.size()) != N_ ||
         static_cast<Index>(uy.size()) != N_ || static_cast<Index>(uz.size()) != N_)
         throw std::invalid_argument("LBFluid: field size != nx*ny*nz");
+    if (!scF_[0].empty()) {   // the Shan-Chen force of the given densities enters the equilibrium
+        for (Index n = 0; n < N_; ++n) rho_[n] = solid_[n] ? 0.0 : rho[n];
+        shanChenForces();
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -183,9 +339,16 @@ void LBFluid<L>::initializeFields(const std::vector<Real>& rho, const std::vecto
         // Equilibrium at u - F/(2 rho), so that the macroscopic velocity
         // (which adds F/2 back, Guo forcing) is exactly the given u.
         const Real r = rho[n];
+        if (emptyAt(n)) {
+            const Real zero[3] = {0.0, 0.0, 0.0};
+            for (int q = 0; q < L::Q; ++q) f_[q * N_ + n] = feq<L>(q, p_.fs_rho_atm, zero);
+            continue;
+        }
         Real F[3] = {p_.body_force[0], p_.body_force[1], p_.body_force[2]};
         if (has_gravity_)
             for (int a = 0; a < 3; ++a) F[a] += r * p_.gravity[a];
+        if (!scF_[0].empty())
+            for (int a = 0; a < 3; ++a) F[a] += scF_[a][n];
         const Real v[3] = {ux[n] - F[0] / (2.0 * r), uy[n] - F[1] / (2.0 * r), uz[n] - F[2] / (2.0 * r)};
         for (int q = 0; q < L::Q; ++q) f_[q * N_ + n] = feq<L>(q, r, v);
     }
@@ -196,6 +359,38 @@ void LBFluid<L>::initializeFields(const std::vector<Real>& rho, const std::vecto
 
 template <class L>
 void LBFluid<L>::macroscopic() {
+    if (!scF_[0].empty() || !empty_.empty()) {
+        // Shan-Chen: densities first, then the force from them, then velocities;
+        // free surface: empty nodes show rho = 0, then wet/dry and refill
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (Index n = 0; n < N_; ++n) {
+            if (solid_[n] || emptyAt(n)) { rho_[n] = 0.0; u_[0][n] = u_[1][n] = u_[2][n] = 0.0; continue; }
+            Real r = 0.0, m[3] = {0.0, 0.0, 0.0};
+            for (int q = 0; q < L::Q; ++q) {
+                const Real fq = f_[q * N_ + n];
+                r += fq;
+                m[0] += fq * L::c[q][0];
+                m[1] += fq * L::c[q][1];
+                m[2] += fq * L::c[q][2];
+            }
+            rho_[n] = r;
+            for (int a = 0; a < 3; ++a) u_[a][n] = m[a];
+        }
+        if (!scF_[0].empty()) shanChenForces();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (Index n = 0; n < N_; ++n) {
+            if (solid_[n] || emptyAt(n)) continue;
+            Real F[3];
+            nodeForce(n, rho_[n], F);
+            for (int a = 0; a < 3; ++a) u_[a][n] = (u_[a][n] + 0.5 * F[a]) / rho_[n];
+        }
+        if (!empty_.empty()) freeSurfaceStep();
+        return;
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -245,7 +440,7 @@ void LBFluid<L>::collide() {
 #pragma omp parallel for schedule(static)
 #endif
     for (Index n = 0; n < N_; ++n) {
-        if (solid_[n]) continue;
+        if (solid_[n] || emptyAt(n)) continue;
         Real F[3];
         nodeForce(n, F);
         const Real r = rho_[n];
@@ -514,6 +709,9 @@ void LBFluid<L>::save(CheckpointWriter& w) const {
     w.vec(visc_);
     for (const auto& v : force_) w.vec(v);
     w.vec(solid_);
+    for (const auto& v : scF_) w.vec(v);
+    w.vec(empty_);
+    w.pod(wetted_);
 }
 
 template <class L>
@@ -532,6 +730,9 @@ void LBFluid<L>::load(CheckpointReader& r) {
     std::vector<std::uint8_t> solid;
     r.vec(solid, N_, "solid mask");
     if (solid != solid_) throw std::runtime_error("checkpoint: the solid nodes differ from this setup");
+    for (auto& v : scF_) r.vec(v, static_cast<std::int64_t>(v.size()), "Shan-Chen force");
+    r.vec(empty_, static_cast<std::int64_t>(empty_.size()), "free-surface cells");
+    r.pod(wetted_);
 }
 
 template class LBFluid<D2Q9Lattice>;

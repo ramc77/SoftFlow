@@ -35,6 +35,10 @@ class NotAvailableIn3D(NotImplementedError):
 _STAGES = {
     "particles": "this particle command is 2D only so far; 3D particles are placed with "
                  "particle() or generate() in a region()",
+    "no_fluid": "3D particles move with the fluid through the immersed boundary; a particle-only "
+                "run without fluid is 2D only",
+    "engine2d": "this returns an object of the 2D engine; in 3D use fluid_velocity(), fluid_density(), "
+                "particle_positions() and the other getters",
     "capsules": "3D capsules take shape='sphere', 'ellipsoid' or 'rbc', or particle_type(mesh='file.obj')",
     "membrane_law": "3D capsules have model='hookean', 'neo_hookean', 'skalak', 'yeoh' and "
                     "'wlc'",
@@ -43,9 +47,9 @@ _STAGES = {
                "obstacles and rigid spheres, and rigid spheres against each other and walls",
     "adhesion": "3D adhesion has the 2D options except bonds on obstacles given as a "
                 "polygon domain or a solid mask",
-    "ibm": "the 3D immersed boundary arrives with rigid spheres in stage 2 of the SoftFlow 3D plan",
-    "multiphase": "Shan-Chen multiphase and free surface are not ported to 3D yet "
-                  "(not on the 3D critical path of the plan)",
+    "ibm": "the 3D immersed boundary has its own setup (ibm() and particle())",
+    "ml_surrogate": "the ML surrogate learns the 2D engine's immersed-boundary forces; the 3D immersed "
+                    "boundary computes them directly",
     "quasi2d": "quasi-2D is a 2D mode by design: it models a thin 3D gap with a 2D lattice",
     "analysis": "this analysis works on 2D capsules; for 3D capsules use capsule_deformation(), "
                 "capsule_vertices() and capsule_volumes()",
@@ -428,8 +432,34 @@ def build(sim):
     view = Fluid3DView(fl, (nz, ny, nx), pad)
     if mask is not None:
         fl.solid(mask[view.inner])
+    if sim._fluid_phases > 1:
+        cs = sim._shan_chen_cs or {}
+        fl.shan_chen(sim._shan_chen_G, eos="carnahan_starling" if sim._shan_chen_eos == 1 else "exponential",
+                     rho0=1.0, a=cs.get("a", 1.0), b=cs.get("b", 4.0), T=cs.get("T", 0.06), R=cs.get("R", 1.0))
+    fsc = getattr(sim, "_free_surface_config", None)
+    if fsc and fsc.get("enabled"):
+        empty = np.zeros((nz, ny, nx), bool)
+        for r in fsc["empty_regions"]:
+            z0, z1 = r.get("z0", 0), r.get("z1", nz - 1)
+            empty[max(z0, 0):z1 + 1, max(r["y0"], 0):r["y1"] + 1, max(r["x0"], 0):r["x1"] + 1] = True
+        if mask is not None:
+            empty &= ~mask
+        fl.free_surface(empty[view.inner], rho_atm=fsc["rho_atm"], threshold=fsc["threshold"])
+    rho_init = getattr(sim, "_initial_density3", None)
     gf = getattr(sim, "_gravity3_fluid", (0.0, 0.0, 0.0))
-    if any(gf):
+    if rho_init is not None:
+        if callable(rho_init):
+            zz, yy, xx = np.meshgrid(np.arange(nz, dtype=float), np.arange(ny, dtype=float),
+                                     np.arange(nx, dtype=float), indexing="ij")
+            rho_init = rho_init(xx, yy, zz)
+        rho_init = np.asarray(rho_init, dtype=float)
+        if rho_init.shape != (nz, ny, nx):
+            raise ValueError(f"initial_density: need shape (nz, ny, nx) = {(nz, ny, nx)}")
+        r = rho_init[view.inner]
+        if not (np.isfinite(r).all() and (r > 0).all()):
+            raise ValueError("initial_density: densities must be finite and > 0 in the fluid")
+        fl.initial(density=r)
+    elif any(gf):
         # start at rest in the hydrostatic profile rho ~ exp(g . x / cs^2) along
         # the walled axes (the lattice's own steady state), mean density rho0
         nzi, nyi, nxi = inner

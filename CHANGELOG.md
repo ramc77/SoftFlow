@@ -1,5 +1,42 @@
 # Changelog
 
+## v3.0 stage 5 (unreleased): 3D scalars, fluid options, data files, checkpoints, monitoring, two phases
+
+**No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
+strict build); stage 1 to 4 3D results unchanged too.
+
+### Added
+- **3D scalar transport**: `scalar_transport()`, `scalar_source()` and
+  `get_concentration()` in 3D (D3Q7, several species, sources and sinks on
+  capsules and rigid spheres: constant rates, leaching from a finite
+  reservoir, Langmuir adsorption); `get_scalar_exchange()` per particle.
+- **3D MRT**: `fluid(collision="mrt")` on D3Q19 and D3Q27, walls half-way for
+  every tau.
+- **Gravity on the 3D fluid**: `gravity(apply_to="fluid" or "all")`, started
+  in the hydrostatic profile.
+- **3D density inlet**: `fluid(inlet_density=...)`.
+- **3D data files**: `data_output()` writes the 2D files with x, y, z columns.
+- **3D checkpoints**: `save_checkpoint()`, `restart()`, `checkpoint(interval)`;
+  a restart continues bit for bit.
+- **3D monitoring**: `clog_monitor()` (with `throat_z`), `clog_events()`,
+  `groups()`, `metrics()`, `get_segregation_results()`, `stability()`,
+  `warmup()`; `fluid_fill()` and `coupling()` accepted as in 2D.
+- **3D two-phase fluid**: `fluid_phases(2, ...)` (Shan-Chen, exponential or
+  Carnahan-Starling), `initial_density()`, `fluid_pressure()`.
+- **3D free surface**: `enable_free_surface()`, `set_empty_region(x, y, z)`.
+- Facade: `add_capsules()` and `add_single_capsule()` in 3D (region
+  `(x0, y0, z0, x1, y1, z1)`), `enable_clog_monitor`, `enable_metrics`,
+  `enable_checkpoint`, `save_checkpoint`/`load_checkpoint`,
+  `enable_surface_tension`, `set_gravity(apply_to=...)` in 3D.
+
+### Notes
+- In 2D, `fluid_fill()` and `coupling()` store their settings for the setup
+  summary only; they do not change a run (the same in 3D).
+- The free-surface wet-dry rule is not mass-conserving, in 2D as in 3D: a
+  dam-break column gains about a quarter of its mass as it spreads.
+
+See docs/3d/stage5.md.
+
 ## v3.0 stage 4 (unreleased): 3D red cells, contact, viscosity contrast, spring networks, lubrication, adhesion
 
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the

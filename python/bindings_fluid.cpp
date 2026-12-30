@@ -96,6 +96,18 @@ void bindFluid(py::module_& m, const char* name) {
                 }
             return q;
         }, py::arg("x"), py::arg("y0"), py::arg("y1"), py::arg("z0"), py::arg("z1"))
+        .def("setEmptyMask", [](F& f, py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> mask) {
+            const auto n = static_cast<size_t>(f.grid().size());
+            if (static_cast<size_t>(mask.size()) != n) throw py::value_error("mask: need nz*ny*nx values");
+            f.setEmptyMask(std::vector<std::uint8_t>(mask.data(), mask.data() + n));
+        }, py::arg("mask"))
+        .def("emptyMask", [](const F& f) {
+            std::vector<Real> e(f.emptyMask().begin(), f.emptyMask().end());
+            if (e.empty()) e.assign(static_cast<size_t>(f.grid().size()), 0.0);
+            return field3(f, e);
+        })
+        .def("totalWetted", &F::totalWetted)
+        .def("pressure", [](const F& f) { return field3(f, f.pressure()); })
         .def("setBodyForce", &F::setBodyForce, py::arg("force"))
         .def("setGravity", &F::setGravity, py::arg("g"))
         .def("setInletScale", &F::setInletScale, py::arg("scale"))
@@ -397,6 +409,13 @@ void bind_lbfluid(py::module_& m) {
         .def_readwrite("mrt_s_bulk", &LBFluidParams::mrt_s_bulk)
         .def_readwrite("mrt_s_ghost", &LBFluidParams::mrt_s_ghost)
         .def_readwrite("inlet_density", &LBFluidParams::inlet_density)
+        .def_readwrite("sc_G", &LBFluidParams::sc_G).def_readwrite("sc_eos", &LBFluidParams::sc_eos)
+        .def_readwrite("sc_rho0", &LBFluidParams::sc_rho0).def_readwrite("sc_a", &LBFluidParams::sc_a)
+        .def_readwrite("sc_b", &LBFluidParams::sc_b).def_readwrite("sc_T", &LBFluidParams::sc_T)
+        .def_readwrite("sc_R", &LBFluidParams::sc_R)
+        .def_readwrite("free_surface", &LBFluidParams::free_surface)
+        .def_readwrite("fs_rho_atm", &LBFluidParams::fs_rho_atm)
+        .def_readwrite("fs_threshold", &LBFluidParams::fs_threshold)
         .def_readwrite("faces", &LBFluidParams::faces)
         .def_readwrite("wall_velocity", &LBFluidParams::wall_velocity)
         .def_readwrite("inlet_velocity", &LBFluidParams::inlet_velocity)

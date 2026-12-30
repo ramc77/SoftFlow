@@ -538,7 +538,7 @@ class SoftFlowSimulation:
         if type not in _FLUID_PRESETS:
             raise ValueError(f"Unknown fluid type: {type!r}. Choose from {list(_FLUID_PRESETS.keys())}")
         if type == "none":
-            raise not_in_3d("fluid(type='none')", "particles")
+            raise not_in_3d("fluid(type='none')", "no_fluid")
         if use_mrt:
             collision = "mrt"
         if collision not in ("bgk", "trt", "regularized", "mrt"):
@@ -654,7 +654,6 @@ class SoftFlowSimulation:
         self._fluid_fill_region = name
         return self
 
-    @two_d_only("multiphase")
     def fluid_phases(self, n: int = 1, G: float = -1.0,
                      eos: str = "carnahan_starling",
                      T: float = 0.06, a: float = 1.0,
@@ -671,6 +670,11 @@ class SoftFlowSimulation:
             Equation of state: ``"exponential"`` or ``"carnahan_starling"``.
         T, a, b, R : float
             Carnahan-Starling parameters.
+
+        3D: the same model on D3Q19 or D3Q27 (the same coexistence densities
+        as on D2Q9, since the weights are isotropic to the same order).
+        Start the two phases with ``initial_density()``; a uniform start
+        only separates through round-off, as in 2D.
         """
         if n not in (1, 2):
             raise ValueError("Number of fluid phases must be 1 or 2")
@@ -1810,7 +1814,6 @@ class SoftFlowSimulation:
         self._checkpoint_config = {"interval": interval}
         return self
 
-    @two_d_only("multiphase")
     def enable_free_surface(
         self,
         rho_atm: float = 1.0,
@@ -1841,6 +1844,11 @@ class SoftFlowSimulation:
             dt = sqrt(g_lat × dx / g_SI)
             For g_lat = 1e-4:  dt ≈ 3.2 µs/ts,  Ma ≈ 0.17  ✓
         So use sim.gravity(gy=-1e-4) for a realistic dam-break demo.
+
+        3D: the same rule (gravity with ``apply_to="fluid"`` along any axis;
+        "up" is against it). Like the 2D method it wets by a pressure
+        threshold and is not mass-conserving: a wetted cell keeps the
+        populations streamed into it, which hold about rho_atm of mass.
         """
         self._free_surface_config = {
             "enabled": True,
@@ -1850,11 +1858,11 @@ class SoftFlowSimulation:
         }
         return self
 
-    @two_d_only("multiphase")
     def set_empty_region(
         self,
         x: tuple,
         y: tuple,
+        z: Optional[tuple] = None,
     ) -> "SoftFlowSimulation":
         """Mark a rectangular region as 'empty' (air side of the dam).
 
@@ -1867,11 +1875,34 @@ class SoftFlowSimulation:
         """
         if not hasattr(self, "_free_surface_config"):
             self.enable_free_surface()
-        self._free_surface_config["empty_regions"].append(
-            {"x0": int(x[0]), "x1": int(x[1]),
-             "y0": int(y[0]), "y1": int(y[1])}
-        )
+        if z is not None and self._dim != 3:
+            raise ValueError("set_empty_region(z=...) needs a 3D domain")
+        reg = {"x0": int(x[0]), "x1": int(x[1]), "y0": int(y[0]), "y1": int(y[1])}
+        if z is not None:
+            reg.update(z0=int(z[0]), z1=int(z[1]))
+        self._free_surface_config["empty_regions"].append(reg)
         return self
+
+    def initial_density(self, density) -> "SoftFlowSimulation":
+        """3D: the fluid's starting density, an array of shape (nz, ny, nx) on
+        the user's grid or a function ``density(x, y, z)`` of node coordinates
+        (NumPy arrays). For two phases, e.g. a droplet::
+
+            sim.initial_density(lambda x, y, z: 0.07 + 1.12 * (1 - np.tanh(
+                (np.sqrt((x - 24)**2 + (y - 24)**2 + (z - 24)**2) - 10) / 2)))
+        """
+        if self._dim != 3:
+            raise ValueError("initial_density() is for 3D domains")
+        self._initial_density3 = density
+        return self
+
+    def fluid_pressure(self) -> np.ndarray:
+        """3D: pressure rho/3, plus the Shan-Chen part G psi^2 / 6 with two
+        phases, shape (nz, ny, nx); zero in walls, solids and empty cells."""
+        self._ensure_ready()
+        if self._dim != 3:
+            return np.array(self._core.field().density()) / 3.0
+        return self._fluid3d._full(self._fluid3d.fl.pressure())
 
     def moving_wall(
         self,
@@ -3223,21 +3254,21 @@ class SoftFlowSimulation:
     # ══════════════════════════════════════════════════════════
 
     @property
-    @two_d_only("particles")
+    @two_d_only("engine2d")
     def field(self) -> _sc.LatticeField:
         """Access the fluid lattice field."""
         self._ensure_initialized()
         return self._core.field()
 
     @property
-    @two_d_only("particles")
+    @two_d_only("engine2d")
     def capsules(self) -> _sc.CapsuleSystem:
         """Access the capsule system."""
         self._ensure_initialized()
         return self._core.capsules()
 
     @property
-    @two_d_only("particles")
+    @two_d_only("engine2d")
     def lbm_solver(self) -> _sc.LBMSolver:
         """Access the LBM solver."""
         self._ensure_initialized()
@@ -3252,13 +3283,13 @@ class SoftFlowSimulation:
         return self._core.currentStep()
 
     @property
-    @two_d_only("particles")
+    @two_d_only("engine2d")
     def params(self) -> _sc.SimulationParams:
         """The simulation parameters struct."""
         return self._params
 
     @property
-    @two_d_only("particles")
+    @two_d_only("engine2d")
     def core(self) -> _sc.Simulation:
         """Direct access to the underlying C++ Simulation object."""
         self._ensure_initialized()
@@ -3623,7 +3654,6 @@ class SoftFlowSimulation:
             (self._quasi2d, "quasi2d()", "quasi2d"),
             (any(v.get("style", "morse") not in ("morse", "dem") for v in self._interactions.values()),
              "interaction() styles other than 'morse' and 'dem'", "contact"),
-            (self._fluid_phases > 1, "fluid_phases()", "multiphase"),
         ]
         for bad, name, feature in checks:
             if bad:

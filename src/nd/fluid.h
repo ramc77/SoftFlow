@@ -48,6 +48,21 @@ struct LBFluidParams {
     Real mrt_lambda = 3.0 / 16.0;
     Real mrt_s_bulk = 1.19;
     Real mrt_s_ghost = 1.4;
+    // Shan-Chen pseudopotential (single component, two phases; Shan & Chen
+    // 1993): F = -G psi(x) sum_q w_q psi(x + c_q) c_q, off when sc_G = 0.
+    // sc_eos 0: psi = rho0 (1 - exp(-rho / rho0)); 1: Carnahan-Starling
+    // (Yuan & Schaefer 2006), psi = sqrt(2 (p_CS - rho cs2) / (G cs2)).
+    // Walls, solid nodes and open planes take the local psi (neutral wetting).
+    Real sc_G = 0.0;
+    int sc_eos = 0;
+    Real sc_rho0 = 1.0;
+    Real sc_a = 1.0, sc_b = 4.0, sc_T = 0.06, sc_R = 1.0;
+    // Free surface (wet-dry cells, as the 2D FreeSurface): empty nodes are
+    // not collided and hold feq(fs_rho_atm, 0); one wets when a fluid
+    // neighbour's density exceeds fs_rho_atm (1 + fs_threshold), a fluid node
+    // with an empty node above it empties below fs_rho_atm (1 - 5 fs_threshold).
+    bool free_surface = false;
+    Real fs_rho_atm = 1.0, fs_threshold = 0.002;
 
     // Faces in order x-, x+, y-, y+, z-, z+. A periodic axis must be periodic on both faces.
     std::array<LBFace, 6> faces{LBFace::PERIODIC, LBFace::PERIODIC, LBFace::PERIODIC,
@@ -120,6 +135,13 @@ public:
     /// Velocity field, writable: an immersed-boundary step corrects it by f / (2 rho).
     std::vector<Real>& velocityRW(int axis) { return u_[axis]; }
     bool solidAt(Index n) const { return solid_[n] != 0; }
+    /// Free surface: mark empty nodes (size N, x fastest) before the first step.
+    void setEmptyMask(const std::vector<std::uint8_t>& mask);
+    bool emptyAt(Index n) const { return !empty_.empty() && empty_[n] != 0; }
+    const std::vector<std::uint8_t>& emptyMask() const { return empty_; }
+    std::int64_t totalWetted() const { return wetted_; }
+    /// Shan-Chen pressure p = rho cs2 + G cs2 psi^2 / 2 (zero at solid and empty nodes).
+    std::vector<Real> pressure() const;
     void run(std::int64_t steps) { for (std::int64_t s = 0; s < steps; ++s) step(); }
     std::int64_t currentStep() const { return step_; }
 
@@ -144,6 +166,9 @@ private:
     void stream();
     void openPlanes();
     void macroscopic();
+    void shanChenForces();
+    Real psi(Real rho) const;
+    void freeSurfaceStep();
     Real tauFromShear(Real gamma_dot) const;
     /// Total force density at node n: the body force plus the force field.
     /// Without a field this is the body force alone, the same bits as before.
@@ -157,6 +182,8 @@ private:
         }
         if (has_gravity_)
             for (int a = 0; a < 3; ++a) F[a] += rho * p_.gravity[a];
+        if (!scF_[0].empty())
+            for (int a = 0; a < 3; ++a) F[a] += scF_[a][static_cast<size_t>(n)];
     }
     void buildMRT();
 
@@ -172,6 +199,9 @@ private:
     std::vector<std::uint8_t> solid_;
     std::array<std::vector<Real>, 3> inlet_profile_;
     std::array<std::vector<Real>, 3> force_;   // per-node force density (empty: none)
+    std::array<std::vector<Real>, 3> scF_;     // Shan-Chen force (empty: off)
+    std::vector<std::uint8_t> empty_;          // free surface: 1 = empty node
+    std::int64_t wetted_ = 0;
     std::int64_t step_ = 0;
     bool has_gravity_ = false;
     Real inlet_scale_ = 1.0;

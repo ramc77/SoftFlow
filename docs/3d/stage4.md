@@ -43,12 +43,10 @@ sim.run(20000)
 | contact of rigid spheres (`interaction("particle-particle" / "particle-wall")`) | spheres against spheres and walls feel the same pressure law as membranes, integrated over the sphere's surface (for two spheres both ways, averaged; for a flat wall 2 pi R int_h^rc p(d) dd), with the dashpot and friction of the chosen law on the area within range and their torques; applied in the next velocity update |
 | `region(name, x, y, z)`, `generate(type, count, region, radius, method, seed, min_gap, packing, jitter, velocity, volume_fraction)` | particles placed in a box region without overlap: the spheres that enclose them stay `min_gap` apart (also across periodic faces and from particles placed earlier) and clear of walls and solid nodes; red cells and ellipsoids get uniformly random orientations; `volume_fraction` (a haematocrit) sets the count from the particle volume; `"random"` is random sequential addition, `"fill"` the sites of an FCC (`packing="hex"`) or cubic lattice; a warning says how many fit when fewer than asked |
 
-Still 2D only, each with a `NotAvailableIn3D` error, and on later stages of
-the 3D plan: scalar transport, multiphase, quasi-2D (a 2D mode by design),
-density-weighted gravity on the fluid, checkpoints, the data files of
-`data_output()`, MRT, the pressure inlet, and the 2D analysis and monitoring
-commands (`clog_monitor`, `groups`, `metrics`, `stability`, `warmup`,
-`fluid_fill`, `coupling`).
+The parts that were still 2D only after stage 4 (scalar transport,
+multiphase, gravity on the fluid, checkpoints, data files, MRT, the pressure
+inlet, and the monitoring commands) are in 3D since stage 5: see
+[stage5.md](stage5.md).
 
 ## Method
 
