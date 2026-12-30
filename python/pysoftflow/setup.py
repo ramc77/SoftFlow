@@ -682,10 +682,16 @@ class SoftFlowSimulation:
 
     def _particle_type_3d(self, name, is_rigid, density, shape, model, *, G_s=None, k_stretch=0.1,
                           C_skalak=10.0, C_yeoh=1.0 / 30.0, k_bend=0.0, k_area=0.0, k_perimeter=0.0,
-                          viscosity_ratio=1.0, aspect_ratio=1.0, mesh=None):
+                          viscosity_ratio=1.0, aspect_ratio=1.0, mesh=None, wlc_L_max_ratio=2.2,
+                          wlc_kBT_p=0.0, wlc_k_pow=0.0):
         if not is_rigid:
+            if model == "wlc" and (wlc_kBT_p or wlc_k_pow):
+                raise ValueError("in 3D the WLC-POW springs are calibrated edge by edge from G_s "
+                                 "(Fedosov et al. 2010); leave wlc_kBT_p and wlc_k_pow at 0 and set "
+                                 "G_s and wlc_L_max_ratio")
             return self._capsule_type_3d(name, density, shape, model, G_s, k_stretch, C_skalak, C_yeoh,
-                                         k_bend, k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh)
+                                         k_bend, k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh,
+                                         wlc_L_max_ratio)
         if mesh is not None:
             raise ValueError("mesh= is for deformable 3D capsules (is_rigid=False)")
         if shape not in ("circle", "sphere"):
@@ -698,13 +704,15 @@ class SoftFlowSimulation:
         return self
 
     def _capsule_type_3d(self, name, density, shape, model, G_s, k_stretch, C_skalak, C_yeoh, k_bend,
-                         k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh):
-        if model not in ("neo_hookean", "skalak", "yeoh"):
+                         k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh, wlc_L_max_ratio=2.2):
+        if model not in ("neo_hookean", "skalak", "yeoh", "wlc"):
             raise not_in_3d(f"particle_type({name!r}, model={model!r})", "membrane_law")
         if not viscosity_ratio > 0.0:
             raise ValueError("viscosity_ratio must be > 0")
         if not density > 0.0:
             raise ValueError("density must be > 0")
+        if model == "wlc" and not wlc_L_max_ratio > 1.0:
+            raise ValueError("wlc_L_max_ratio must be > 1")
         if shape not in ("circle", "sphere", "ellipse", "ellipsoid", "rbc", "biconcave"):
             raise ValueError(f"3D capsule shape {shape!r}: use 'sphere', 'ellipsoid', 'rbc' or mesh='file.obj'")
         Gs = float(k_stretch if G_s is None else G_s)
@@ -730,7 +738,8 @@ class SoftFlowSimulation:
             # dihedral bending: k_b = 2 kappa / sqrt(3) (Gompper & Kroll 1996)
             "kb": 2.0 * float(k_bend) / np.sqrt(3.0), "k_bend": float(k_bend),
             "kV": float(k_area), "kA": float(k_perimeter), "axes": axes,
-            "mesh": None if mesh is None else str(mesh)}
+            "mesh": None if mesh is None else str(mesh),
+            "x0": 1.0 / float(wlc_L_max_ratio)}
         self._particle_type_ids[name] = self._next_type_id
         self._next_type_id += 1
         return self
@@ -874,7 +883,9 @@ class SoftFlowSimulation:
                                           k_bend=k_bend,
                                           k_area=k_area, k_perimeter=k_perimeter,
                                           viscosity_ratio=viscosity_ratio,
-                                          aspect_ratio=aspect_ratio, mesh=mesh)
+                                          aspect_ratio=aspect_ratio, mesh=mesh,
+                                          wlc_L_max_ratio=wlc_L_max_ratio, wlc_kBT_p=wlc_kBT_p,
+                                          wlc_k_pow=wlc_k_pow)
         if mesh is not None:
             raise ValueError("particle_type(mesh=...) is for 3D capsules")
         if model == "yeoh":
@@ -1141,6 +1152,9 @@ class SoftFlowSimulation:
             the v1.1 law), ``static_friction_coeff`` (mu_s, default = mu),
             ``tangential_stiffness`` (k_t, default 2/7 of the normal
             stiffness) and ``tangential_damping``.
+            In 3D (stage 4) ``"dem"`` takes ``damping_normal``,
+            ``friction_coeff`` and ``tangential_damping`` per unit membrane
+            area (kinetic friction only); static friction is 2D only so far.
         """
         valid_pairs = ("particle-particle", "particle-wall", "particle-obstacle")
         if pair not in valid_pairs:
@@ -1326,13 +1340,13 @@ class SoftFlowSimulation:
         self._ensure_initialized()
         return dict(self._core.dimensionlessGroups())
 
-    @two_d_only("contact")
     def lubrication(
         self,
         enabled: bool = True,
-        h_threshold: float = 1.5,
+        h_threshold: Optional[float] = None,
         h_min: float = 0.1,
         obstacle_lubrication: bool = True,
+        xi_max: Optional[float] = None,
     ) -> "SoftFlowSimulation":
         """Enable lubrication corrections for close capsule interactions.
 
@@ -1347,18 +1361,35 @@ class SoftFlowSimulation:
         enabled : bool
             Enable lubrication corrections.
         h_threshold : float
-            Gap distance below which lubrication force is applied (lattice units).
+            Gap distance below which lubrication force is applied (lattice
+            units). Default 1.5 in 2D and 1.0 in 3D.
         h_min : float
             Minimum gap distance for regularization (prevents singularity).
         obstacle_lubrication : bool
             v1.2: also correct capsule-obstacle gaps (via the obstacle signed
             distance), e.g. in a constriction.
+        xi_max : float, optional
+            Cap on the capsule friction coefficient F / V for explicit
+            stability (3D only; default 20). 2D keeps its own cap.
+
+        In 3D (stage 4) the correction is the squeeze-film law of Nguyen &
+        Ladd (2002) for spheres and capsules, joined smoothly to the resolved
+        force at ``h_threshold``:
+        ``xi = 6 pi mu a_eff^2 (h_c - h)^2 / (h h_c^2)``, ``F = -xi V_n``,
+        with ``a_eff = a1 a2 / (a1 + a2)`` (``a`` against a wall; a capsule's
+        ``a`` is the radius of the sphere of its area). With the default
+        ``h_threshold=1`` a sphere approaching a wall keeps within 5% of
+        Brenner's exact drag (1961) at gaps from 0.03 to 0.75 radii. Spheres
+        get it implicitly (stable at any gap); capsules explicitly, capped at
+        ``xi_max``. Walls include solid obstacles. Sphere-capsule gaps are
+        not corrected yet. See docs/3d/stage4.md.
         """
         self._lubrication_config = {
             "enabled": enabled,
             "h_threshold": h_threshold,
             "h_min": h_min,
             "obstacle_lubrication": obstacle_lubrication,
+            "xi_max": xi_max,
         }
         return self
 
@@ -1386,7 +1417,6 @@ class SoftFlowSimulation:
                                       ibm_wall_renormalization=bool(ibm_wall_renormalization))
         return self
 
-    @two_d_only("contact")
     def adhesion(
         self,
         enabled: bool = True,
@@ -1423,6 +1453,12 @@ class SoftFlowSimulation:
         wall_k_off_slip: float = -1.0,
     ) -> "SoftFlowSimulation":
         """Enable cell adhesion model.
+
+        In 3D (stage 4): receptors on each capsule (``receptor_spacing``),
+        ligands on the wall faces of the box (``wall_adhesion``,
+        ``wall_receptor_spacing``), one bond per receptor and ligand, Bell or
+        catch-slip kinetics; per-type rules, obstacles and several bonds per
+        site are 2D only so far (docs/3d/stage4.md).
 
         **v1.2: surface densities.** Receptors sit every ``receptor_spacing``
         (arc length) on the rest membrane, ligands every
@@ -3264,10 +3300,15 @@ class SoftFlowSimulation:
         ad = self._core.advectionDiffusion()
         return np.asarray(ad.concentration(species))
 
-    @two_d_only("contact")
     def get_adhesion_bonds(self) -> list:
-        """Get list of active adhesion bonds."""
+        """Get list of active adhesion bonds.
+
+        3D: one dict per bond, ``{"capsule", "partner", "rest_length",
+        "force"}``, with ``partner`` the other capsule's index or ``-1`` for
+        a wall ligand and ``force`` the tension at the last step."""
         self._ensure_initialized()
+        if self._dim == 3:
+            return _dim3.adhesion_bonds(self._fluid3d)
         adh = self._core.adhesion()
         return adh.getBonds()
 
@@ -3345,7 +3386,8 @@ class SoftFlowSimulation:
 
         # Advanced physics
         if self._lubrication_config.get("enabled"):
-            lines.append(f"  Lubrication:  h_threshold={self._lubrication_config['h_threshold']}")
+            _h = self._lubrication_config.get("h_threshold")
+            lines.append(f"  Lubrication:  h_threshold={(1.0 if self._dim == 3 else 1.5) if _h is None else _h}")
         if self._adhesion_config.get("enabled"):
             lines.append(f"  Adhesion:     k_on={self._adhesion_config['k_on']}, "
                          f"k_off={self._adhesion_config['k_off']}")
@@ -3428,11 +3470,23 @@ class SoftFlowSimulation:
              "particle() or generate() set before domain(..., dim=3)", "particles"),
             (self._gravity != (0.0, 0.0), "gravity()", "gravity"),
             (self._quasi2d, "quasi2d()", "quasi2d"),
-            (self._lubrication_config or self._adhesion_config, "lubrication() / adhesion()", "contact"),
             (any(v.get("style", "morse") not in ("morse", "dem")
-                 or v.get("damping_normal", 0.0) or v.get("friction_coeff", 0.0)
+                 or v.get("friction_model", "kinetic") not in ("kinetic", None)
+                 or v.get("static_friction_coeff") is not None
                  for v in self._interactions.values()),
-             "interaction() with damping or friction", "contact"),
+             "interaction() with static friction", "contact"),
+            (self._adhesion_config.get("enabled") and any(
+                self._adhesion_config.get(k) for k in
+                ("adhesion_matrix", "pairs", "wall_types", "obstacle_adhesion", "adhesive_obstacles")),
+             "adhesion(adhesion_matrix / pairs / wall_types / obstacle_adhesion)", "adhesion"),
+            (self._adhesion_config.get("enabled") and (
+                self._adhesion_config.get("max_bonds_per_receptor", 1) != 1
+                or self._adhesion_config.get("max_bonds_per_ligand", 1) != 1),
+             "adhesion(max_bonds_per_receptor / max_bonds_per_ligand != 1)", "adhesion"),
+            (self._adhesion_config.get("enabled") and (
+                self._adhesion_config.get("wall_k_off_catch", -1.0) >= 0
+                or self._adhesion_config.get("wall_k_off_slip", -1.0) >= 0),
+             "adhesion(wall_k_off_catch / wall_k_off_slip)", "adhesion"),
             (self._scalar_config or self._scalar_sources, "scalar_transport()", "scalar"),
             (self._fluid_phases > 1, "fluid_phases()", "multiphase"),
             (self._clog_config, "clog_monitor()", "particles"),
@@ -3642,7 +3696,8 @@ class SoftFlowSimulation:
         lp = p.lubrication
         if self._lubrication_config.get("enabled"):
             lp.enabled = True
-            lp.h_threshold = self._lubrication_config.get("h_threshold", 1.5)
+            _h = self._lubrication_config.get("h_threshold")
+            lp.h_threshold = 1.5 if _h is None else _h
             lp.h_min = self._lubrication_config.get("h_min", 0.1)
             lp.obstacle_lubrication = self._lubrication_config.get("obstacle_lubrication", True)
         else:

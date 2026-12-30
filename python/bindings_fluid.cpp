@@ -2,6 +2,7 @@
 // one class per lattice. Arrays come back as NumPy arrays of shape
 // (nz, ny, nx), index [z, y, x]; nz = 1 for D2Q9. The front end is
 // pysoftflow.SoftFlowSimulation with domain(..., dim=3).
+#include <tuple>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/numpy.h>
@@ -107,14 +108,29 @@ void bindSpheres(py::module_& m, const char* name) {
         .def("setContact", &S::setContact, py::arg("params"))
         .def("contactForce", &S::contactForce, py::arg("i"))
         .def("setViscosityUpdateInterval", &S::setViscosityUpdateInterval, py::arg("k"))
-        .def("insideNodes", &S::insideNodes, py::arg("i"));
+        .def("insideNodes", &S::insideNodes, py::arg("i"))
+        .def("setLubrication", &S::setLubrication, py::arg("params"))
+        .def("setAdhesion", &S::setAdhesion, py::arg("params"))
+        .def("numBonds", [](const S& s, int i) { return s.adhesion() ? s.adhesion()->numBonds(i) : 0; }, py::arg("i"))
+        .def("bonds", [](const S& s) {
+            // (capsule, partner capsule or -1 for a wall ligand, rest length, tension)
+            std::vector<std::tuple<int, int, Real, Real>> out;
+            if (const auto* ad = s.adhesion())
+                for (const auto& b : ad->bonds()) {
+                    const int c = ad->receptors()[static_cast<size_t>(b.receptor)].capsule;
+                    const int d = b.partner_receptor >= 0 ? ad->receptors()[static_cast<size_t>(b.partner_receptor)].capsule : -1;
+                    out.emplace_back(c, d, b.rest_length, b.force);
+                }
+            return out;
+        });
 }
 
 void bindMembranes(py::module_& m) {
     py::enum_<MembraneLaw3D>(m, "MembraneLaw3D")
         .value("NEO_HOOKEAN", MembraneLaw3D::NEO_HOOKEAN)
         .value("SKALAK", MembraneLaw3D::SKALAK)
-        .value("YEOH", MembraneLaw3D::YEOH);
+        .value("YEOH", MembraneLaw3D::YEOH)
+        .value("SPRING_NETWORK", MembraneLaw3D::SPRING_NETWORK);
     py::class_<MembraneParams3D>(m, "MembraneParams3D")
         .def(py::init<>())
         .def_readwrite("law", &MembraneParams3D::law)
@@ -124,7 +140,9 @@ void bindMembranes(py::module_& m) {
         .def_readwrite("kA", &MembraneParams3D::kA)
         .def_readwrite("kV", &MembraneParams3D::kV)
         .def_readwrite("viscosity_ratio", &MembraneParams3D::viscosity_ratio)
-        .def_readwrite("density", &MembraneParams3D::density);
+        .def_readwrite("density", &MembraneParams3D::density)
+        .def_readwrite("x0", &MembraneParams3D::x0)
+        .def_readwrite("pow_m", &MembraneParams3D::pow_m);
     py::class_<ContactParams3D>(m, "ContactParams3D")
         .def(py::init<>())
         .def_readwrite("enabled", &ContactParams3D::enabled)
@@ -133,7 +151,41 @@ void bindMembranes(py::module_& m) {
         .def_readwrite("r_cut", &ContactParams3D::r_cut)
         .def_readwrite("power", &ContactParams3D::power)
         .def_readwrite("pairs", &ContactParams3D::pairs)
-        .def_readwrite("walls", &ContactParams3D::walls);
+        .def_readwrite("walls", &ContactParams3D::walls)
+        .def_readwrite("damping_normal", &ContactParams3D::damping_normal)
+        .def_readwrite("friction_coeff", &ContactParams3D::friction_coeff)
+        .def_readwrite("tangential_damping", &ContactParams3D::tangential_damping);
+    py::class_<LubricationParams3D>(m, "LubricationParams3D")
+        .def(py::init<>())
+        .def_readwrite("enabled", &LubricationParams3D::enabled)
+        .def_readwrite("h_c", &LubricationParams3D::h_c)
+        .def_readwrite("h_min", &LubricationParams3D::h_min)
+        .def_readwrite("xi_max", &LubricationParams3D::xi_max)
+        .def_readwrite("walls", &LubricationParams3D::walls);
+    m.def("brenner_factor", [](Real h_over_a) { return brennerFactor(h_over_a); }, py::arg("h_over_a"),
+          "Brenner (1961) drag factor F / (6 pi mu a U) for a sphere approaching a plane wall");
+    py::class_<AdhesionParams3D>(m, "AdhesionParams3D")
+        .def(py::init<>())
+        .def_readwrite("enabled", &AdhesionParams3D::enabled)
+        .def_readwrite("k_on", &AdhesionParams3D::k_on)
+        .def_readwrite("k_off", &AdhesionParams3D::k_off)
+        .def_readwrite("k_bond", &AdhesionParams3D::k_bond)
+        .def_readwrite("d_bond", &AdhesionParams3D::d_bond)
+        .def_readwrite("F_crit", &AdhesionParams3D::F_crit)
+        .def_readwrite("receptor_spacing", &AdhesionParams3D::receptor_spacing)
+        .def_readwrite("tension_only", &AdhesionParams3D::tension_only)
+        .def_readwrite("use_catch_slip", &AdhesionParams3D::use_catch_slip)
+        .def_readwrite("k_off_catch", &AdhesionParams3D::k_off_catch)
+        .def_readwrite("F_catch", &AdhesionParams3D::F_catch)
+        .def_readwrite("k_off_slip", &AdhesionParams3D::k_off_slip)
+        .def_readwrite("F_slip", &AdhesionParams3D::F_slip)
+        .def_readwrite("cell_cell", &AdhesionParams3D::cell_cell)
+        .def_readwrite("wall_adhesion", &AdhesionParams3D::wall_adhesion)
+        .def_readwrite("wall_k_on", &AdhesionParams3D::wall_k_on)
+        .def_readwrite("wall_k_off", &AdhesionParams3D::wall_k_off)
+        .def_readwrite("wall_k_bond", &AdhesionParams3D::wall_k_bond)
+        .def_readwrite("wall_ligand_spacing", &AdhesionParams3D::wall_ligand_spacing)
+        .def_readwrite("seed", &AdhesionParams3D::seed);
     m.def("contact_pressure", &contactPressure, py::arg("d"), py::arg("params"));
     py::class_<TriMesh>(m, "TriMesh")
         .def(py::init<>())
@@ -231,7 +283,8 @@ void bind_lbfluid(py::module_& m) {
         .def_readwrite("external_force", &RigidSphere::external_force)
         .def_readwrite("external_torque", &RigidSphere::external_torque)
         .def_readonly("force", &RigidSphere::force)
-        .def_readonly("torque", &RigidSphere::torque);
+        .def_readonly("torque", &RigidSphere::torque)
+        .def_readonly("lubrication_force", &RigidSphere::lubrication_force);
     m.def("peskin4", &peskin4, py::arg("r"));
     m.def("default_retraction", &defaultRetraction, py::arg("radius"));
     bindFluid<D2Q9Lattice>(m, "LBFluid_D2Q9");

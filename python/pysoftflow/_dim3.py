@@ -37,12 +37,18 @@ _STAGES = {
                  "one by one with particle(); random insertion at a set haematocrit comes "
                  "in stage 7 of the SoftFlow 3D plan",
     "capsules": "3D capsules take shape='sphere', 'ellipsoid' or 'rbc', or particle_type(mesh='file.obj')",
-    "membrane_law": "3D capsules have the neo-Hookean, Skalak and Yeoh laws: use "
-                    "model='neo_hookean', 'skalak' or 'yeoh' (Hookean springs and the WLC "
-                    "spring network are 2D only; a 3D red cell is shape='rbc' with model='skalak')",
-    "contact": "3D contact is a conservative repulsion so far (interaction(style='morse') with "
-               "epsilon, sigma, r_cut, power); damping, friction, lubrication and adhesion bonds "
-               "are not in 3D yet (after stage 4 of the SoftFlow 3D plan)",
+    "membrane_law": "3D capsules have the neo-Hookean, Skalak and Yeoh laws and the WLC-POW "
+                    "spring network: use model='neo_hookean', 'skalak', 'yeoh' or 'wlc' (linear "
+                    "Hookean springs are 2D only; a 3D red cell is shape='rbc' with model='skalak', "
+                    "'yeoh' or 'wlc')",
+    "contact": "3D contact has the repulsion, a normal dashpot and kinetic Coulomb friction "
+               "(interaction(style='dem', damping_normal=..., friction_coeff=...)); static "
+               "friction with contact history (friction_model='cundall_strack', "
+               "static_friction_coeff) is 2D only so far",
+    "adhesion": "3D adhesion bonds go between capsules and to ligands on the wall faces of the "
+                "box, one bond per receptor, with Bell or catch-slip kinetics; per-type rules "
+                "(adhesion_matrix, pairs, wall_types), ligands on obstacles, several bonds per "
+                "receptor and the separate wall catch-slip rates are 2D only so far",
     "ibm": "the 3D immersed boundary arrives with rigid spheres in stage 2 of the SoftFlow 3D plan",
     "scalar": "3D scalar transport (D3Q7) is planned after stage 4 of the SoftFlow 3D plan",
     "multiphase": "Shan-Chen multiphase and free surface are not ported to 3D yet "
@@ -439,6 +445,8 @@ def build(sim):
             s.fixed = spec["fixed"]
             view.order.append(("s", sus.addSphere(s)))
         sus.setContact(contact_params(sc, sim._interactions))
+        sus.setLubrication(lubrication_params(sc, sim._lubrication_config))
+        sus.setAdhesion(adhesion_params(sc, sim._adhesion_config, getattr(sim, "_seed", None)))
         if sim._viscosity_contrast_config.get("enabled"):
             sus.setViscosityUpdateInterval(int(sim._viscosity_contrast_config.get("update_interval", 10)))
         view.spheres = sus
@@ -473,7 +481,8 @@ def capsule_mesh(sc, t, spec, off):
 def membrane_params(sc, t, viscosity_contrast=False):
     p = sc.MembraneParams3D()
     p.law = {"neo_hookean": sc.MembraneLaw3D.NEO_HOOKEAN, "skalak": sc.MembraneLaw3D.SKALAK,
-             "yeoh": sc.MembraneLaw3D.YEOH}[t["law"]]
+             "yeoh": sc.MembraneLaw3D.YEOH, "wlc": sc.MembraneLaw3D.SPRING_NETWORK}[t["law"]]
+    p.x0 = t.get("x0", 1.0 / 2.2)
     p.Gs, p.C, p.kb, p.kA, p.kV = t["Gs"], t["C"], t["kb"], t["kA"], t["kV"]
     p.viscosity_ratio = t["viscosity_ratio"] if viscosity_contrast else 1.0   # as in 2D
     p.density = t["density"]
@@ -493,7 +502,65 @@ def contact_params(sc, interactions):
     c.sigma = float(pp.get("sigma", 1.0))
     c.r_cut = float(pp.get("r_cut", 1.5))
     c.power = int(pp.get("power", 4))
+    if pp.get("style", "morse") == "dem":
+        # per unit membrane area in 3D (the 2D values are per node)
+        c.damping_normal = float(pp.get("damping_normal", 0.0))
+        c.friction_coeff = float(pp.get("friction_coeff", 0.0))
+        c.tangential_damping = float(pp.get("tangential_damping", 1.0))
     return c
+
+
+def lubrication_params(sc, cfg):
+    lp = sc.LubricationParams3D()
+    if not cfg.get("enabled"):
+        return lp
+    lp.enabled = True
+    if cfg.get("h_threshold") is not None:
+        lp.h_c = float(cfg["h_threshold"])
+    lp.h_min = float(cfg.get("h_min", 0.1))
+    if cfg.get("xi_max") is not None:
+        lp.xi_max = float(cfg["xi_max"])
+    if not lp.h_c > lp.h_min > 0.0:
+        raise ValueError("lubrication needs h_threshold > h_min > 0")
+    return lp
+
+
+def adhesion_params(sc, cfg, seed):
+    a = sc.AdhesionParams3D()
+    if not cfg.get("enabled"):
+        return a
+    a.enabled = True
+    for k in ("k_on", "k_off", "k_bond", "d_bond", "F_crit", "receptor_spacing", "k_off_catch", "F_catch",
+              "k_off_slip", "F_slip", "wall_k_on", "wall_k_off", "wall_k_bond"):
+        if cfg.get(k) is not None:
+            setattr(a, k, float(cfg[k]))
+    a.wall_ligand_spacing = float(cfg.get("wall_receptor_spacing", 2.0))
+    a.tension_only = bool(cfg.get("tension_only", True))
+    a.wall_adhesion = bool(cfg.get("wall_adhesion", False))
+    bm = cfg.get("bond_model", "bell")
+    if bm not in ("bell", "catch_slip"):
+        raise ValueError("bond_model must be 'bell' or 'catch_slip'")
+    a.use_catch_slip = bm == "catch_slip"
+    if seed is not None:
+        a.seed = int(seed)
+    for k in ("receptor_spacing", "wall_ligand_spacing", "d_bond", "F_crit"):
+        if not getattr(a, k) > 0.0:
+            raise ValueError(f"adhesion {k} must be > 0")
+    return a
+
+
+def adhesion_bonds(view):
+    sus = view.spheres
+    if sus is None:
+        return []
+    cap_index = {}   # suspension capsule index -> the user's capsule order
+    k = 0
+    for kind, i in view.order:
+        if kind == "c":
+            cap_index[i] = k
+            k += 1
+    return [{"capsule": cap_index.get(c, c), "partner": -1 if d < 0 else cap_index.get(d, d),
+             "rest_length": L0, "force": T} for c, d, L0, T in sus.bonds()]
 
 
 def write_outputs(sim, step: int) -> None:

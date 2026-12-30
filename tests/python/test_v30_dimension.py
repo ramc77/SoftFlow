@@ -166,7 +166,6 @@ def test_write_vtk_round_trip(tmp_path):
 @pytest.mark.parametrize("call", [
     lambda s: s.particle_type("cap"),                    # Hookean springs: 2D only
     lambda s: s.quasi2d(gap=4.0),
-    lambda s: s.lubrication(),
     lambda s: s.scalar_transport(),
     lambda s: s.gravity(0.0, -1e-6),
     lambda s: s.data_output(),
@@ -274,9 +273,9 @@ def test_simulation_facade_spheres():
 
 def test_capsule_options_not_in_3d_name_the_stage():
     s = SoftFlowSimulation().domain(16, 16, 16, dim=3)
-    for kw in ({"model": "wlc"}, {"model": "hookean"}):
-        with pytest.raises(NotAvailableIn3D, match="2D only"):
-            s.particle_type("cap", **kw)
+    with pytest.raises(NotAvailableIn3D, match="2D only"):
+        s.particle_type("cap", model="hookean")
+    s.particle_type("net", model="wlc", G_s=0.01)   # the WLC-POW network is 3D too since stage 4
     with pytest.raises(NotAvailableIn3D):
         s.gravity(0, -1e-6)                       # gravity on the fluid: not yet in 3D
     s.particle_type("cap", model="neo_hookean", G_s=0.01)
@@ -420,9 +419,92 @@ def test_heavy_capsule_settles_and_rests_on_the_wall_with_contact():
 
 
 def test_3d_contact_options():
+    # stage 4: dashpot, kinetic friction, lubrication and adhesion run in 3D
     s = SoftFlowSimulation().domain(16, 16, 16, dim=3).fluid(tau=1.0)
-    s.interaction("particle-particle", style="dem", damping_normal=0.1)
-    with pytest.raises(NotAvailableIn3D, match="damping"):
+    s.interaction("particle-particle", style="dem", damping_normal=0.1, friction_coeff=0.3)
+    s.lubrication().adhesion(wall_adhesion=True)
+    s.initialize()
+    # what stays 2D only says so
+    s = SoftFlowSimulation().domain(16, 16, 16, dim=3).fluid(tau=1.0)
+    s.interaction("particle-particle", style="dem", friction_coeff=0.3, friction_model="cundall_strack")
+    with pytest.raises(NotAvailableIn3D, match="static friction"):
         s.initialize()
-    with pytest.raises(NotAvailableIn3D):
-        SoftFlowSimulation().domain(16, 16, 16, dim=3).lubrication()
+    s = SoftFlowSimulation().domain(16, 16, 16, dim=3).fluid(tau=1.0)
+    s.adhesion(obstacle_adhesion=True)
+    with pytest.raises(NotAvailableIn3D, match="obstacle"):
+        s.initialize()
+    s = SoftFlowSimulation().domain(16, 16, 16, dim=3).fluid(tau=1.0)
+    s.adhesion(max_bonds_per_receptor=2)
+    with pytest.raises(NotAvailableIn3D, match="max_bonds"):
+        s.initialize()
+    with pytest.raises(ValueError, match="calibrated"):
+        SoftFlowSimulation().domain(16, 16, 16, dim=3).particle_type("c", model="wlc", wlc_kBT_p=0.1)
+
+
+def test_wlc_spring_network_capsule_in_3d():
+    # model="wlc" is the WLC-POW network in 3D; at small strain it deforms like a
+    # neo-Hookean capsule of the same G_s (the network's K = 2 G_s matches the
+    # neo-Hookean small-strain area modulus)
+    D = {}
+    for model in ("wlc", "neo_hookean"):
+        s = SoftFlowSimulation().domain(24, 24, 24, dim=3)
+        s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+        s.moving_wall(0.02, -0.02)
+        s.particle_type("c", model=model, G_s=0.01)
+        s.particle("c", center=(11.5, 11.5, 11.5), radius=4)
+        s.run(1500)
+        D[model] = s.capsule_deformation()[0, 0]
+    assert 0.0 < D["wlc"]
+    assert D["wlc"] == pytest.approx(D["neo_hookean"], rel=0.1)
+
+
+def test_sphere_lubrication_against_a_wall_in_3d():
+    # a fixed sphere driven toward a wall: the corrected drag near contact
+    # stays close to Brenner's exact value, the lattice alone falls short
+    def drag(lub):
+        s = SoftFlowSimulation().domain(24, 24, 24, dim=3)
+        s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+        s.particle_type("ball", is_rigid=True)
+        s.particle("ball", center=(11.5, 0.5 + 4.0 + 0.6, 11.5), radius=4, velocity=(0.0, -1e-4, 0.0), fixed=True)
+        if lub:
+            s.lubrication()
+        s.run(3000)
+        return s
+    s1, s0 = drag(True), drag(False)
+    import softflow_core as sc
+    mu = 1.0 / 6.0
+    sp1 = s1._fluid3d.spheres.sphere(0)
+    sp0 = s0._fluid3d.spheres.sphere(0)
+    h = sp1.center[1] + 0.5 - 4.0
+    F1 = (sp1.force[1] + sp1.lubrication_force[1]) / (6 * np.pi * mu * 4.0 * 1e-4)
+    F0 = sp0.force[1] / (6 * np.pi * mu * 4.0 * 1e-4)
+    B = sc.brenner_factor(h / 4.0)
+    assert sp0.lubrication_force[1] == 0.0
+    assert sp1.lubrication_force[1] > 0.0
+    assert abs(F1 / B - 1.0) < abs(F0 / B - 1.0)
+    assert F1 / B == pytest.approx(1.0, abs=0.12)
+
+
+def test_capsule_adheres_to_a_wall_in_3d():
+    # a heavy capsule settles; with wall ligands it forms bonds that hold it
+    # back in shear, without them it slides
+    vx = {}
+    for adh in (True, False):
+        s = SoftFlowSimulation().domain(24, 20, 20, dim=3)
+        s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+        s.particle_type("cell", model="neo_hookean", G_s=0.02, density=2.0)
+        s.particle("cell", center=(11.5, 5.6, 9.5), radius=4)
+        s.gravity(0.0, -2e-5, apply_to="particles")
+        s.interaction("particle-wall", epsilon=1e-3, r_cut=1.5)
+        if adh:
+            s.adhesion(wall_adhesion=True, wall_k_on=0.05, wall_k_off=1e-4, wall_k_bond=0.2, d_bond=2.0,
+                       F_crit=0.05, receptor_spacing=0.7, wall_receptor_spacing=0.7, k_on=0.0)
+        s.moving_wall(0.01, 0.0)
+        s.run(2500)
+        if adh:
+            bonds = s.get_adhesion_bonds()
+            assert len(bonds) > 20
+            assert all(b["partner"] == -1 and b["capsule"] == 0 for b in bonds)
+        vx[adh] = s.particle_velocities()[0, 0]
+    assert vx[False] > 0.0
+    assert vx[True] < 0.35 * vx[False]

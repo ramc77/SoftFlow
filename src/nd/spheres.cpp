@@ -248,6 +248,9 @@ void SphereSuspension<L>::moveSpheres() {
         sp.inner_angular = J;
         sp.force_prev = sp.force;
         sp.torque_prev = sp.torque;
+    }
+    sphereLubrication();   // implicit squeeze films (no-op when off)
+    for (auto& sp : spheres_) {
         for (int a = 0; a < 3; ++a) {
             sp.center[a] += sp.velocity[a];
             if (periodic_[a]) {
@@ -274,7 +277,25 @@ template <class L>
 int SphereSuspension<L>::addCapsule(const TriMesh& mesh, const MembraneParams3D& p) {
     if (fluid_.grid().n[2] == 1) throw std::invalid_argument("addCapsule: capsules need a 3D lattice");
     capsules_.emplace_back(mesh, p);
+    cap_vel_.emplace_back(mesh.x.size(), V3{0, 0, 0});
+    if (adh_) adh_->addMembrane(static_cast<int>(capsules_.size()) - 1, capsules_.back());
     return static_cast<int>(capsules_.size()) - 1;
+}
+
+template <class L>
+void SphereSuspension<L>::setAdhesion(const AdhesionParams3D& a) {
+    adh_.reset();
+    if (!a.enabled) return;
+    adh_ = std::make_unique<Adhesion3D>(a);
+    for (size_t i = 0; i < capsules_.size(); ++i) adh_->addMembrane(static_cast<int>(i), capsules_[i]);
+    const auto& g = fluid_.grid();
+    std::array<bool, 6> w{};
+    std::array<V3, 6> wv{};
+    for (int k = 0; k < 6; ++k) {
+        w[static_cast<size_t>(k)] = fluid_.params().faces[static_cast<size_t>(k)] == LBFace::WALL;
+        wv[static_cast<size_t>(k)] = fluid_.params().wall_velocity[static_cast<size_t>(k)];
+    }
+    adh_->setWalls({g.n[0], g.n[1], g.n[2]}, w, wv);
 }
 
 template <class L>
@@ -383,6 +404,10 @@ void SphereSuspension<L>::capsuleForces(std::vector<std::vector<V3>>& F) {
     const size_t nc = capsules_.size();
     F.resize(nc);
     for (size_t i = 0; i < nc; ++i) capsules_[i].forces(F[i]);
+    if (adh_) {
+        const auto& g = fluid_.grid();
+        adh_->step(capsules_, F, {g.n[0], g.n[1], g.n[2]}, {periodic_[0], periodic_[1], periodic_[2]});
+    }
     // buoyancy of heavy (or light) capsules, spread by area
     if (p_.gravity[0] != 0.0 || p_.gravity[1] != 0.0 || p_.gravity[2] != 0.0)
         for (size_t i = 0; i < nc; ++i) {
@@ -396,6 +421,7 @@ void SphereSuspension<L>::capsuleForces(std::vector<std::vector<V3>>& F) {
                 for (int a = 0; a < 3; ++a) F[i][v][static_cast<size_t>(a)] += W * p_.gravity[static_cast<size_t>(a)] * A[v] / At;
         }
     contact_force_.assign(nc, V3{0, 0, 0});
+    capsuleLubrication(F);
     if (!contact_.enabled) return;
     const auto& g = fluid_.grid();
     std::vector<V3> cen(nc);
@@ -408,26 +434,118 @@ void SphereSuspension<L>::capsuleForces(std::vector<std::vector<V3>>& F) {
                     const Real Lx = static_cast<Real>(g.n[a]);
                     shift[static_cast<size_t>(a)] = Lx * std::round((cen[i][static_cast<size_t>(a)] - cen[j][static_cast<size_t>(a)]) / Lx);
                 }
-            const V3 f = membraneContact(capsules_[i], capsules_[j], shift, contact_, F[i], F[j]);
+            const V3 f = membraneContact(capsules_[i], capsules_[j], shift, contact_, F[i], F[j], &cap_vel_[i],
+                                         &cap_vel_[j]);
             for (int a = 0; a < 3; ++a) {
                 contact_force_[i][static_cast<size_t>(a)] += f[static_cast<size_t>(a)];
                 contact_force_[j][static_cast<size_t>(a)] -= f[static_cast<size_t>(a)];
             }
         }
     if (contact_.walls) {
-        if (!walls_) {
-            std::array<bool, 6> w{};
-            const auto& faces = fluid_.params().faces;
-            for (int k = 0; k < 6; ++k) w[static_cast<size_t>(k)] = faces[static_cast<size_t>(k)] == LBFace::WALL;
-            walls_ = std::make_unique<WallDistance>(
-                std::array<Index, 3>{g.n[0], g.n[1], g.n[2]}, w,
-                [this](Index x, Index y, Index z) { return fluid_.isSolid(x, y, z); });
-        }
         for (size_t i = 0; i < nc; ++i) {
-            const V3 f = wallContact(capsules_[i], *walls_, contact_, F[i]);
+            const V3 f = wallContact(capsules_[i], walls(), contact_, F[i], &cap_vel_[i]);
             for (int a = 0; a < 3; ++a) contact_force_[i][static_cast<size_t>(a)] += f[static_cast<size_t>(a)];
         }
     }
+}
+
+template <class L>
+void SphereSuspension<L>::capsuleLubrication(std::vector<std::vector<V3>>& F) {
+    if (!lub_.enabled) return;
+    const size_t nc = capsules_.size();
+    const auto& g = fluid_.grid();
+    const Real mu = fluid_.params().rho0 * (fluid_.params().tau - 0.5) / 3.0;
+    std::vector<Real> a(nc);
+    std::vector<V3> cen(nc);
+    for (size_t i = 0; i < nc; ++i) {
+        a[i] = std::sqrt(capsules_[i].area() / (4.0 * PI));
+        cen[i] = capsules_[i].centroid();
+    }
+    for (size_t i = 0; i < nc; ++i)
+        for (size_t j = i + 1; j < nc; ++j) {
+            V3 shift{0, 0, 0};
+            for (int k = 0; k < 3; ++k)
+                if (periodic_[k] && g.n[k] > 1) {
+                    const Real Lx = static_cast<Real>(g.n[k]);
+                    shift[static_cast<size_t>(k)] = Lx * std::round((cen[i][static_cast<size_t>(k)] - cen[j][static_cast<size_t>(k)]) / Lx);
+                }
+            membraneLubrication(capsules_[i], capsules_[j], shift, a[i] * a[j] / (a[i] + a[j]), mu, lub_, F[i], F[j],
+                                cap_vel_[i], cap_vel_[j]);
+        }
+    if (lub_.walls)
+        for (size_t i = 0; i < nc; ++i) wallLubrication(capsules_[i], walls(), a[i], mu, lub_, F[i], cap_vel_[i]);
+}
+
+template <class L>
+WallDistance& SphereSuspension<L>::walls() {
+    if (!walls_) {
+        const auto& g = fluid_.grid();
+        std::array<bool, 6> w{};
+        const auto& faces = fluid_.params().faces;
+        for (int k = 0; k < 6; ++k) w[static_cast<size_t>(k)] = faces[static_cast<size_t>(k)] == LBFace::WALL;
+        std::array<V3, 6> wv{};
+        for (int k = 0; k < 6; ++k) wv[static_cast<size_t>(k)] = fluid_.params().wall_velocity[static_cast<size_t>(k)];
+        walls_ = std::make_unique<WallDistance>(
+            std::array<Index, 3>{g.n[0], g.n[1], g.n[2]}, w,
+            [this](Index x, Index y, Index z) { return fluid_.isSolid(x, y, z); }, wv);
+    }
+    return *walls_;
+}
+
+template <class L>
+void SphereSuspension<L>::sphereLubrication() {
+    // Implicit squeeze-film friction on the normal relative velocity, after the
+    // explicit update: v_rel' = v_rel / (1 + xi (1/m1 + 1/m2)); the impulse it
+    // takes is the lubrication force. A fixed sphere has infinite mass.
+    for (auto& sp : spheres_) sp.lubrication_force = {0.0, 0.0, 0.0};
+    if (!lub_.enabled) return;
+    const Real mu = fluid_.params().rho0 * (fluid_.params().tau - 0.5) / 3.0;
+    const auto& g = fluid_.grid();
+    auto invMass = [](const RigidSphere& s) {
+        return s.fixed ? 0.0 : 1.0 / (s.density * 4.0 / 3.0 * PI * s.radius * s.radius * s.radius);
+    };
+    auto apply = [&](RigidSphere& s1, RigidSphere* s2, const V3& n, Real xi, const V3& v2) {
+        // n points from body 2 to body 1
+        const Real i1 = invMass(s1), i2 = s2 ? invMass(*s2) : 0.0;
+        const Real vrel = (s1.velocity[0] - v2[0]) * n[0] + (s1.velocity[1] - v2[1]) * n[1] + (s1.velocity[2] - v2[2]) * n[2];
+        Real J;   // impulse along n on body 1
+        if (i1 + i2 > 0.0) {
+            const Real vnew = vrel / (1.0 + xi * (i1 + i2));
+            J = -(vrel - vnew) / (i1 + i2);
+        } else {
+            J = -xi * vrel;   // both fixed: the force they would feel
+        }
+        for (int a = 0; a < 3; ++a) {
+            s1.velocity[static_cast<size_t>(a)] += J * i1 * n[static_cast<size_t>(a)];
+            s1.lubrication_force[static_cast<size_t>(a)] += J * n[static_cast<size_t>(a)];
+            if (s2) {
+                s2->velocity[static_cast<size_t>(a)] -= J * i2 * n[static_cast<size_t>(a)];
+                s2->lubrication_force[static_cast<size_t>(a)] -= J * n[static_cast<size_t>(a)];
+            }
+        }
+    };
+    for (size_t i = 0; i < spheres_.size(); ++i)
+        for (size_t j = i + 1; j < spheres_.size(); ++j) {
+            V3 d;
+            for (int a = 0; a < 3; ++a) {
+                d[static_cast<size_t>(a)] = spheres_[i].center[static_cast<size_t>(a)] - spheres_[j].center[static_cast<size_t>(a)];
+                if (periodic_[a] && g.n[a] > 1) {
+                    const Real Lx = static_cast<Real>(g.n[a]);
+                    d[static_cast<size_t>(a)] -= Lx * std::round(d[static_cast<size_t>(a)] / Lx);
+                }
+            }
+            const Real r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            const Real a1 = spheres_[i].radius, a2 = spheres_[j].radius;
+            const Real xi = lubricationCoefficient(a1 * a2 / (a1 + a2), r - a1 - a2, mu, lub_);
+            if (xi > 0.0) apply(spheres_[i], &spheres_[j], {d[0] / r, d[1] / r, d[2] / r}, xi, spheres_[j].velocity);
+        }
+    if (lub_.walls)
+        for (auto& sp : spheres_) {
+            V3 n, vw;
+            const Real d = walls().distance(sp.center, n, &vw);
+            const Real xi = lubricationCoefficient(sp.radius, d - sp.radius, mu, lub_);
+            if (xi > 0.0) apply(sp, nullptr, n, xi, vw);
+        }
 }
 
 template <class L>
@@ -442,6 +560,7 @@ void SphereSuspension<L>::moveCapsules() {
         for (Index v = 0; v < nv; ++v) u[static_cast<size_t>(v)] = interpolateVelocity(x[static_cast<size_t>(v)]);
         for (size_t v = 0; v < x.size(); ++v)
             for (int a = 0; a < 3; ++a) x[v][static_cast<size_t>(a)] += u[v][static_cast<size_t>(a)];
+        cap_vel_[static_cast<size_t>(&c - capsules_.data())] = std::move(u);
     }
 }
 

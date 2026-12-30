@@ -436,13 +436,19 @@ class Simulation:
 
     # -- Optional physics modules --
 
-    @two_d_only("contact")
     def enable_lubrication(
         self,
-        h_threshold: float = 1.5,
+        h_threshold: Optional[float] = None,
         h_min: float = 0.1,
     ) -> "Simulation":
-        """Enable lubrication corrections for close capsule interactions."""
+        """Enable lubrication corrections for close capsule interactions
+        (``h_threshold`` default 1.5 in 2D, 1.0 in 3D; see
+        ``SoftFlowSimulation.lubrication``)."""
+        if self.dim == 3:
+            self._s3.lubrication(enabled=True, h_threshold=h_threshold, h_min=h_min)
+            return self
+        if h_threshold is None:
+            h_threshold = 1.5
         lp = self._params.lubrication
         lp.enabled = True
         lp.h_threshold = h_threshold
@@ -450,7 +456,6 @@ class Simulation:
         self._params.lubrication = lp
         return self
 
-    @two_d_only("contact")
     def enable_adhesion(
         self,
         k_on: float = 0.001,
@@ -479,7 +484,20 @@ class Simulation:
         Without ``adhesion_matrix`` every capsule type may bond with every
         type (v1.1 silently formed no capsule-capsule bonds here).
         ``max_bonds_per_node`` is ignored since v1.2.
+
+        3D (stage 4): receptors on each capsule and ligands on the wall faces
+        of the box, Bell kinetics; ``obstacles``, ``adhesion_matrix`` and more
+        than one bond per receptor are 2D only so far.
         """
+        if self.dim == 3:
+            self._s3.adhesion(enabled=True, k_on=k_on, k_off=k_off, k_bond=k_bond, d_bond=d_bond,
+                              F_crit=F_crit, receptor_spacing=receptor_spacing,
+                              max_bonds_per_receptor=max_bonds_per_receptor, tension_only=tension_only,
+                              wall_adhesion=wall, wall_k_on=k_on if wall_k_on is None else wall_k_on,
+                              wall_k_off=k_off if wall_k_off is None else wall_k_off,
+                              wall_receptor_spacing=wall_ligand_spacing, obstacle_adhesion=obstacles,
+                              adhesion_matrix=adhesion_matrix)
+            return self
         ap = self._params.adhesion
         ap.enabled = True
         ap.k_on = k_on
@@ -501,7 +519,6 @@ class Simulation:
         self._params.adhesion = ap
         return self
 
-    @two_d_only("contact")
     def set_contact(
         self,
         friction: float = 0.0,
@@ -517,7 +534,25 @@ class Simulation:
         ``model="cundall_strack"`` (default) gives static friction through a
         tangential spring with contact history; ``"kinetic"`` is the v1.1
         sliding-only law.
+
+        3D (stage 4): ``model="kinetic"`` only, per unit membrane area, for
+        capsule pairs and capsule-wall contact (see docs/3d/stage4.md).
         """
+        if self.dim == 3:
+            if model != "kinetic" or static_friction is not None or tangential_stiffness is not None:
+                raise not_in_3d("set_contact(model='cundall_strack' / static_friction / "
+                                "tangential_stiffness)", "contact")
+            kw = dict(damping_normal=damping_normal, friction_coeff=friction)
+            if epsilon is not None:
+                kw["epsilon"] = epsilon
+            if r_cut is not None:
+                kw["r_cut"] = r_cut
+            for pair in ("particle-particle", "particle-wall"):
+                old = dict(self._s3._interactions.get(pair, {}))
+                old.pop("style", None)
+                old.update(kw)
+                self._s3.interaction(pair, style="dem", **old)
+            return self
         rp = self._params.repulsion
         rp.friction_coeff = friction
         rp.static_friction_coeff = -1.0 if static_friction is None else static_friction
@@ -703,9 +738,9 @@ class Simulation:
     def add_capsule(self, center, radius: float, *, model: str = "neo_hookean", G_s: float = 0.01,
                     C_skalak: float = 1.0, k_bend: float = 0.0, k_area: float = 0.0,
                     k_perimeter: float = 0.0, shape: str = "sphere", aspect_ratio=1.0,
-                    mesh=None, num_nodes=None) -> "Simulation":
-        """3D: a deformable capsule, a triangulated membrane (neo-Hookean or
-        Skalak) coupled to the fluid by the immersed boundary. ``k_bend`` is
+                    mesh=None, num_nodes=None, wlc_L_max_ratio: float = 2.2) -> "Simulation":
+        """3D: a deformable capsule, a triangulated membrane (neo-Hookean,
+        Skalak, Yeoh, or the WLC-POW spring network with ``model="wlc"``) coupled to the fluid by the immersed boundary. ``k_bend`` is
         the bending modulus, ``k_area`` holds the enclosed volume and
         ``k_perimeter`` the surface area (the 3D counterparts of the 2D
         area and perimeter). See ``SoftFlowSimulation.particle_type``. In 2D
@@ -713,13 +748,13 @@ class Simulation:
         if self.dim != 3:
             raise ValueError("add_capsule() is for 3D; in 2D use add_single_capsule()")
         key = (model, float(G_s), float(C_skalak), float(k_bend), float(k_area), float(k_perimeter),
-               shape, repr(aspect_ratio), mesh)
+               shape, repr(aspect_ratio), mesh, float(wlc_L_max_ratio))
         name = self._capsule_types.get(key)
         if name is None:
             name = f"_capsule{len(self._capsule_types)}"
             self._s3.particle_type(name, model=model, G_s=G_s, C_skalak=C_skalak, k_bend=k_bend,
                                    k_area=k_area, k_perimeter=k_perimeter, shape=shape,
-                                   aspect_ratio=aspect_ratio, mesh=mesh)
+                                   aspect_ratio=aspect_ratio, mesh=mesh, wlc_L_max_ratio=wlc_L_max_ratio)
             self._capsule_types[key] = name
         self._s3.particle(name, center=center, radius=radius, num_nodes=num_nodes)
         return self

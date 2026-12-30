@@ -44,6 +44,7 @@
 #include "fluid.h"
 #include "membrane3d.h"
 #include "contact3d.h"
+#include "adhesion3d.h"
 
 #include <memory>
 
@@ -74,6 +75,8 @@ struct RigidSphere {
     // Marker force and torque of the previous step (see moveSpheres).
     std::array<Real, 3> force_prev{0.0, 0.0, 0.0};
     std::array<Real, 3> torque_prev{0.0, 0.0, 0.0};
+    // Lubrication force at the last step (stage 4; zero when lubrication is off).
+    std::array<Real, 3> lubrication_force{0.0, 0.0, 0.0};
 };
 
 struct SphereParams {
@@ -113,6 +116,14 @@ public:
     Membrane3D& capsule(int i) { return capsules_[static_cast<size_t>(i)]; }
     const Membrane3D& capsule(int i) const { return capsules_[static_cast<size_t>(i)]; }
     int numCapsules() const { return static_cast<int>(capsules_.size()); }
+    /// Lubrication between close bodies and walls (stage 4); off by default.
+    void setLubrication(const LubricationParams3D& l) { lub_ = l; walls_.reset(); }
+    /// Adhesion bonds (Bell model) to wall ligands and between capsules.
+    /// Receptors are placed on each capsule's shape when it is added (or now,
+    /// for capsules already added). Replaces any earlier adhesion state.
+    void setAdhesion(const AdhesionParams3D& a);
+    const Adhesion3D* adhesion() const { return adh_.get(); }
+    const LubricationParams3D& lubrication() const { return lub_; }
     /// Contact between capsules and with walls (stage 4); off by default.
     void setContact(const ContactParams3D& c) { contact_ = c; walls_.reset(); }
     const ContactParams3D& contact() const { return contact_; }
@@ -157,7 +168,13 @@ private:
     std::vector<Real> marker_r_;                           // marker radius per sphere
     std::vector<Real> tmp_[3];
     std::vector<Membrane3D> capsules_;
+    std::vector<std::vector<V3>> cap_vel_;   // vertex velocities over the last step
     ContactParams3D contact_;
+    LubricationParams3D lub_;
+    std::unique_ptr<Adhesion3D> adh_;
+    void sphereLubrication();
+    void capsuleLubrication(std::vector<std::vector<V3>>& F);
+    WallDistance& walls();
     std::unique_ptr<WallDistance> walls_;
     std::vector<V3> contact_force_;
     int visc_every_ = 1;

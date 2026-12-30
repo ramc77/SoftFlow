@@ -1,4 +1,4 @@
-# SoftFlow 3D, stage 4: red cells, contact, viscosity contrast
+# SoftFlow 3D, stage 4: red cells, contact, viscosity contrast, spring networks, lubrication, adhesion
 
 Stage 4 adds 3D red cells (biconcave rest shape, area-preserving Skalak or
 Yeoh membrane, bending), contact between membranes and with walls, the inner
@@ -33,10 +33,18 @@ sim.run(20000)
 | `density` | with `gravity(..., apply_to="particles")`: buoyancy (rho_c - rho_f) V g spread over the membrane by area |
 | `interaction("particle-particle" / "particle-wall" / "particle-obstacle", epsilon, sigma, r_cut, power)` | a repulsive pressure p(d) = epsilon [(sigma/d)^power - (sigma/r_cut)^power] on each vertex's area, d from the vertex to the other membrane's surface or to the wall; defaults epsilon 1e-3, sigma 1, r_cut 1.5, power 4. In 3D epsilon is a pressure (force per area), in 2D a force per node |
 
-Not in 3D yet, each with a `NotAvailableIn3D` error: contact damping and
-friction (`style="dem"` terms), `lubrication()`, `adhesion()` bonds, the
-Hookean and WLC spring-network laws, membrane viscosity, random insertion
-with `generate()`.
+| `model="wlc"` with `G_s`, `wlc_L_max_ratio` | the WLC-POW spring network of Fedosov, Caswell & Karniadakis (Biophys. J. 98, 2215, 2010) on the mesh edges: U_WLC = kT/p l_max (3x^2 - 2x^3) / (4 (1 - x)), x = l / l_max, plus U_POW = k_p / ((m - 1) l^(m-1)), m = 2. Each edge gets its own k_BT/p and k_p so that it carries no force at its rest length and the network has shear modulus `G_s` (and area modulus 2 G_s); l_max = `wlc_L_max_ratio` x rest length (2.2 by default). `wlc_kBT_p` and `wlc_k_pow` are 2D settings: in 3D the springs are calibrated from `G_s` |
+| `interaction(..., style="dem", damping_normal, friction_coeff, tangential_damping)` | inside r_cut a normal dashpot -damping_normal v_n (the total normal pressure is kept at or above zero, so it never pulls) and kinetic Coulomb friction against the slip, min(friction_coeff p_n, tangential_damping v_t), all per unit membrane area; v is the vertex velocity over the last step relative to the other membrane or to the wall (moving walls included) |
+| `lubrication(h_threshold, h_min, xi_max)` | the squeeze-film force the lattice cannot resolve, F = -xi V_n with xi = 6 pi mu a_eff^2 (h_c - h)^2 / (h h_c^2) below h_c = `h_threshold` (default 1 in 3D), h at least `h_min`; a_eff = a1 a2 / (a1 + a2) for two bodies, a for a body and a wall (Nguyen & Ladd, PRE 66, 046708, 2002; the leading term is Cox & Brenner's 6 pi mu a^2 V / h). Between spheres and from spheres to walls it is applied implicitly in the velocity update (stable at any gap); for capsules explicitly, spread over the vertices within h_c, capped at `xi_max` (default 20). Walls include solid obstacles |
+| `adhesion(k_on, k_off, k_bond, d_bond, F_crit, receptor_spacing, wall_adhesion, wall_k_on, wall_k_off, wall_k_bond, wall_receptor_spacing, tension_only, bond_model)` | receptors on each capsule, one per `receptor_spacing`^2 of its rest area, placed at random inside the triangles and carried with them; ligands on the wall faces of the box, a square grid of spacing `wall_receptor_spacing`, moving with their wall. A free receptor binds the nearest free partner (a ligand, or a receptor of another capsule) within `d_bond` with probability 1 - exp(-k_on); a bond breaks with probability 1 - exp(-k_off(F)), k_off(F) = k_off exp(F / F_crit) (Bell 1978) or the catch-slip law; a bond is a spring of stiffness `k_bond` and rest length its length at formation, tension-only by default. The random stream follows `seed()` |
+
+Still 2D only, each with a `NotAvailableIn3D` error: static friction with
+contact history (`friction_model="cundall_strack"`,
+`static_friction_coeff`), per-type adhesion rules (`adhesion_matrix`,
+`pairs`, `wall_types`), ligands on obstacles, more than one bond per receptor
+or ligand, the separate wall catch-slip rates, linear Hookean springs,
+membrane viscosity, random insertion with `generate()`. Lubrication between
+a sphere and a capsule is not applied yet.
 
 ## Method
 
@@ -46,6 +54,9 @@ with `generate()`.
 | Static stretching | FIRE minimisation (Bitzek et al. 2006) of E_membrane - F . x with fixed vertex forces; steps back with a smaller step if it diverges; vertex groups can move rigidly (a glued bead) |
 | Contact | vertex to nearest triangle of the other membrane, both ways, averaged; the nearest point lifted onto the Phong surface through the triangle's vertex normals with shape factor 1/2, which removes the h^2/8R sag of flat triangles; force = pressure x vertex area; the reaction goes to the triangle's vertices with barycentric weights. Periodic images by the nearest image of the centroids |
 | Walls | wall faces of the box at half a node outside the first and last layers, and solid nodes through an exact Euclidean distance transform (Felzenszwalb & Huttenlocher 2012), interpolated trilinearly |
+| Spring network | per-edge calibration of Fedosov et al. 2010: with x0 = l0 / l_max, A = x0 / (2 (1 - x0)^3) - 1 / (4 (1 - x0)^2) + 1/4 and B = 1 / (4 (1 - x0)^2) - 1/4 + x0, k_BT/p = 4 l0 mu0 / (sqrt(3) (A + (m + 1) B)) and k_p = l0^m k_BT/p B; on the same mesh as the continuum laws, so bending, area and volume penalties are shared |
+| Lubrication fit | the lattice under-resolves the film only at gaps below about one lattice unit, and the shortfall against Brenner depends on the gap in lattice units alone (the same at sphere radius 4 and 6). The correction's form (the 1/h - 1/h_c law minus its slope at h_c, so it joins the resolved force smoothly) and h_c = 1 were fitted to the drag on a sphere approaching a wall at radii 4 and 6 |
+| Adhesion | bond partners found through a grid of cell size d_bond; free receptors are visited in random order each step; bond forces go to the receptor's triangle with its barycentric weights and the reaction to the partner, so bonds between cells conserve momentum (a wall takes its share) |
 | Inner viscosity | a per-node viscosity multiplier in the shared fluid (none set: the stage 1 to 3 bits); with a power-law or Carreau fluid the inside viscosity is ratio x the local viscosity, as in 2D since v2.0.3 |
 
 ## Verification (`tests/v30/test_redcells.cpp`, `tests/python/test_v30_dimension.py`)
@@ -68,6 +79,25 @@ on 4 cores, so not in the automatic tests):
 | Red cell in shear, radius 8, Skalak C 100, kappa / (G_s R^2) = 0.0025, viscosity ratio 5, Ca = 0.05, disk in the shear plane | tumbles; the long axis turns half a revolution in gamma t = 10.3, against Jeffery's pi (r + 1/r) = 10.6 for the cell's aspect ratio |
 | The same with viscosity ratio 1 at Ca = 1 | tank-treads and swings: the inclination stays between 0.01 and 0.23 pi and the cell stretches to D = 0.61 |
 | Two neo-Hookean capsules passing in shear, Ca 0.05, offset 0.28 R | they pass and end 1.22 R apart (an irreversible shift), mirror-symmetric to 1e-4; the closest approach is 2.2 lattice units, so the hydrodynamics alone keep them apart at this Ca |
+
+Spring network, dissipative contact, lubrication and adhesion
+(`tests/v30/test_interactions.cpp`, `tests/python/test_v30_dimension.py`):
+
+| Case | Result |
+| --- | --- |
+| WLC-POW springs on a regular triangular lattice | no force at the rest length; shear modulus 0.99994 G_s and area modulus 1.99995 G_s (targets 1 and 2) |
+| WLC-POW forces against finite differences, distorted red-cell mesh | 5.7e-8 relative |
+| WLC-POW sphere mesh inflated by 0.2% | area modulus / (2 G_s) = 1.0026, 1.0062 and 1.0071 at 642, 2,562 and 10,242 vertices |
+| WLC capsule against neo-Hookean capsule of the same G_s in shear, small strain | the same deformation within 10% |
+| Contact dashpot and friction, prescribed velocities | approach adds damping_normal v_n per area, separation never pulls, fast sliding gives friction_coeff p_n against the slip, slow sliding tangential_damping v_t; a sliding pair conserves momentum to round-off |
+| Sphere of radius 4 driven toward a wall at constant speed, lubrication on | drag within 4.5% of Brenner's exact value (1961) at gaps 0.03 to 0.75 radii (the lattice alone: 4% low at 0.25 radii, 48% low at 0.06 and 70% low at 0.03; with the correction 0.86 of Brenner at 0.02 radii, where h_min = 0.1 lattice units starts to cap the force) |
+| Brenner's series against known values | 2.1255 at h = a; within 0.2% of Cox & Brenner's 1/h + (1/5) ln(1/h) + 0.971 at h = 0.01 a and 0.003 a |
+| Two capsules squeezing their film | the forces oppose the approach (and the separation) and are equal and opposite to round-off |
+| Receptors on a sphere of area 452 at 642, 2,562 and 10,242 vertices | 450, 451 and 452 receptors |
+| Unloaded bonds to wall ligands | bound fraction 0.669 against the stationary value 0.670 of the per-step rates (k_on / (k_on + k_off) = 0.667) |
+| Bonds loaded to 2 F_crit, 1,170 bonds over 10 seeds | mean lifetime 14.09 steps against Bell's 14.24 |
+| Bonds between two cells pulled apart | equal and opposite forces to round-off, along the pull |
+| Heavy capsule settling onto a wall with ligands while the top wall shears the fluid | about 70 bonds form; the capsule slows to a fifth of the speed it slides at without them |
 
 **Not checked against.** The measured Mills et al. 2004 points: they are
 only in the paper's figures; the comparison above is with the model they

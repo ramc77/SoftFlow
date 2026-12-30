@@ -66,7 +66,13 @@ struct TriMesh {
 // NEO_HOOKEAN: W = (Gs/2)(I1 + 1/(I2+1) - 1); SKALAK: W = (Gs/4)(I1^2 + 2 I1 - 2 I2 + C I2^2);
 // YEOH (Mills et al. 2004): W = (Gs/2) J + C Gs J^3 with J = I1 + 1/(I2+1) - 1, the
 // neo-Hookean term plus a cubic stiffening (Mills: C = 1/30).
-enum class MembraneLaw3D : int { NEO_HOOKEAN = 0, SKALAK = 1, YEOH = 2 };
+// SPRING_NETWORK: the WLC-POW spring network of Fedosov, Caswell & Karniadakis
+// (Biophys. J. 98, 2215, 2010) on the mesh edges: each edge a worm-like chain
+// (persistence p, contour l_max = l0 / x0) plus a power repulsion k_p / l^m,
+// stress-free at its rest length l0; kBT/p is set per edge so that the
+// network's linear shear modulus is Gs (Fedosov eq. 13); area and volume by
+// kA, kV, bending by kb, as for the other laws.
+enum class MembraneLaw3D : int { NEO_HOOKEAN = 0, SKALAK = 1, YEOH = 2, SPRING_NETWORK = 3 };
 
 struct MembraneParams3D {
     MembraneLaw3D law = MembraneLaw3D::NEO_HOOKEAN;
@@ -75,6 +81,8 @@ struct MembraneParams3D {
     Real kb = 0.0;           // dihedral bending constant (kappa = sqrt(3)/2 kb)
     Real kA = 0.0;           // global area penalty
     Real kV = 0.0;           // global volume penalty
+    Real x0 = 1.0 / 2.2;     // spring network: l0 / l_max (Fedosov 2010: 2.2)
+    int pow_m = 2;           // spring network: exponent of the power repulsion
     // Used by the suspension, not by the membrane itself (stage 4):
     Real viscosity_ratio = 1.0;   // inner / outer fluid viscosity
     Real density = 1.0;           // capsule density (fluid rho0 = 1): buoyancy (rho_c - rho0) V g
@@ -116,7 +124,7 @@ private:
     std::vector<std::array<int, 3>> f_;
     std::vector<std::array<Real, 3>> Ginv_;   // per face: G^-1 as (00, 01, 11)
     std::vector<Real> A0_;                    // per face reference area
-    struct Edge { int a, b, c, d; Real theta0; };   // shared edge a-b, opposite c (face a,b,c) and d (face b,a,d)
+    struct Edge { int a, b, c, d; Real theta0; Real l0, kTp, kp; };   // shared edge a-b, opposite c (face a,b,c) and d (face b,a,d)
     std::vector<Edge> edges_;
     Real A0tot_ = 0.0, V0_ = 0.0;
 };
@@ -125,6 +133,12 @@ private:
 /// zero when flat, positive when the surface bends away from the normals (a
 /// convex body has positive angles); with its gradient if g is not null.
 Real dihedral(const V3& a, const V3& b, const V3& c, const V3& d, std::array<V3, 4>* g = nullptr);
+
+/// One WLC-POW spring: energy at length l and dU/dl (Fedosov et al. 2010).
+Real wlcPowEnergy(Real l, Real lmax, Real kTp, Real kp, int m, Real* dUdl = nullptr);
+/// kBT/p and k_p for a spring of rest length l0 that is stress-free there and
+/// gives a network of equilateral triangles the linear shear modulus mu0.
+void wlcPowCalibrate(Real l0, Real x0, int m, Real mu0, Real& kTp, Real& kp);
 
 /// Static equilibrium of a membrane under fixed external vertex forces:
 /// minimises E_membrane - sum F_ext . x with FIRE (Bitzek et al. 2006) until the

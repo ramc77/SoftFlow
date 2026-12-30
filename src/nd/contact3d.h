@@ -37,7 +37,51 @@ struct ContactParams3D {
     int power = 4;
     bool pairs = true;       // between membranes
     bool walls = true;       // from wall faces and solid nodes
+    // Dissipative contact (DEM-style, as the 2D "dem" style), per unit area of
+    // membrane like the repulsion: a normal dashpot -damping_normal v_n inside
+    // r_cut (the total normal pressure is kept >= 0, so no attraction), and
+    // kinetic Coulomb friction opposing the tangential slip, of magnitude
+    // min(friction_coeff p_n, tangential_damping |v_t|) (regularised at
+    // small slip so it stays smooth). Velocities are the vertices' velocities
+    // over the last step; walls move with their wall velocity.
+    Real damping_normal = 0.0;
+    Real friction_coeff = 0.0;
+    Real tangential_damping = 1.0;
 };
+
+/// Normal and tangential contact force on a vertex of area A at gap d with
+/// relative velocity v (vertex minus surface) and unit normal n from the
+/// surface to the vertex.
+V3 contactForce(Real d, Real A, const V3& n, const V3& v, const ContactParams3D& p);
+
+// Lubrication: the squeeze-film force the lattice cannot resolve at gaps below
+// h_c, after Nguyen & Ladd (PRE 66, 046708, 2002):
+//     xi(h) = 6 pi mu a_eff^2 (h_c - h)^2 / (h h_c^2),   F = -xi V_n,  h = max(gap, h_min)
+// with a_eff = a1 a2 / (a1 + a2) for two bodies and a for a body and a wall
+// (Cox & Brenner 1967: F = 6 pi mu a^2 V / h for a sphere at gap h from a
+// plane). It is the leading 1/h - 1/h_c minus its slope at h_c, so it joins
+// the resolved force smoothly: the lattice keeps resolving part of the film
+// below h_c. With the 4-point kernel the shortfall depends on the gap in
+// lattice units only (the same at radius 4 and 6), and h_c = 1 brings a
+// sphere approaching a wall within 5% of Brenner's exact drag (1961) at gaps
+// 0.08 to 3. Rigid spheres use their radius and get it implicitly (stable at any
+// gap); capsules use the radius of the sphere of their area, the force acts
+// around the closest approach (vertices within h_c, weighted by area / h^2)
+// and is capped at xi_max because it is explicit.
+struct LubricationParams3D {
+    bool enabled = false;
+    Real h_c = 1.0;          // gap below which the lattice under-resolves the film (fit, lattice units)
+    Real h_min = 0.1;        // regularisation
+    Real xi_max = 20.0;      // capsules: cap on F / V (explicit)
+    bool walls = true;
+};
+
+/// The unresolved squeeze-film coefficient F/V at gap h (0 for h >= h_c).
+Real lubricationCoefficient(Real a_eff, Real h, Real mu, const LubricationParams3D& p);
+
+/// Exact resistance of a sphere moving normally towards a plane (Brenner 1961):
+/// F / (6 pi mu a V) as a function of gap / radius.
+Real brennerFactor(Real h_over_a, int terms = 200);
 
 /// Repulsive pressure at distance d (zero beyond r_cut).
 Real contactPressure(Real d, const ContactParams3D& p);
@@ -51,7 +95,8 @@ std::vector<Real> vertexAreas(const std::vector<V3>& x, const std::vector<std::a
 /// Contact forces between membranes A and B (B shifted by `shift`, a periodic
 /// image), added to FA and FB. Returns the force on A.
 V3 membraneContact(const Membrane3D& A, const Membrane3D& B, const V3& shift, const ContactParams3D& p,
-                   std::vector<V3>& FA, std::vector<V3>& FB);
+                   std::vector<V3>& FA, std::vector<V3>& FB, const std::vector<V3>* vA = nullptr,
+                   const std::vector<V3>* vB = nullptr);
 
 /// Distance to the nearest wall: box faces that are walls and solid nodes.
 class WallDistance {
@@ -59,19 +104,33 @@ public:
     /// n: lattice size; wall[2a], wall[2a+1]: faces - and + of axis a are walls;
     /// solid(x, y, z) tells solid nodes.
     WallDistance(const std::array<Index, 3>& n, const std::array<bool, 6>& wall,
-                 const std::function<bool(Index, Index, Index)>& solid);
-    /// Distance from x to the nearest wall and the unit direction away from it.
-    Real distance(const V3& x, V3& away) const;
+                 const std::function<bool(Index, Index, Index)>& solid,
+                 const std::array<V3, 6>& wall_velocity = {});
+    /// Distance from x to the nearest wall and the unit direction away from it;
+    /// with the wall's velocity there if vel is not null (solid nodes: at rest).
+    Real distance(const V3& x, V3& away, V3* vel = nullptr) const;
     bool hasSolid() const { return !d_.empty(); }
 
 private:
     std::array<Index, 3> n_;
     std::array<bool, 6> wall_;
+    std::array<V3, 6> wv_;
     std::vector<Real> d_;   // distance to the nearest solid surface at nodes (empty: no solid nodes)
     Real nodeDistance(Index x, Index y, Index z) const;
 };
 
+/// Lubrication between membranes A and B (B shifted by `shift`) and between a
+/// membrane and the walls, added to the force lists. vA, vB, v: vertex
+/// velocities. Returns the force on A (on the membrane).
+V3 membraneLubrication(const Membrane3D& A, const Membrane3D& B, const V3& shift, Real a_eff, Real mu,
+                       const LubricationParams3D& p, std::vector<V3>& FA, std::vector<V3>& FB,
+                       const std::vector<V3>& vA, const std::vector<V3>& vB);
+class WallDistance;
+V3 wallLubrication(const Membrane3D& m, const WallDistance& w, Real a, Real mu, const LubricationParams3D& p,
+                   std::vector<V3>& F, const std::vector<V3>& v);
+
 /// Wall contact forces on a membrane, added to F. Returns the total.
-V3 wallContact(const Membrane3D& m, const WallDistance& w, const ContactParams3D& p, std::vector<V3>& F);
+V3 wallContact(const Membrane3D& m, const WallDistance& w, const ContactParams3D& p, std::vector<V3>& F,
+               const std::vector<V3>* v = nullptr);
 
 }  // namespace softflow::nd

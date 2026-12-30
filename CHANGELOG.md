@@ -1,6 +1,6 @@
 # Changelog
 
-## v3.0 stage 4 (unreleased): 3D red cells, contact, viscosity contrast
+## v3.0 stage 4 (unreleased): 3D red cells, contact, viscosity contrast, spring networks, lubrication, adhesion
 
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
 strict build); stage 1 to 3 3D results unchanged too.
@@ -18,9 +18,26 @@ strict build); stage 1 to 3 3D results unchanged too.
   "particle-obstacle", epsilon, sigma, r_cut, power)`, a repulsive pressure
   per membrane area between membranes (vertex to Phong-lifted triangle, both
   ways) and from wall faces and solid nodes (exact distance transform).
-- C++ `TriMesh::redCell`, `relaxStatic` (FIRE), `nd::contact3d`,
+- **3D spring-network membranes**: `model="wlc"` is the WLC-POW network of
+  Fedosov et al. 2010 on the mesh edges, calibrated edge by edge to the
+  requested `G_s` (`wlc_L_max_ratio` sets the maximum extension).
+- **3D dissipative contact**: `interaction(style="dem", damping_normal,
+  friction_coeff, tangential_damping)`, a normal dashpot and kinetic Coulomb
+  friction per membrane area, with moving walls.
+- **3D lubrication**: `lubrication()`, the squeeze-film force below
+  `h_threshold` (default 1 in 3D) for spheres (implicit) and capsules, against
+  each other and walls; within 5% of Brenner's exact drag for a sphere
+  approaching a wall down to gaps of 0.03 radii.
+- **3D adhesion bonds**: `adhesion()`, receptors at a set surface density on
+  each capsule, ligands on the wall faces, Bell or catch-slip kinetics,
+  capsule-capsule and capsule-wall bonds; `get_adhesion_bonds()` in 3D.
+- C++ `TriMesh::redCell`, `relaxStatic` (FIRE), `nd::contact3d`, `nd::adhesion3d`,
+  `MembraneLaw3D::SPRING_NETWORK`, `LubricationParams3D`, `brennerFactor`,
   `LBFluid::setViscosityField`, `SphereSuspension::setContact`,
   `insideNodes`; Python `fluid.viscosityField()`, `relax_static`.
+- Test `test_v30_interactions` (WLC-POW moduli and gradients, dashpot and
+  friction, Brenner and the squeeze film, receptor density, Bell kinetics,
+  momentum of bonds).
 - Tests `test_v30_redcells` (mesh, Yeoh gradients, optical tweezers at
   193 pN against the model of Mills et al., contact against vertex count,
   wall faces against solid nodes, inside nodes, inclination against

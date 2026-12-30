@@ -60,10 +60,48 @@ void edt1d(const std::vector<Real>& f, std::vector<Real>& d, std::vector<int>& v
 
 }  // namespace
 
+Real lubricationCoefficient(Real a_eff, Real h, Real mu, const LubricationParams3D& p) {
+    if (!p.enabled || !(h < p.h_c) || !(a_eff > 0.0)) return 0.0;
+    const Real hh = std::max(h, p.h_min);
+    // 1/h - 1/h_c - (h_c - h)/h_c^2 = (h_c - h)^2 / (h h_c^2): zero with zero slope at h_c,
+    // so it joins the resolved force smoothly (fit to Brenner, see contact3d.h)
+    return 6.0 * PI * mu * a_eff * a_eff * (p.h_c - hh) * (p.h_c - hh) / (hh * p.h_c * p.h_c);
+}
+
+Real brennerFactor(Real h_over_a, int terms) {
+    const Real al = std::acosh(1.0 + h_over_a);
+    Real s = 0.0;
+    for (int n = 1; n <= terms; ++n) {
+        const Real a = (n + 0.5) * al;
+        if (2.0 * a > 700.0) break;
+        const Real num = 2.0 * std::sinh((2 * n + 1) * al) + (2 * n + 1) * std::sinh(2.0 * al);
+        const Real den = 4.0 * std::sinh(a) * std::sinh(a) - (2 * n + 1) * (2 * n + 1) * std::sinh(al) * std::sinh(al);
+        s += static_cast<Real>(n) * (n + 1) / ((2.0 * n - 1.0) * (2.0 * n + 3.0)) * (num / den - 1.0);
+    }
+    return 4.0 / 3.0 * std::sinh(al) * s;
+}
+
 Real contactPressure(Real d, const ContactParams3D& p) {
     if (d >= p.r_cut) return 0.0;
     const Real dd = std::max(d, 0.25 * p.sigma);
     return p.epsilon * (std::pow(p.sigma / dd, p.power) - std::pow(p.sigma / p.r_cut, p.power));
+}
+
+V3 contactForce(Real d, Real A, const V3& n, const V3& v, const ContactParams3D& p) {
+    if (!(d < p.r_cut)) return {0, 0, 0};
+    const Real vn = dot(v, n);
+    Real pn = contactPressure(d, p) - p.damping_normal * vn;
+    if (pn < 0.0) pn = 0.0;                   // no attraction
+    V3 f = mul(pn * A, n);
+    if (p.friction_coeff > 0.0) {
+        const V3 vt = sub(v, mul(vn, n));
+        const Real s = norm(vt);
+        if (s > 0.0) {
+            const Real ft = std::min(p.friction_coeff * pn, p.tangential_damping * s) * A;
+            addTo(f, vt, -ft / s);
+        }
+    }
+    return f;
 }
 
 V3 closestPointOnTriangle(const V3& p, const V3& a, const V3& b, const V3& c, Real w[3]) {
@@ -115,7 +153,7 @@ namespace {
 // vertices of P pressed by the triangles of T (T shifted by sT); half weight
 V3 oneWay(const std::vector<V3>& xP, const std::vector<Real>& aP, const std::vector<V3>& xT,
           const std::vector<std::array<int, 3>>& fT, const V3& sT, const ContactParams3D& p,
-          std::vector<V3>& FP, std::vector<V3>& FT) {
+          std::vector<V3>& FP, std::vector<V3>& FT, const std::vector<V3>* vP, const std::vector<V3>* vT) {
     V3 total{0, 0, 0};
     // bucket T's triangles by centroid
     Real emax = 0.0;
@@ -183,10 +221,16 @@ V3 oneWay(const std::vector<V3>& xP, const std::vector<Real>& aP, const std::vec
         ps = add(mul(0.5, bq), mul(0.5, ps));
         const V3 dv = sub(x, ps);
         const Real dc = norm(dv);
-        const Real pr = contactPressure(dc, p);
-        if (pr == 0.0) continue;
+        if (!(dc < p.r_cut)) continue;
         const V3 n = dc > 1e-12 ? mul(1.0 / dc, dv) : V3{0, 0, 1};
-        const V3 f = mul(0.5 * pr * aP[i], n);
+        V3 vrel{0, 0, 0};
+        if (vP && vT) {
+            vrel = (*vP)[i];
+            for (int k = 0; k < 3; ++k)
+                addTo(vrel, (*vT)[static_cast<size_t>(fT[static_cast<size_t>(bt)][k])], -bw[k]);
+        }
+        const V3 f = contactForce(dc, 0.5 * aP[i], n, vrel, p);
+        if (f[0] == 0.0 && f[1] == 0.0 && f[2] == 0.0) continue;
         addTo(FP[i], f);
         addTo(total, f);
         for (int k = 0; k < 3; ++k) addTo(FT[static_cast<size_t>(fT[static_cast<size_t>(bt)][k])], f, -bw[k]);
@@ -197,7 +241,8 @@ V3 oneWay(const std::vector<V3>& xP, const std::vector<Real>& aP, const std::vec
 }  // namespace
 
 V3 membraneContact(const Membrane3D& A, const Membrane3D& B, const V3& shift, const ContactParams3D& p,
-                   std::vector<V3>& FA, std::vector<V3>& FB) {
+                   std::vector<V3>& FA, std::vector<V3>& FB, const std::vector<V3>* vA,
+                   const std::vector<V3>* vB) {
     const auto& xa = A.positions();
     const auto& xb = B.positions();
     // bounding boxes, expanded by r_cut
@@ -209,8 +254,8 @@ V3 membraneContact(const Membrane3D& A, const Membrane3D& B, const V3& shift, co
     const auto aA = vertexAreas(xa, A.faces()), aB = vertexAreas(xb, B.faces());
     std::vector<V3> xbs(xb.size());
     for (size_t i = 0; i < xb.size(); ++i) xbs[i] = add(xb[i], shift);
-    V3 onA = oneWay(xa, aA, xb, B.faces(), shift, p, FA, FB);
-    const V3 onB = oneWay(xbs, aB, xa, A.faces(), {0, 0, 0}, p, FB, FA);
+    V3 onA = oneWay(xa, aA, xb, B.faces(), shift, p, FA, FB, vA, vB);
+    const V3 onB = oneWay(xbs, aB, xa, A.faces(), {0, 0, 0}, p, FB, FA, vB, vA);
     addTo(onA, onB, -1.0);
     return onA;
 }
@@ -218,8 +263,9 @@ V3 membraneContact(const Membrane3D& A, const Membrane3D& B, const V3& shift, co
 // ── walls ───────────────────────────────────────────────────────────────
 
 WallDistance::WallDistance(const std::array<Index, 3>& n, const std::array<bool, 6>& wall,
-                           const std::function<bool(Index, Index, Index)>& solid)
-    : n_(n), wall_(wall) {
+                           const std::function<bool(Index, Index, Index)>& solid,
+                           const std::array<V3, 6>& wall_velocity)
+    : n_(n), wall_(wall), wv_(wall_velocity) {
     const size_t N = static_cast<size_t>(n[0] * n[1] * n[2]);
     const Real INF = std::numeric_limits<Real>::infinity();
     std::vector<Real> g(N, INF);
@@ -263,17 +309,24 @@ Real WallDistance::nodeDistance(Index x, Index y, Index z) const {
     return d_[static_cast<size_t>(x + n_[0] * (y + n_[1] * z))];
 }
 
-Real WallDistance::distance(const V3& x, V3& away) const {
+Real WallDistance::distance(const V3& x, V3& away, V3* vel) const {
     Real best = std::numeric_limits<Real>::infinity();
     away = {0, 0, 0};
+    if (vel) *vel = {0, 0, 0};
     for (int a = 0; a < 3; ++a) {
         if (wall_[static_cast<size_t>(2 * a)]) {
             const Real d = x[static_cast<size_t>(a)] + 0.5;
-            if (d < best) { best = d; away = {0, 0, 0}; away[static_cast<size_t>(a)] = 1.0; }
+            if (d < best) {
+                best = d; away = {0, 0, 0}; away[static_cast<size_t>(a)] = 1.0;
+                if (vel) *vel = wv_[static_cast<size_t>(2 * a)];
+            }
         }
         if (wall_[static_cast<size_t>(2 * a + 1)]) {
             const Real d = static_cast<Real>(n_[a]) - 0.5 - x[static_cast<size_t>(a)];
-            if (d < best) { best = d; away = {0, 0, 0}; away[static_cast<size_t>(a)] = -1.0; }
+            if (d < best) {
+                best = d; away = {0, 0, 0}; away[static_cast<size_t>(a)] = -1.0;
+                if (vel) *vel = wv_[static_cast<size_t>(2 * a + 1)];
+            }
         }
     }
     if (!d_.empty()) {
@@ -298,23 +351,129 @@ Real WallDistance::distance(const V3& x, V3& away) const {
         }
         if (val < best) {
             const Real gn = norm(grad);
-            if (gn > 0.0) { best = val; away = mul(1.0 / gn, grad); }
+            if (gn > 0.0) {
+                best = val; away = mul(1.0 / gn, grad);
+                if (vel) *vel = {0, 0, 0};
+            }
         }
     }
     return best;
 }
 
-V3 wallContact(const Membrane3D& m, const WallDistance& w, const ContactParams3D& p, std::vector<V3>& F) {
+V3 wallContact(const Membrane3D& m, const WallDistance& w, const ContactParams3D& p, std::vector<V3>& F,
+               const std::vector<V3>* v) {
     V3 total{0, 0, 0};
     const auto& x = m.positions();
     std::vector<Real> A;
     for (size_t i = 0; i < x.size(); ++i) {
-        V3 away;
-        const Real d = w.distance(x[i], away);
+        V3 away, vw;
+        const Real d = w.distance(x[i], away, &vw);
         if (!(d < p.r_cut)) continue;
         if (A.empty()) A = vertexAreas(x, m.faces());
-        const V3 f = mul(contactPressure(d, p) * A[i], away);
+        const V3 vrel = v ? sub((*v)[i], vw) : V3{0, 0, 0};
+        const V3 f = contactForce(d, A[i], away, vrel, p);
         addTo(F[i], f);
+        addTo(total, f);
+    }
+    return total;
+}
+
+// ── lubrication ─────────────────────────────────────────────────────────
+
+V3 membraneLubrication(const Membrane3D& A, const Membrane3D& B, const V3& shift, Real a_eff, Real mu,
+                       const LubricationParams3D& p, std::vector<V3>& FA, std::vector<V3>& FB,
+                       const std::vector<V3>& vA, const std::vector<V3>& vB) {
+    if (!p.enabled) return {0, 0, 0};
+    const auto& xa = A.positions();
+    const auto& xb = B.positions();
+    const auto& fb = B.faces();
+    V3 la{1e300, 1e300, 1e300}, ha{-1e300, -1e300, -1e300}, lb = la, hb = ha;
+    for (const auto& v : xa) for (int k = 0; k < 3; ++k) { la[k] = std::min(la[k], v[k]); ha[k] = std::max(ha[k], v[k]); }
+    for (const auto& v : xb) for (int k = 0; k < 3; ++k) { lb[k] = std::min(lb[k], v[k] + shift[k]); hb[k] = std::max(hb[k], v[k] + shift[k]); }
+    for (int k = 0; k < 3; ++k)
+        if (la[k] > hb[k] + p.h_c || lb[k] > ha[k] + p.h_c) return {0, 0, 0};
+    // triangles of B near A's box
+    std::vector<int> near;
+    for (size_t t = 0; t < fb.size(); ++t) {
+        bool in = false;
+        for (int k = 0; k < 3 && !in; ++k) {
+            const V3 q = add(xb[static_cast<size_t>(fb[t][k])], shift);
+            in = q[0] > la[0] - p.h_c - 2 && q[0] < ha[0] + p.h_c + 2 && q[1] > la[1] - p.h_c - 2 &&
+                 q[1] < ha[1] + p.h_c + 2 && q[2] > la[2] - p.h_c - 2 && q[2] < ha[2] + p.h_c + 2;
+        }
+        if (in) near.push_back(static_cast<int>(t));
+    }
+    if (near.empty()) return {0, 0, 0};
+    const auto aA = vertexAreas(xa, A.faces());
+    struct Hit { size_t v; int t; Real w[3]; Real h; V3 n; };
+    std::vector<Hit> hits;
+    for (size_t i = 0; i < xa.size(); ++i) {
+        Real best = p.h_c;
+        Hit hb2{};
+        hb2.t = -1;
+        for (int t : near) {
+            Real w[3];
+            const V3 q = closestPointOnTriangle(xa[i], add(xb[static_cast<size_t>(fb[static_cast<size_t>(t)][0])], shift),
+                                                add(xb[static_cast<size_t>(fb[static_cast<size_t>(t)][1])], shift),
+                                                add(xb[static_cast<size_t>(fb[static_cast<size_t>(t)][2])], shift), w);
+            const Real d = norm(sub(xa[i], q));
+            if (d < best) {
+                best = d;
+                hb2 = {i, t, {w[0], w[1], w[2]}, d, d > 1e-12 ? mul(1.0 / d, sub(xa[i], q)) : V3{0, 0, 1}};
+            }
+        }
+        if (hb2.t >= 0) hits.push_back(hb2);
+    }
+    if (hits.empty()) return {0, 0, 0};
+    Real hmin = p.h_c, wsum = 0.0, vn = 0.0;
+    for (const auto& h : hits) {
+        hmin = std::min(hmin, h.h);
+        const Real w = aA[h.v] / std::pow(std::max(h.h, p.h_min), 2);
+        V3 vr = vA[h.v];
+        for (int k = 0; k < 3; ++k) addTo(vr, vB[static_cast<size_t>(fb[static_cast<size_t>(h.t)][k])], -h.w[k]);
+        vn += w * dot(vr, h.n);
+        wsum += w;
+    }
+    vn /= wsum;
+    const Real xi = std::min(lubricationCoefficient(a_eff, hmin, mu, p), p.xi_max);
+    const Real Ft = -xi * vn;   // along the normals, pushing apart when approaching (vn < 0)
+    V3 total{0, 0, 0};
+    for (const auto& h : hits) {
+        const Real w = aA[h.v] / std::pow(std::max(h.h, p.h_min), 2) / wsum;
+        const V3 f = mul(Ft * w, h.n);
+        addTo(FA[h.v], f);
+        addTo(total, f);
+        for (int k = 0; k < 3; ++k) addTo(FB[static_cast<size_t>(fb[static_cast<size_t>(h.t)][k])], f, -h.w[k]);
+    }
+    return total;
+}
+
+V3 wallLubrication(const Membrane3D& m, const WallDistance& w, Real a, Real mu, const LubricationParams3D& p,
+                   std::vector<V3>& F, const std::vector<V3>& v) {
+    if (!p.enabled || !p.walls) return {0, 0, 0};
+    const auto& x = m.positions();
+    struct Hit { size_t i; Real h; V3 n, vw; };
+    std::vector<Hit> hits;
+    for (size_t i = 0; i < x.size(); ++i) {
+        V3 n, vw;
+        const Real d = w.distance(x[i], n, &vw);
+        if (d < p.h_c) hits.push_back({i, d, n, vw});
+    }
+    if (hits.empty()) return {0, 0, 0};
+    const auto A = vertexAreas(x, m.faces());
+    Real hmin = p.h_c, wsum = 0.0, vn = 0.0;
+    for (const auto& h : hits) {
+        hmin = std::min(hmin, h.h);
+        const Real wt = A[h.i] / std::pow(std::max(h.h, p.h_min), 2);
+        vn += wt * dot(sub(v[h.i], h.vw), h.n);
+        wsum += wt;
+    }
+    vn /= wsum;
+    const Real xi = std::min(lubricationCoefficient(a, hmin, mu, p), p.xi_max);
+    V3 total{0, 0, 0};
+    for (const auto& h : hits) {
+        const V3 f = mul(-xi * vn * A[h.i] / std::pow(std::max(h.h, p.h_min), 2) / wsum, h.n);
+        addTo(F[h.i], f);
         addTo(total, f);
     }
     return total;

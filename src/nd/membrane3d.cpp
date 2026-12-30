@@ -270,7 +270,9 @@ void Membrane3D::build(const TriMesh& ref) {
         if (a > b) continue;
         auto it = opp.find({b, a});
         if (it == opp.end()) throw std::invalid_argument("Membrane3D: the mesh is not closed (an edge has one face)");
-        Edge ed{a, b, c, it->second, 0.0};
+        Edge ed{a, b, c, it->second, 0.0, 0.0, 0.0, 0.0};
+        ed.l0 = norm(sub(x_[static_cast<size_t>(b)], x_[static_cast<size_t>(a)]));
+        if (p_.law == MembraneLaw3D::SPRING_NETWORK) wlcPowCalibrate(ed.l0, p_.x0, p_.pow_m, p_.Gs, ed.kTp, ed.kp);
         ed.theta0 = dihedral(x_[static_cast<size_t>(a)], x_[static_cast<size_t>(b)], x_[static_cast<size_t>(c)],
                              x_[static_cast<size_t>(it->second)]);
         edges_.push_back(ed);
@@ -284,7 +286,18 @@ Real Membrane3D::forces(std::vector<V3>& F) const {
     F.assign(x_.size(), {0.0, 0.0, 0.0});
     Real E = 0.0;
     const Real Gs = p_.Gs;
-    for (size_t k = 0; k < f_.size(); ++k) {
+    if (p_.law == MembraneLaw3D::SPRING_NETWORK) {
+        for (const auto& ed : edges_) {
+            const V3 d = sub(x_[static_cast<size_t>(ed.b)], x_[static_cast<size_t>(ed.a)]);
+            const Real l = norm(d);
+            Real dU;
+            E += wlcPowEnergy(l, ed.l0 / p_.x0, ed.kTp, ed.kp, p_.pow_m, &dU) -
+                 wlcPowEnergy(ed.l0, ed.l0 / p_.x0, ed.kTp, ed.kp, p_.pow_m);
+            addTo(F[static_cast<size_t>(ed.a)], d, dU / l);
+            addTo(F[static_cast<size_t>(ed.b)], d, -dU / l);
+        }
+    }
+    for (size_t k = 0; k < f_.size() && p_.law != MembraneLaw3D::SPRING_NETWORK; ++k) {
         const int i1 = f_[k][0], i2 = f_[k][1], i3 = f_[k][2];
         const V3& x1 = x_[static_cast<size_t>(i1)];
         const V3 e1 = sub(x_[static_cast<size_t>(i2)], x1), e2 = sub(x_[static_cast<size_t>(i3)], x1);
@@ -433,6 +446,26 @@ Real Membrane3D::taylorD(int i, int j, Real* angle) const {
     const Real L = std::sqrt(mean + dev), B = std::sqrt(std::max(0.0, mean - dev));   // common factor 5 / V cancels
     if (angle) *angle = 0.5 * std::atan2(2.0 * c, a - b);
     return (L - B) / (L + B);
+}
+
+Real wlcPowEnergy(Real l, Real lmax, Real kTp, Real kp, int m, Real* dUdl) {
+    const Real x = l / lmax;
+    if (!(x < 1.0)) throw std::runtime_error("spring network: an edge reached its contour length (WLC diverges)");
+    // U_WLC = kBT lmax / (4p) (3x^2 - 2x^3) / (1 - x);  F_WLC = kBT/p [1/(4(1-x)^2) - 1/4 + x]
+    // U_POW = kp / ((m-1) l^(m-1)) (m > 1), kp ln(1/l) (m = 1);  F_POW = -kp / l^m
+    const Real Uw = kTp * lmax / 4.0 * (3.0 * x * x - 2.0 * x * x * x) / (1.0 - x);
+    const Real Up = m == 1 ? -kp * std::log(l) : kp / ((m - 1) * std::pow(l, m - 1));
+    if (dUdl) *dUdl = kTp * (0.25 / ((1.0 - x) * (1.0 - x)) - 0.25 + x) - kp / std::pow(l, m);
+    return Uw + Up;
+}
+
+void wlcPowCalibrate(Real l0, Real x0, int m, Real mu0, Real& kTp, Real& kp) {
+    const Real A = x0 / (2.0 * std::pow(1.0 - x0, 3)) - 0.25 / ((1.0 - x0) * (1.0 - x0)) + 0.25;
+    const Real B = 0.25 / ((1.0 - x0) * (1.0 - x0)) - 0.25 + x0;   // F_WLC(l0) / (kBT/p)
+    // Fedosov 2010 eq. 13 with l_max x0 = l0 and kp = l0^m (kBT/p) B (no force at l0):
+    //   mu0 = sqrt(3) kBT/p / (4 l0) [A + (m + 1) B]
+    kTp = 4.0 * l0 * mu0 / (std::sqrt(3.0) * (A + (m + 1) * B));
+    kp = std::pow(l0, m) * kTp * B;
 }
 
 int relaxStatic(Membrane3D& m, const std::vector<V3>& Fext, Real ftol, int maxit,
