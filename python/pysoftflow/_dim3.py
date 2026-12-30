@@ -35,9 +35,6 @@ class NotAvailableIn3D(NotImplementedError):
 _STAGES = {
     "particles": "this particle command is 2D only so far; 3D particles are placed with "
                  "particle() or generate() in a region()",
-    "no_fluid": "SoftFlow particles move with the fluid through the immersed boundary; in 2D "
-                "fluid(type='none') only changes the run summary and the fluid still runs with the "
-                "default tau, so 3D refuses it rather than do the same",
     "engine2d": "this returns an object of the 2D engine; in 3D use fluid_velocity(), fluid_density(), "
                 "particle_positions() and the other getters",
     "capsules": "3D capsules take shape='sphere', 'ellipsoid' or 'rbc', or particle_type(mesh='file.obj')",
@@ -465,6 +462,11 @@ def build(sim):
         for r in fsc["empty_regions"]:
             z0, z1 = r.get("z0", 0), r.get("z1", nz - 1)
             empty[max(z0, 0):z1 + 1, max(r["y0"], 0):r["y1"] + 1, max(r["x0"], 0):r["x1"] + 1] = True
+        if sim._fluid_fill_mode == "region":   # fluid_fill(): liquid only in the region
+            rx0, ry0, rz0, rx1, ry1, rz1 = sim._regions[sim._fluid_fill_region]
+            zz, yy, xx = np.meshgrid(np.arange(nz), np.arange(ny), np.arange(nx), indexing="ij")
+            inside = (xx >= rx0) & (xx < rx1) & (yy >= ry0) & (yy < ry1) & (zz >= rz0) & (zz < rz1)
+            empty |= ~inside
         if mask is not None:
             empty &= ~mask
         fl.free_surface(empty[view.inner], rho_atm=fsc["rho_atm"], threshold=fsc["threshold"])
@@ -498,7 +500,8 @@ def build(sim):
             fl.initial(density=rho)
     core = fl.core   # build the C++ object and set the initial state now
     specs = expand_specs(sim, mask, pad)
-    if specs:
+    fluid_on = sim._fluid_config.get("type") != "none"
+    if specs or not fluid_on:   # without a fluid the suspension steps (and skips the fluid)
         import softflow_core as sc
         sp = sc.SphereParams()
         if sim._ibm_config:
@@ -527,6 +530,9 @@ def build(sim):
             s.density = t["density"]
             s.fixed = spec["fixed"]
             view.order.append(("s", sus.addSphere(s)))
+        from .setup import _coupling_mode
+        sus.setCoupling(_coupling_mode(sim._coupling), float(sim._coupling.get("drag", 1.0)))
+        sus.setFluidEnabled(fluid_on)
         sus.setContact(contact_params(sc, sim._interactions))
         sus.setLubrication(lubrication_params(sc, sim._lubrication_config))
         acfg = sim._adhesion_config

@@ -282,6 +282,8 @@ private:
 
     // Optional components
     std::unique_ptr<FreeSurface> free_surface_;
+    void rigidProjection(bool dry);   // coupling(): one-way rigid capsules, dry particles
+    void dryVelocities();
     std::unique_ptr<ShanChen> shan_chen_;
     std::unique_ptr<LubricationCorrection> lubrication_;
     std::unique_ptr<AdhesionModel> adhesion_;

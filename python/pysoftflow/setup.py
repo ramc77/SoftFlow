@@ -78,6 +78,13 @@ def _fmt_time(seconds: float) -> str:
 # Fluid type presets
 # ═══════════════════════════════════════════════════════════════
 
+def _coupling_mode(c) -> int:
+    """0 two-way, 1 one-way, 2 none (dry particles), from coupling()'s settings."""
+    if c.get("method") == "none":
+        return 2
+    return 1 if c.get("mode") == "one_way" else 0
+
+
 _FLUID_PRESETS = {
     "water":  {"tau": 0.8,  "rho0": 1.0},
     "air":    {"tau": 0.55, "rho0": 1.0},
@@ -537,8 +544,6 @@ class SoftFlowSimulation:
                   inlet_density, use_mrt, collision, max_lattice_force, mrt_lambda, trt_lambda):
         if type not in _FLUID_PRESETS:
             raise ValueError(f"Unknown fluid type: {type!r}. Choose from {list(_FLUID_PRESETS.keys())}")
-        if type == "none":
-            raise not_in_3d("fluid(type='none')", "no_fluid")
         if use_mrt:
             collision = "mrt"
         if collision not in ("bgk", "trt", "regularized", "mrt"):
@@ -644,14 +649,24 @@ class SoftFlowSimulation:
         ----------
         mode : str
             ``"all"`` fills entire domain (default).
-            ``"region"`` fills only a named region.
+            ``"region"`` fills only a named region: the rest of the domain
+            starts as gas of a free surface (``enable_free_surface()`` is
+            switched on with its defaults if it is not on yet; call it first
+            to set ``rho_atm`` and ``threshold``). Nodes with centres inside
+            the region (x0 <= x < x1, and so on) start as liquid.
         name : str, optional
             Region name (required if mode is ``"region"``).
         """
+        if mode not in ("all", "region"):
+            raise ValueError("fluid_fill mode must be 'all' or 'region'")
         if mode == "region" and name is None:
             raise ValueError("fluid_fill('region') requires name='region_name'")
+        if mode == "region" and name not in self._regions:
+            raise ValueError(f"fluid_fill: region {name!r} is not defined; call region() first")
         self._fluid_fill_mode = mode
         self._fluid_fill_region = name
+        if mode == "region" and not getattr(self, "_free_surface_config", {}).get("enabled"):
+            self.enable_free_surface()   # the rest of the domain starts as gas
         return self
 
     def fluid_phases(self, n: int = 1, G: float = -1.0,
@@ -1092,23 +1107,48 @@ class SoftFlowSimulation:
     # 5. Coupling (extended with IBM iterations)
     # ══════════════════════════════════════════════════════════
 
+    def _fluid_fill_complement_2d(self):
+        """Rectangles (inclusive node ranges) outside the fluid_fill region."""
+        if self._fluid_fill_mode != "region":
+            return []
+        x0, y0, x1, y1 = self._regions[self._fluid_fill_region]
+        nx, ny = self._domain["nx"], self._domain["ny"]
+        ix0, ix1 = int(np.ceil(x0)), int(np.ceil(x1)) - 1   # nodes with x0 <= i < x1
+        iy0, iy1 = int(np.ceil(y0)), int(np.ceil(y1)) - 1
+        out = [(0, 0, ix0 - 1, ny - 1), (ix1 + 1, 0, nx - 1, ny - 1),
+               (ix0, 0, ix1, iy0 - 1), (ix0, iy1 + 1, ix1, ny - 1)]
+        return [r for r in out if r[2] >= r[0] and r[3] >= r[1]]
+
     def coupling(
         self,
         method: str = "ibm",
         mode: str = "two_way",
         delta_function: str = "peskin_4pt",
+        drag: float = 1.0,
     ) -> "SoftFlowSimulation":
-        """Configure fluid-particle coupling.
+        """Configure fluid-particle coupling (the same in 2D and 3D).
 
         Parameters
         ----------
         method : str
-            Coupling method: ``"ibm"`` (immersed boundary) or ``"none"``.
+            ``"ibm"`` (immersed boundary, default) or ``"none"``: the
+            particles do not interact with the fluid and move dry, as in
+            ``fluid(type="none")`` (the fluid still runs, without them).
         mode : str
-            ``"two_way"`` (default): full bidirectional coupling.
-            ``"one_way"``: fluid affects particles but not vice versa.
+            With ``"ibm"``: ``"two_way"`` (default), the particles force the
+            fluid and move with it; ``"one_way"``, the fluid carries the
+            particles and feels nothing from them: deformable capsules move
+            with the fluid as passive tracers (their membrane forces then act
+            on nothing), rigid particles at the rigid-body fit of the fluid
+            velocity at their nodes or markers.
         delta_function : str
-            IBM delta function: ``"peskin_4pt"`` (default).
+            IBM delta function: ``"peskin_4pt"`` (the only one).
+        drag : float
+            Dry particles (``method="none"`` or ``fluid(type="none")``): an
+            overdamped medium, each membrane node moving at F / (drag l) with
+            l its length (2D) or area (3D) share, a rigid particle at
+            U = F / (drag L) and Omega = J^-1 T / drag, L its perimeter or
+            area and J = sum l (|r|^2 1 - r r) over its surface. Lattice units.
         """
         valid_methods = ("ibm", "none")
         valid_modes = ("two_way", "one_way")
@@ -1116,10 +1156,15 @@ class SoftFlowSimulation:
             raise ValueError(f"Coupling method must be one of {valid_methods}")
         if mode not in valid_modes:
             raise ValueError(f"Coupling mode must be one of {valid_modes}")
+        if delta_function != "peskin_4pt":
+            raise ValueError("delta_function: only 'peskin_4pt' is implemented")
+        if not float(drag) > 0.0:
+            raise ValueError("coupling(drag=...) must be > 0")
         self._coupling = {
             "method": method,
             "mode": mode,
             "delta_function": delta_function,
+            "drag": float(drag),
         }
         return self
 
@@ -1835,20 +1880,25 @@ class SoftFlowSimulation:
     ) -> "SoftFlowSimulation":
         """Enable free-surface (wet-dry) LBM for dam-break / gravity-driven flows.
 
-        Empty cells act as solid walls until adjacent fluid pressure exceeds
-        rho_atm * (1 + threshold), then they convert to fluid cells.  Gravity
-        builds hydrostatic pressure at the bottom of the water column, so
-        bottom cells convert first — water fills from the bottom up.
+        Mass-conserving volume-of-fluid free surface (Koerner et al.,
+        J. Stat. Phys. 2005, doi:10.1007/s10955-005-8879-8; Thuerey 2007): gas
+        nodes, interface nodes that hold a fill fraction, and liquid. An
+        interface node exchanges mass with its neighbours through the
+        populations that cross each link, its populations coming from the gas
+        are rebuilt with the gas at rest at ``rho_atm``, and it turns liquid
+        when full (gas neighbours then join the interface) or gas when empty.
+        The liquid's mass (``liquid_mass()``) is conserved to round-off.
 
-        Call set_empty_region() after this to mark the "air" side of the dam.
+        Call set_empty_region() after this to mark the "air" side of the dam,
+        or fluid_fill("region", name) to fill only a region.
 
         Parameters
         ----------
         rho_atm : float
-            Atmospheric (reference) density for newly-wetted cells. Default 1.0.
+            Density of the gas, at rest. Default 1.0.
         threshold : float
-            Fractional pressure excess that triggers wetting (0.002 = 0.2%).
-            Lower = more sensitive (wets sooner); higher = needs more pressure.
+            kappa: how far past full (m > (1 + kappa) rho) or empty
+            (m < -kappa rho) an interface node goes before it converts.
 
         Note on gravity units
         ---------------------
@@ -1859,10 +1909,9 @@ class SoftFlowSimulation:
             For g_lat = 1e-4:  dt ≈ 3.2 µs/ts,  Ma ≈ 0.17  ✓
         So use sim.gravity(gy=-1e-4) for a realistic dam-break demo.
 
-        3D: the same rule (gravity with ``apply_to="fluid"`` along any axis;
-        "up" is against it). Like the 2D method it wets by a pressure
-        threshold and is not mass-conserving: a wetted cell keeps the
-        populations streamed into it, which hold about rho_atm of mass.
+        3D: the same method on D3Q19 or D3Q27, with gravity
+        (``apply_to="fluid"``) along any axis. ``fill_fraction()`` gives the
+        fill per node. 2D checkpoints do not keep the free surface.
         """
         self._free_surface_config = {
             "enabled": True,
@@ -3063,7 +3112,9 @@ class SoftFlowSimulation:
                     pass
 
                 # ── Auto-stop on blow-up ──
-                if max_speed > 1.0 or (max_speed == 0.0 and step_num > thermo):
+                # (a fluid at rest is normal without a fluid or without coupling)
+                still_ok = self._fluid_config.get("type") == "none" or _coupling_mode(self._coupling) != 0
+                if max_speed > 1.0 or (max_speed == 0.0 and step_num > thermo and not still_ok):
                     print(f"\n  *** SIMULATION UNSTABLE at step {step_total} ***")
                     if max_speed > 1.0:
                         print(f"  *** u_max = {max_speed:.2f} (threshold: 1.0) ***")
@@ -3345,6 +3396,28 @@ class SoftFlowSimulation:
         if self._dim == 3:
             return self._fluid3d.density()
         return np.array(self._core.field().density())
+
+    def liquid_mass(self) -> float:
+        """Free surface: the liquid's mass, sum of rho over liquid nodes plus
+        the mass held by interface nodes (conserved to round-off)."""
+        self._ensure_ready()
+        if self._dim == 3:
+            return float(self._fluid3d.fl.core.liquidMass())
+        fs = self._core.freeSurface()
+        if fs is None:
+            raise RuntimeError("liquid_mass() needs enable_free_surface()")
+        return float(fs.total_mass(self._core.field()))
+
+    def fill_fraction(self) -> np.ndarray:
+        """Free surface: fill fraction per node (1 liquid, m / rho at the
+        interface, 0 gas), shape (ny, nx) in 2D and (nz, ny, nx) in 3D."""
+        self._ensure_ready()
+        if self._dim == 3:
+            return self._fluid3d._full(self._fluid3d.fl.core.fillFraction())
+        fs = self._core.freeSurface()
+        if fs is None:
+            raise RuntimeError("fill_fraction() needs enable_free_surface()")
+        return np.array(fs.fill_field(), dtype=float).reshape(self._domain["ny"], self._domain["nx"])
 
     def fluid_velocity(self) -> np.ndarray:
         """Velocity, shape (2, ny, nx) in 2D and (3, nz, ny, nx) in 3D (a copy)."""
@@ -3853,6 +3926,11 @@ class SoftFlowSimulation:
         if self._ibm_config:
             p.ibm_iterations = self._ibm_config.get("iterations", 1)
 
+        # Coupling and runs without fluid (coupling(), fluid(type="none"))
+        p.coupling_mode = _coupling_mode(self._coupling)
+        p.dry_drag = float(self._coupling.get("drag", 1.0))
+        p.fluid_enabled = self._fluid_config.get("type") != "none"
+
         # Repulsion from interactions. The engine has one contact law
         # (RepulsionParams) for every surface: when the interactions set
         # different values, the last one listed below wins, so say so.
@@ -4121,6 +4199,8 @@ class SoftFlowSimulation:
                 self._core.setEmptyRegion(
                     reg["x0"], reg["y0"], reg["x1"], reg["y1"]
                 )
+            for x0, y0, x1, y1 in self._fluid_fill_complement_2d():
+                self._core.setEmptyRegion(x0, y0, x1, y1)
 
         # v1.2 clog monitor (before initialize: it needs the particle-free baseline)
         if self._clog_config:

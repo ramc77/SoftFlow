@@ -556,6 +556,65 @@ void Simulation::initialize() {
               << capsules_.totalNodes() << " membrane nodes)" << std::endl;
 }
 
+// Node velocities of the rigid capsules replaced by their rigid-body fit
+// (dry = false: of the velocities they have; dry = true: of F / (drag l)).
+// The fit weights each node by its length share l: U = sum l u / sum l,
+// Omega = sum l r x u / sum l |r|^2.
+void Simulation::rigidProjection(bool dry) {
+    for (int c = 0; c < capsules_.numCapsules(); ++c) {
+        Capsule& cap = capsules_[c];
+        if (!cap.isRigid() && !dry) continue;
+        auto& x = cap.positions();
+        auto& u = cap.velocities();
+        const auto& F = cap.forces();
+        const int n = static_cast<int>(x.size());
+        if (n == 0) continue;
+        std::vector<Real> l(static_cast<size_t>(n));
+        Vec2d xc{0.0, 0.0};
+        for (int k = 0; k < n; ++k) {
+            const Vec2d& a = x[static_cast<size_t>((k + n - 1) % n)];
+            const Vec2d& b = x[static_cast<size_t>((k + 1) % n)];
+            const Vec2d& p = x[static_cast<size_t>(k)];
+            l[static_cast<size_t>(k)] = 0.5 * ((p - a).norm() + (b - p).norm());
+            xc = xc + p;
+        }
+        xc = (1.0 / n) * xc;
+        const Real xi = params_.dry_drag;
+        if (dry && !cap.isRigid()) {   // a deformable capsule: each node on its own
+            for (int k = 0; k < n; ++k) {
+                const Real lk = std::max(l[static_cast<size_t>(k)], Real(1e-12));
+                u[static_cast<size_t>(k)] = (1.0 / (xi * lk)) * F[static_cast<size_t>(k)];
+            }
+            continue;
+        }
+        Real L = 0.0, J = 0.0, T = 0.0;
+        Vec2d P{0.0, 0.0};
+        for (int k = 0; k < n; ++k) {
+            const Vec2d r = x[static_cast<size_t>(k)] - xc;
+            const Real lk = l[static_cast<size_t>(k)];
+            L += lk;
+            J += lk * (r.x * r.x + r.y * r.y);
+            if (dry) {   // velocities from the forces: the sums of F and r x F
+                P = P + F[static_cast<size_t>(k)];
+                T += r.x * F[static_cast<size_t>(k)].y - r.y * F[static_cast<size_t>(k)].x;
+            } else {
+                P = P + lk * u[static_cast<size_t>(k)];
+                T += lk * (r.x * u[static_cast<size_t>(k)].y - r.y * u[static_cast<size_t>(k)].x);
+            }
+        }
+        const Vec2d U = dry ? (1.0 / (xi * L)) * P : (1.0 / L) * P;
+        const Real W = J > 0.0 ? (dry ? T / (xi * J) : T / J) : 0.0;
+        for (int k = 0; k < n; ++k) {
+            const Vec2d r = x[static_cast<size_t>(k)] - xc;
+            u[static_cast<size_t>(k)] = Vec2d{U.x - W * r.y, U.y + W * r.x};
+        }
+    }
+}
+
+// Particles without fluid: every node moves at F / (dry_drag l), l its length
+// share (an overdamped medium); a rigid capsule at the rigid-body fit.
+void Simulation::dryVelocities() { rigidProjection(true); }
+
 void Simulation::step() {
     const bool profiling = params_.enable_profiling;
 
@@ -614,7 +673,8 @@ void Simulation::step() {
         const Real gx = params_.fluid.gravity_x * gs;
         const Real gy = params_.fluid.gravity_y * gs;
         if (gx != 0.0 || gy != 0.0) {
-            const Real rho0 = params_.fluid.rho0;
+            // without a fluid (fluid(type="none")) the particles feel their full weight
+            const Real rho0 = params_.fluid_enabled ? params_.fluid.rho0 : 0.0;
             for (int c = 0; c < capsules_.numCapsules(); ++c) {
                 capsules_[c].applyBuoyancyForce(gx, gy, rho0);
             }
@@ -634,10 +694,15 @@ void Simulation::step() {
     // 5. IBM: spread nodal forces to the lattice; rigid capsules additionally
     //    receive the rigid-body constraint forcing (done after the body force
     //    so that the constraint sees every other force acting on the fluid).
-    if (profiling) profiler_.start(timer_ibm_spread_);
-    ibm_.multiDirectForcing(capsules_, lbm_solver_->field(),
-                            params_.ibm_iterations);
-    if (profiling) profiler_.stop(timer_ibm_spread_);
+    //    One-way and dry coupling (coupling()) and runs without a fluid spread nothing.
+    const bool two_way = params_.fluid_enabled && params_.coupling_mode == 0;
+    const bool fluid_moves_particles = params_.fluid_enabled && params_.coupling_mode != 2;
+    if (two_way) {
+        if (profiling) profiler_.start(timer_ibm_spread_);
+        ibm_.multiDirectForcing(capsules_, lbm_solver_->field(),
+                                params_.ibm_iterations);
+        if (profiling) profiler_.stop(timer_ibm_spread_);
+    }
 
     // 6. Optional: Shan-Chen surface tension forces
     if (shan_chen_) {
@@ -699,13 +764,15 @@ void Simulation::step() {
     // 7. LBM step (collision → stream → BCs → macroscopic)
     //    Refresh the macroscopic velocity first so that the collision uses
     //    u = (sum f c + F/2)/rho with the force of THIS step (Guo et al. 2002).
-    if (profiling) profiler_.start(timer_lbm_);
-    lbmStepWithForcing(*lbm_solver_, hele_shaw_.get());
-    if (profiling) profiler_.stop(timer_lbm_);
+    if (params_.fluid_enabled) {
+        if (profiling) profiler_.start(timer_lbm_);
+        lbmStepWithForcing(*lbm_solver_, hele_shaw_.get());
+        if (profiling) profiler_.stop(timer_lbm_);
 
-    // 7b. Free-surface: convert EMPTY cells that are now under fluid pressure
-    if (free_surface_) {
-        free_surface_->step(lbm_solver_->field());
+        // 7b. Free surface: mass exchange and interface conversions
+        if (free_surface_) {
+            free_surface_->step(lbm_solver_->field());
+        }
     }
 
     // 7c. Advection-diffusion step (scalar transport)
@@ -739,12 +806,19 @@ void Simulation::step() {
             }
 
     // 8. IBM: Interpolate fluid velocity to membrane nodes
-    if (profiling) profiler_.start(timer_ibm_interp_);
-    ibm_.interpolateVelocity(lbm_solver_->field(), capsules_);
-    // v2.0 quasi-2D: the lattice carries the column-averaged velocity; the
-    // particle itself moves at U = (H / D) u_bar (plus leakage slip).
-    if (q2d_columns_) q2d_columns_->setNodeVelocities(capsules_, lbm_solver_->field());
-    if (profiling) profiler_.stop(timer_ibm_interp_);
+    if (fluid_moves_particles) {
+        if (profiling) profiler_.start(timer_ibm_interp_);
+        ibm_.interpolateVelocity(lbm_solver_->field(), capsules_);
+        // v2.0 quasi-2D: the lattice carries the column-averaged velocity; the
+        // particle itself moves at U = (H / D) u_bar (plus leakage slip).
+        if (q2d_columns_) q2d_columns_->setNodeVelocities(capsules_, lbm_solver_->field());
+        if (profiling) profiler_.stop(timer_ibm_interp_);
+        // One-way: no constraint forcing held the rigid capsules rigid, so
+        // they take the rigid-body fit of the fluid velocity at their nodes.
+        if (!two_way) rigidProjection(false);
+    } else {
+        dryVelocities();   // no fluid, or coupling(method="none")
+    }
 
     // 9. Move membrane nodes with interpolated velocity
     capsules_.moveAllNodes(params_.dt);

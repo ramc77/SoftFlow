@@ -184,6 +184,19 @@ public:
     /// Gravity on the particles during a run (warm-up ramps, declogging pulses).
     void setGravity(const std::array<Real, 3>& g) { p_.gravity = g; }
 
+    /// Fluid-particle coupling: 0 two-way (default), 1 one-way (the fluid
+    /// carries the particles, they do not force it: capsule vertices move
+    /// with the fluid, spheres and ellipsoids at the rigid-body fit of the
+    /// fluid velocity at their markers), 2 none (dry: each capsule vertex
+    /// moves at F / (drag A_v), a rigid body at U = F / (drag A),
+    /// Omega = J^-1 T / drag, J = sum A (|r|^2 1 - r r) over its surface).
+    void setCoupling(int mode, Real drag = 1.0);
+    int coupling() const { return coupling_; }
+    /// Without a fluid (fluid(type="none")): the fluid is not stepped, the
+    /// particles move dry (as coupling 2) and feel their full weight.
+    void setFluidEnabled(bool on) { fluid_on_ = on; }
+    bool fluidEnabled() const { return fluid_on_; }
+
     /// Interpolated fluid velocity at a point (immersed-boundary kernel).
     std::array<Real, 3> interpolateVelocity(const std::array<Real, 3>& x) const;
 
@@ -227,6 +240,14 @@ private:
     void capsuleLubrication(std::vector<std::vector<V3>>& F);
     void sphereCapsuleForces(std::vector<std::vector<V3>>& F, bool contact);
     void sphereContacts();
+    void oneWaySpheres();
+    void dryStep();
+    void advanceSpheres();   // positions and orientations by one step
+    std::array<std::array<Real, 3>, 3> surfaceInertia(size_t s, bool markers) const;
+    Real fluidDensityForBuoyancy() const { return fluid_on_ ? fluid_.params().rho0 : 0.0; }
+    int coupling_ = 0;
+    Real dry_drag_ = 1.0;
+    bool fluid_on_ = true;
     std::vector<ContactHistory3D> shist_;   // per sphere: springs against other spheres (j) and walls (-1)
     V3 nearestImage(const V3& from, const V3& x) const;
     WallDistance& walls();

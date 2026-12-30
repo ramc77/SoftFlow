@@ -8,8 +8,8 @@
 //      larger density ratio at lower temperature.
 //   3. Laplace's law in 3D: Delta p = 2 sigma / R, sigma the same within 3%
 //      for droplets of radius 10 and 13.
-//   4. Free surface (the 2D wet-dry rule): a dam-break column spreads along
-//      the floor, empty cells hold no density, and wetted cells are counted.
+//   4. Free surface (mass-conserving): a dam-break column spreads along
+//      the floor, keeps its liquid mass to round-off, and gas holds no fluid.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
@@ -99,7 +99,9 @@ TEST_CASE("Laplace law for 3D droplets") {
     CHECK(a.sigma == rel(b.sigma).epsilon(0.03));   // the interface is ~5 nodes wide
 }
 
-TEST_CASE("free surface: a dam-break column spreads along the floor") {
+TEST_CASE("free surface: a dam-break column spreads and keeps its mass") {
+    // mass-conserving free surface (Koerner et al. 2005): the liquid mass
+    // is exchanged between interface nodes, never made or lost
     LBFluidParams p;
     p.nx = 60; p.ny = 4; p.nz = 30; p.tau = 0.8;
     p.faces = {LBFace::WALL, LBFace::WALL, LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL};
@@ -113,17 +115,23 @@ TEST_CASE("free surface: a dam-break column spreads along the floor") {
                 if (x >= 15 || z >= 20) e[static_cast<size_t>(x + 60 * (y + 4 * z))] = 1;
     f.setEmptyMask(e);
     f.initialize();
-    for (int t = 0; t < 500; ++t) f.step();
-    int front = 0, fluid = 0;
+    f.step();
+    const Real m0 = f.liquidMass();
+    for (int t = 0; t < 1000; ++t) f.step();
+    int front = 0;
     for (int x = 0; x < 60; ++x)
-        if (!f.emptyAt(x + 60 * (1 + 4 * 0))) front = x;
-    for (size_t n = 0; n < e.size(); ++n) fluid += !f.emptyAt(static_cast<Index>(n));
-    Real rho_empty = 0.0;
+        if (f.fillFraction()[static_cast<size_t>(x + 60 * (1 + 4 * 0))] > 0.5) front = x;
+    Real rho_empty = 0.0, fill_empty = 0.0;
     for (size_t n = 0; n < e.size(); ++n)
-        if (f.emptyAt(static_cast<Index>(n))) rho_empty = std::max(rho_empty, f.density()[n]);
-    printf("dam break: front x %d (from 14), fluid nodes %d (from 1200), wetted %ld\n", front, fluid,
-           static_cast<long>(f.totalWetted()));
-    CHECK(front > 20);
-    CHECK(fluid == 1200 + f.totalWetted() - 0);   // no cell emptied in this run
+        if (f.emptyAt(static_cast<Index>(n))) {
+            rho_empty = std::max(rho_empty, f.density()[n]);
+            fill_empty = std::max(fill_empty, f.fillFraction()[n]);
+        }
+    printf("dam break: front x %d (from 14), mass %.12f (rel %.2e)\n", front, f.liquidMass(),
+           f.liquidMass() / m0 - 1.0);
+    CHECK(m0 == rel(1200.0).epsilon(1e-3));
+    CHECK(front > 25);
+    CHECK(std::abs(f.liquidMass() / m0 - 1.0) < 1e-10);
     CHECK(rho_empty == 0.0);
+    CHECK(fill_empty == 0.0);
 }

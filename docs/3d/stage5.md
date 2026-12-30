@@ -49,8 +49,10 @@ sim.run(50000)
 | `stability(max_mach, max_compressibility, abort_on_nan)` | warnings for Mach and compressibility; on the first non-finite value (checked every 100 steps) a `failure_dump_<step>.txt` and checkpoint, then `FloatingPointError`. The 3D immersed boundary always renormalises over fluid nodes, so `ibm_wall_renormalization=False` is refused |
 | `warmup(steps, ramp_steps)` | as 2D: no body force or inlet flow, then a linear ramp |
 | `fluid_phases(2, G, eos, T, a, b, R)` with `initial_density(rho)` | the single-component Shan-Chen pseudopotential, psi = 1 - exp(-rho) or Carnahan-Starling (Yuan & Schaefer 2006); walls, solids and open planes take the local psi (neutral wetting), as in 2D. `initial_density` takes an array on the user's grid or a function of (x, y, z); `fluid_pressure()` gives rho/3 + G psi^2 / 6 |
-| `enable_free_surface(rho_atm, threshold)`, `set_empty_region(x, y, z)` | the 2D wet-dry rule: empty nodes are not collided and hold feq(rho_atm, 0); one wets when a fluid neighbour exceeds rho_atm (1 + threshold), a fluid node with an empty node above empties below rho_atm (1 - 5 threshold), "above" against gravity |
-| `fluid_fill()`, `coupling()` | accepted as in 2D, where they are stored for the setup summary and do not change the run |
+| `enable_free_surface(rho_atm, threshold)`, `set_empty_region(x, y, z)`, `liquid_mass()`, `fill_fraction()` | mass-conserving free surface, the same in 2D and 3D (Koerner et al. 2005, doi:10.1007/s10955-005-8879-8): gas, interface and liquid nodes; an interface node exchanges mass through the populations crossing each link, gets the populations from the gas rebuilt with the gas at rest at rho_atm, turns liquid past (1 + threshold) rho or with no gas neighbour, gas below -threshold rho or with no liquid neighbour, the excess going to the neighbouring interface. Gas nodes hold no fluid |
+| `fluid_fill("region", name)` | the free surface with liquid in the region and gas outside it (turns the free surface on) |
+| `coupling("ibm", "one_way")` | the fluid carries the particles and feels nothing from them: capsule vertices move with the fluid, rigid particles at the rigid fit of the fluid velocity at their markers |
+| `coupling("none", drag)`, `fluid(type="none")` | dry, overdamped particles: no fluid forces, a capsule vertex moves at F / (drag A) with A its area share, a rigid particle at U = F / (drag A) and Omega = J^-1 T / drag, J = sum A (abs(r)^2 1 - r r) over the surface. With `type="none"` the fluid is not stepped and gives no buoyancy |
 | `particle_type(is_rigid=True, shape="ellipsoid", aspect_ratio=a or (a, b))` | a rigid ellipsoid a:1:1 (spheroid; a < 1 oblate) or a:b:1, with the volume of the sphere of the particle's radius. Markers on the ellipsoid retracted by the sphere rule for the radius of equal volume, at most `marker_spacing` apart where sparsest, each with its own area; Newton-Euler with the inertia tensor in the body frame (Euler's equations with the gyroscopic term) and the inner-fluid momentum of the ellipsoid; the orientation is a unit quaternion turned by the angular velocity each step |
 | `particle(..., orientation=v or R)`, `particle_orientations()` | the direction of the first body axis (the one `aspect_ratio` stretches) or a rotation matrix whose columns are the body axes; `generate()` turns each ellipsoid at random. `particle_orientations()` gives each particle's first axis (for a capsule its longest principal axis). Sphere VTP files carry `axis` and `semi_axes` for glyphs |
 | contact and lubrication of ellipsoids | with walls, rigid spheres, other ellipsoids and capsules: the gap along the line of centres between the supports of the two bodies (a lower bound of the true distance, so contact starts no later), the Derjaguin force with the Gaussian curvature radius at the contact points, the wall gap from the planes nearest the centre and the six axis tips; against capsule vertices the first-order distance (s - 1) / abs(grad s) of the ellipsoid's level set s. The lubrication impulse acts on the centres' normal velocity, as for spheres (the squeeze from the spin of a tumbling ellipsoid is not included) |
@@ -60,9 +62,7 @@ Still 2D only: quasi-2D (a 2D mode by design), the ML surrogate (it learns
 the 2D engine's immersed-boundary forces; the 3D immersed boundary computes
 them directly), rigid shapes other than spheres and ellipsoids (a rigid red
 cell or outline), and the facade's accessors of 2D engine objects (`core`,
-`params`, `field`, ...). `fluid(type="none")` is refused in 3D: in 2D it
-only changes the setup summary and the fluid still runs at the default tau,
-so there is no particle-only 2D mode to carry over.
+`params`, `field`, ...).
 
 ## Verification
 
@@ -87,7 +87,9 @@ so there is no particle-only 2D mode to carry over.
 | Shan-Chen flat interface, G = -5.5 (`test_multiphase3d.cpp`) | coexistence 2.24853921 / 0.05683895 on D2Q9, D3Q19 and D3Q27 alike (to 8 digits); mass to 4e-12 |
 | Laplace law, droplets of radius 10.1 and 13.2 | Delta p R / 2 the same within 2.1% (the interface is about 5 nodes wide) |
 | Carnahan-Starling, T = 0.085 and 0.075 (a = 1, b = 4, R = 1) | density ratio 6.2 and 43.6; T = 0.065 from a step start is unstable at tau = 1 |
-| Dam break with free surface (60 x 30 column 15 x 20) | the front moves from x 14 to 28 and stops; fluid nodes 1200 to 1492, the same 24% gain as the 2D engine's dam break (300 to 373): the wet-dry rule is not mass-conserving, in 2D as in 3D |
+| Dam break with free surface (60 x 30 column 15 x 20, tau 0.8) | the front moves from x 14 to 28 in 1000 steps; the liquid mass stays 1200 to 6e-14 (the earlier wet-dry rule gained 24% in 2D and 3D). Column 20 x 20 in 80 x 40, tau 0.6: fronts at x 58 after 2000 steps in 2D and in 3D, mass to 2e-13 |
+| Dry particles (`test_v30_coupling_modes.py`) | without fluid a sphere of density 2 falls at 2 R g / 3 to 1e-9 (a disc at 2 R g / 2 within 0.3%, the polygon's area); `coupling("none", drag=2)` gives a quarter of that (half the weight after buoyancy, twice the drag) |
+| One-way coupling | the fluid with particles equals the fluid without them bit for bit, in 2D and 3D |
 
 | Ellipsoid geometry (`tests/v30/test_ellipsoids.cpp`) | support and curvature radius exact; marker areas sum to the surface area within 4e-6 (6:3:2); distance estimate within 6% at 0.8 from the surface |
 | An ellipsoid with three equal semi-axes in shear | spins at 0.9817 of gamma/2, the same as the sphere of that radius |

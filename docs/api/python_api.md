@@ -56,7 +56,7 @@ canonical setup order is:
 |  | [`adhesion`](#adhesion) | Bell / catch-slip bonds |
 | Chemistry | [`scalar_transport`](#scalar_transport) | Advection-diffusion solver |
 |  | [`scalar_source`](#scalar_source) | Per-type leaching / Langmuir uptake |
-| Free surface | [`enable_free_surface`](#enable_free_surface) | Wet-dry LBM |
+| Free surface | [`enable_free_surface`](#enable_free_surface) | Mass-conserving free surface |
 |  | [`set_empty_region`](#set_empty_region) | Mark air region |
 | Diagnostics | [`metrics`](#metrics) | Segregation/margination metrics |
 |  | [`viscosity_contrast`](#viscosity_contrast) | Spatially-varying tau |
@@ -192,7 +192,7 @@ Configure the LBM fluid solver. **Either** `tau` **or** `viscosity`
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `type` | str | `"custom"` | Preset: `"water"`, `"air"`, `"custom"`, `"none"`. |
+| `type` | str | `"custom"` | Preset: `"water"`, `"air"`, `"custom"`, `"none"` (no fluid: it is not stepped, the particles move dry as with `coupling("none")`, with no buoyancy). |
 | `tau` | float | from preset | BGK relaxation time. |
 | `density` | float | from preset | Initial fluid density ρ₀ (lattice). |
 | `viscosity` | float | derived from `tau` | Kinematic ν (lattice). |
@@ -221,7 +221,10 @@ sim.fluid_fill(mode: str = "all", name: str | None = None) -> SoftFlowSimulation
 ```
 
 Restrict where the initial fluid is placed. Default fills the whole
-domain. Use `"region"` for dam-break / partial-fill setups.
+domain. `"region"` turns on the free surface (`enable_free_surface()`) with
+liquid in the named region and gas outside it, for dam-break and
+partial-fill setups, in 2D and 3D. A node is in the region when
+x0 <= x < x1 (and the same for y, z).
 
 ```python
 sim.region("reservoir", x=(0, 100), y=(0, 60))
@@ -323,16 +326,19 @@ sim.moving_wall(top_velocity=0.01, bottom_velocity=-0.01)
 
 ```python
 sim.coupling(method: str = "ibm", mode: str = "two_way",
-             delta_function: str = "peskin_4pt") -> SoftFlowSimulation
+             delta_function: str = "peskin_4pt", drag: float = 1.0) -> SoftFlowSimulation
 ```
 
 Configure how the fluid talks to the particles.
 
 | Parameter | Allowed | Default | Description |
 |---|---|---|---|
-| `method` | `"ibm"`, `"none"` | `"ibm"` | Coupling method. |
-| `mode` | `"two_way"`, `"one_way"` | `"two_way"` | Particles feed back to fluid (or not). |
+| `method` | `"ibm"`, `"none"` | `"ibm"` | `"none"`: the particles move dry (below); the fluid still runs, without them. |
+| `mode` | `"two_way"`, `"one_way"` | `"two_way"` | `"one_way"`: the fluid carries the particles and feels nothing from them (deformable capsules move with the fluid as tracers, rigid particles at the rigid-body fit of the fluid velocity at their nodes). |
 | `delta_function` | `"peskin_4pt"` | `"peskin_4pt"` | IBM regularised delta. |
+| `drag` | > 0 | `1.0` | Dry particles (`method="none"` or `fluid(type="none")`): a node moves at F / (drag l), l its perimeter share (2D) or area share (3D); a rigid particle at U = F / (drag L), Omega = J^-1 T / drag. |
+
+The same in 2D and 3D.
 
 ---
 
@@ -699,9 +705,12 @@ sim.viscosity_contrast(enabled=True, update_interval=10)
 sim.enable_free_surface(rho_atm: float = 1.0, threshold: float = 0.002) -> SoftFlowSimulation
 ```
 
-Wet-dry LBM. "Empty" cells act as solid walls until adjacent fluid
-pressure exceeds `rho_atm · (1 + threshold)`, then they wet. With
-gravity, this gives a free surface from the bottom up.
+Mass-conserving free surface (Koerner et al., J. Stat. Phys. 2005,
+doi:10.1007/s10955-005-8879-8), in 2D and 3D: gas, interface and liquid
+nodes. Interface nodes exchange mass through the populations crossing each
+link and turn liquid when full or gas when empty, `threshold` past
+(kappa). The gas is at rest at `rho_atm`. `liquid_mass()` (conserved to
+round-off) and `fill_fraction()` give the state.
 
 ### `set_empty_region`
 

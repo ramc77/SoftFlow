@@ -101,6 +101,11 @@ void bindFluid(py::module_& m, const char* name) {
             if (static_cast<size_t>(mask.size()) != n) throw py::value_error("mask: need nz*ny*nx values");
             f.setEmptyMask(std::vector<std::uint8_t>(mask.data(), mask.data() + n));
         }, py::arg("mask"))
+        .def("liquidMass", &F::liquidMass)
+        .def("fillFraction", [](const F& f) {
+            if (f.fillFraction().empty()) return field3(f, std::vector<Real>(static_cast<size_t>(f.grid().size()), 1.0));
+            return field3(f, f.fillFraction());
+        })
         .def("emptyMask", [](const F& f) {
             std::vector<Real> e(f.emptyMask().begin(), f.emptyMask().end());
             if (e.empty()) e.assign(static_cast<size_t>(f.grid().size()), 0.0);
@@ -143,6 +148,10 @@ void bindSpheres(py::module_& m, const char* name) {
         .def("insideNodes", &S::insideNodes, py::arg("i"))
         .def("setLubrication", &S::setLubrication, py::arg("params"))
         .def("setGravity", &S::setGravity, py::arg("g"))
+        .def("setCoupling", &S::setCoupling, py::arg("mode"), py::arg("drag") = 1.0)
+        .def("coupling", &S::coupling)
+        .def("setFluidEnabled", &S::setFluidEnabled, py::arg("on"))
+        .def("fluidEnabled", &S::fluidEnabled)
         .def("setAdhesion", &S::setAdhesion, py::arg("params"), py::arg("types") = std::vector<int>{})
         .def("addAdhesionLigands", &S::addAdhesionLigands, py::arg("points"))
         .def("numBonds", [](const S& s, int i) { return s.adhesion() ? s.adhesion()->numBonds(i) : 0; }, py::arg("i"))

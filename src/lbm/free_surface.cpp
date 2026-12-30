@@ -1,7 +1,8 @@
+// Mass-conserving free surface (Koerner et al. 2005, Thuerey 2007); see free_surface.h.
 #include "free_surface.h"
 #include "lattice.h"
 #include <algorithm>
-#include <cstring>
+#include <cmath>
 
 namespace softflow {
 
@@ -23,176 +24,239 @@ void FreeSurface::markEmpty(int x0, int y0, int x1, int y1) {
             originally_empty_[idx(x, y)] = true;
 }
 
-void FreeSurface::apply(LatticeField& field) {
-    // Set originally-empty cells to EMPTY type and fill with atmospheric equilibrium.
-    // EMPTY cells are NOT treated as SOLID — they are pre-filled with feq(rho_atm, 0)
-    // so that during streaming they provide an atmospheric pressure inlet to adjacent
-    // FLUID cells.  No bounce-back is applied to EMPTY cells (lbm_solver excludes them
-    // from solid_nodes_).
-    for (int y = 0; y < ny_; ++y) {
-        for (int x = 0; x < nx_; ++x) {
-            if (!originally_empty_[idx(x, y)]) continue;
-            if (field.getCellType(x, y) != CellType::FLUID) continue;
+void FreeSurface::refreshMacro(LatticeField& field, int n) {
+    const int N = field.size();
+    const Real* f = field.fData();
+    Real r = 0.0, vx = 0.0, vy = 0.0;
+    for (int q = 0; q < D2Q9::Q; ++q) {
+        const Real fq = f[q * N + n];
+        r += fq;
+        vx += fq * static_cast<Real>(D2Q9::cx[q]);
+        vy += fq * static_cast<Real>(D2Q9::cy[q]);
+    }
+    field.rhoData()[n] = r;
+    if (r > 1e-15) {
+        field.uxData()[n] = (vx + 0.5 * field.FxData()[n]) / r;
+        field.uyData()[n] = (vy + 0.5 * field.FyData()[n]) / r;
+    } else {
+        field.uxData()[n] = field.uyData()[n] = 0.0;
+    }
+}
 
-            field.setCellType(x, y, CellType::EMPTY);
-            field.setRho(x, y, rho_atm_);   // needed by initializeEquilibriumAt
-            field.setUx(x, y, 0.0);
-            field.setUy(x, y, 0.0);
-            field.initializeEquilibriumAt(x, y);
-            field.setRho(x, y, 0.0);        // reset: EMPTY shows rho=0 in VTK
+void FreeSurface::apply(LatticeField& field) {
+    const int N = field.size();
+    state_.assign(static_cast<size_t>(N), OTHER);
+    mass_.assign(static_cast<size_t>(N), 0.0);
+    fill_.assign(static_cast<size_t>(N), 0.0);
+    ux_.assign(static_cast<size_t>(N), 0.0);
+    uy_.assign(static_cast<size_t>(N), 0.0);
+    for (int n = 0; n < N; ++n) {
+        const CellType ct = field.cellTypeData()[n];
+        if (ct == CellType::SOLID) continue;
+        if (originally_empty_[static_cast<size_t>(n)] && ct == CellType::FLUID) {
+            state_[n] = GAS;
+            field.cellTypeData()[n] = CellType::EMPTY;
+            field.rhoData()[n] = 0.0;
+            field.uxData()[n] = field.uyData()[n] = 0.0;
+        } else {
+            state_[n] = LIQUID;
         }
     }
-    // Rebuild: EMPTY cells are no longer in solid_nodes_
+    // Liquid next to gas becomes interface, full (m = rho): the liquid mass is
+    // the mass of the nodes that were not marked empty.
+    const int* nb = solver_.neighborIndices();
+    for (int n = 0; n < N; ++n) {
+        if (state_[n] != LIQUID) continue;
+        for (int q = 1; q < D2Q9::Q; ++q) {
+            const int t = nb[D2Q9::opp[q] * N + n];
+            if (t != n && state_[t] == GAS) { state_[n] = INTERFACE; break; }
+        }
+    }
+    for (int n = 0; n < N; ++n) {
+        if (state_[n] == LIQUID || state_[n] == INTERFACE) {
+            mass_[n] = field.rhoData()[n];
+            fill_[n] = 1.0;
+            ux_[n] = field.uxData()[n];
+            uy_[n] = field.uyData()[n];
+        }
+    }
+    applied_ = true;
     solver_.rebuildBoundaryNodeLists();
 }
 
 void FreeSurface::step(LatticeField& field) {
-    // ─────────────────────────────────────────────────────────────────────────
-    // Called AFTER lbm_solver_->step().
-    //
-    // Physics:
-    //  • EMPTY cells were pre-filled with feq(rho_atm, 0) before the LBM step.
-    //  • During streaming, FLUID cells pulled feq(rho_atm, 0) from EMPTY
-    //    neighbors → atmospheric pressure BC on the fluid side.
-    //  • EMPTY cells pulled actual distributions from FLUID neighbors → mass
-    //    and momentum have physically flowed from the FLUID side into EMPTY.
-    //
-    // Steps:
-    //  1. Identify EMPTY cells whose FLUID neighbor has rho > rho_trigger.
-    //  2. Convert them to FLUID using their ACTUAL current f values
-    //     (mass-conserving: the FLUID side lost this mass via streaming).
-    //  3. Re-fill remaining EMPTY cells with feq(rho_atm, 0) for the next step.
-    //  4. Rebuild solid_nodes_ if any conversions occurred.
-    // ─────────────────────────────────────────────────────────────────────────
+    if (!applied_) return;
+    const int N = field.size();
+    const int* nb = solver_.neighborIndices();
+    Real* f = field.fData();
+    constexpr int Q = D2Q9::Q;
 
-    const Real rho_trigger = rho_atm_ * (1.0 + threshold_);
+    // 1. Mass exchange across every link of an interface node (the populations
+    //    that crossed it in this step's streaming).
+    std::vector<Real> dm(static_cast<size_t>(N), 0.0);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int n = 0; n < N; ++n) {
+        if (state_[n] != INTERFACE) continue;
+        Real d = 0.0;
+        for (int i = 1; i < Q; ++i) {
+            const int t = nb[D2Q9::opp[i] * N + n];   // x + c_i
+            if (t == n) continue;
+            const std::uint8_t st = state_[t];
+            if (st != LIQUID && st != INTERFACE) continue;
+            const Real ex = f[D2Q9::opp[i] * N + n] - f[i * N + t];   // in from t, out to t
+            d += st == LIQUID ? ex : ex * 0.5 * (fill_[n] + fill_[t]);
+        }
+        dm[n] = d;
+    }
+    // 2. Populations pulled from gas: the gas at rest at rho_atm.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int n = 0; n < N; ++n) {
+        if (state_[n] != INTERFACE) continue;
+        for (int i = 1; i < Q; ++i) {
+            const int s = nb[i * N + n];   // x - c_i
+            if (s == n || state_[s] != GAS) continue;
+            const int o = D2Q9::opp[i];
+            f[i * N + n] = D2Q9::feq(i, rho_atm_, ux_[n], uy_[n]) + D2Q9::feq(o, rho_atm_, ux_[n], uy_[n])
+                           - f[o * N + s];
+        }
+        mass_[n] += dm[n];
+        refreshMacro(field, n);
+    }
 
-    // ── Step 1: EMPTY→FLUID (wet cells where fluid pressure exceeds rho_trigger) ──
-    std::vector<int> to_wet;
-
-    for (int y = 1; y < ny_ - 1; ++y) {
-        for (int x = 0; x < nx_; ++x) {
-            if (field.getCellType(x, y) != CellType::EMPTY) continue;
-
-            for (int q = 1; q < D2Q9::Q; ++q) {
-                int xn = x + D2Q9::cx[q];
-                int yn = y + D2Q9::cy[q];
-                if (xn < 0 || xn >= nx_ || yn < 0 || yn >= ny_) continue;
-
-                CellType ct = field.getCellType(xn, yn);
-                if (ct != CellType::FLUID && ct != CellType::INLET) continue;
-
-                if (field.getRho(xn, yn) > rho_trigger) {
-                    to_wet.push_back(idx(x, y));
-                    break;
-                }
+    // 3. Conversions.
+    const Real kappa = threshold_;
+    const Real* rho = field.rhoData();
+    auto neighbours = [&](int n, auto&& fn) {
+        for (int i = 1; i < Q; ++i) {
+            const int t = nb[D2Q9::opp[i] * N + n];
+            if (t != n) fn(t);
+        }
+    };
+    std::vector<int> filled, emptied;
+    for (int n = 0; n < N; ++n) {
+        if (state_[n] != INTERFACE) continue;
+        bool gas_near = false, liquid_near = false;
+        neighbours(n, [&](int t) {
+            if (state_[t] == GAS) gas_near = true;
+            if (state_[t] == LIQUID || state_[t] == INTERFACE) liquid_near = true;
+        });
+        if (mass_[n] > (1.0 + kappa) * rho[n] || !gas_near)
+            filled.push_back(n);
+        else if (mass_[n] < -kappa * rho[n] || !liquid_near)
+            emptied.push_back(n);
+    }
+    std::vector<std::uint8_t> mark(static_cast<size_t>(N), 0);   // 1 filled, 2 emptied
+    for (int n : filled) mark[n] = 1;
+    // An emptied node next to a filled one stays interface (liquid must not touch gas).
+    std::vector<int> emptied_ok;
+    for (int n : emptied) {
+        bool near_filled = false;
+        neighbours(n, [&](int t) { if (mark[t] == 1) near_filled = true; });
+        if (!near_filled) { emptied_ok.push_back(n); mark[n] = 2; }
+    }
+    // Gas next to a filled node becomes interface at the mean state of its
+    // liquid and interface neighbours, with no mass.
+    std::vector<int> wetted;
+    for (int n : filled)
+        neighbours(n, [&](int g) {
+            if (state_[g] != GAS) return;
+            state_[g] = INTERFACE;   // reserve; set up below
+            wetted.push_back(g);
+        });
+    for (int g : wetted) {
+        Real r = 0.0, vx = 0.0, vy = 0.0;
+        int k = 0;
+        neighbours(g, [&](int t) {
+            if ((state_[t] == LIQUID || state_[t] == INTERFACE) && mark[t] != 2 &&
+                field.cellTypeData()[t] != CellType::EMPTY) {
+                r += rho[t]; vx += field.uxData()[t]; vy += field.uyData()[t]; ++k;
             }
+        });
+        const Real r0 = k ? r / k : rho_atm_, ux0 = k ? vx / k : 0.0, uy0 = k ? vy / k : 0.0;
+        for (int q = 0; q < Q; ++q) f[q * N + g] = D2Q9::feq(q, r0, ux0, uy0);
+        field.cellTypeData()[g] = CellType::FLUID;
+        mass_[g] = 0.0;
+        fill_[g] = 0.0;
+        ux_[g] = ux0;
+        uy_[g] = uy0;
+        refreshMacro(field, g);
+    }
+    // Liquid next to an emptied node becomes interface, full.
+    for (int n : emptied_ok)
+        neighbours(n, [&](int t) {
+            if (state_[t] != LIQUID || mark[t] == 1) return;
+            state_[t] = INTERFACE;
+            mass_[t] = rho[t];
+        });
+    // The converted nodes, then their excess mass to the interface around them.
+    std::vector<std::pair<int, Real>> excess;
+    for (int n : filled) {
+        excess.emplace_back(n, mass_[n] - rho[n]);
+        state_[n] = LIQUID;
+        mass_[n] = rho[n];
+    }
+    for (int n : emptied_ok) {
+        excess.emplace_back(n, mass_[n]);
+        state_[n] = GAS;
+        mass_[n] = 0.0;
+        field.cellTypeData()[n] = CellType::EMPTY;
+    }
+    Real pool = 0.0;
+    for (const auto& [n, ex] : excess) {
+        int k = 0;
+        neighbours(n, [&](int t) { if (state_[t] == INTERFACE) ++k; });
+        if (k == 0) { pool += ex; continue; }
+        const Real share = ex / k;
+        neighbours(n, [&](int t) { if (state_[t] == INTERFACE) mass_[t] += share; });
+    }
+    if (pool != 0.0) {
+        int k = 0;
+        for (int n = 0; n < N; ++n) k += state_[n] == INTERFACE;
+        if (k > 0)
+            for (int n = 0; n < N; ++n)
+                if (state_[n] == INTERFACE) mass_[n] += pool / k;
+    }
+
+    // 4. Fill fractions and the velocity the gas populations use next step.
+    Real* rr = field.rhoData();
+    for (int n = 0; n < N; ++n) {
+        switch (state_[n]) {
+        case GAS:
+            fill_[n] = 0.0;
+            rr[n] = 0.0;
+            field.uxData()[n] = field.uyData()[n] = 0.0;
+            break;
+        case INTERFACE:
+            fill_[n] = rr[n] > 0.0 ? std::min(1.0, std::max(0.0, mass_[n] / rr[n])) : 0.0;
+            ux_[n] = field.uxData()[n];
+            uy_[n] = field.uyData()[n];
+            break;
+        case LIQUID:
+            fill_[n] = 1.0;
+            ux_[n] = field.uxData()[n];
+            uy_[n] = field.uyData()[n];
+            break;
+        default:
+            break;
         }
     }
+    total_wetted_ += static_cast<int>(wetted.size());
+    if (!filled.empty() || !emptied_ok.empty()) solver_.rebuildBoundaryNodeLists();
+}
 
-    // ── Step 2: FLUID→EMPTY (drain top free-surface cells when rho < rho_drain) ──
-    // A FLUID cell converts to air when:
-    //   (a) its density drops below rho_atm*(1 - 5*threshold) — genuine rarefaction, AND
-    //   (b) it has an EMPTY neighbor in the UPWARD half-sphere (cy > 0: N, NE, NW).
-    //
-    // The upward-only direction check is the key physical constraint:
-    //   - Horizontal free surface (top of water): EMPTY is ABOVE → drains ✓
-    //     (this is what makes the left water level visibly drop)
-    //   - Vertical dam face (x=NX/2): EMPTY is to the SIDE (cy=0) → does NOT drain ✓
-    //     (those cells should flow rightward, not disappear)
-    //
-    // Why 5× threshold for drain (not 1×)?
-    //   Each EMPTY→FLUID conversion sends a small acoustic pulse through the water.
-    //   Pressure fluctuations from these pulses are O(1-3 × threshold), so draining
-    //   at 1× threshold would cascade unphysically into the interior.
-    //   At 5× threshold (~1% below atmospheric), only the genuine rarefaction wave
-    //   from the dam break — where kinetic pressure lowers density by u²/cs² ≈ 1-3%
-    //   — will trigger drainage.  This matches dam-break physics: the receding wave
-    //   arrives at the top-left surface and the density there genuinely falls ~1%.
-    const Real rho_drain = rho_atm_ * (1.0 - 5.0 * threshold_);
-    std::vector<int> to_drain;
-
-    for (int y = 1; y < ny_ - 1; ++y) {
-        for (int x = 0; x < nx_; ++x) {
-            if (field.getCellType(x, y) != CellType::FLUID) continue;
-            if (field.getRho(x, y) >= rho_drain) continue;  // still pressurized
-
-            // Only drain if an EMPTY cell exists ABOVE (cy[q] > 0)
-            bool has_empty_above = false;
-            for (int q = 1; q < D2Q9::Q && !has_empty_above; ++q) {
-                if (D2Q9::cy[q] <= 0) continue;   // skip horizontal and downward
-                int xn = x + D2Q9::cx[q];
-                int yn = y + D2Q9::cy[q];
-                if (xn < 0 || xn >= nx_ || yn < 0 || yn >= ny_) continue;
-                if (field.getCellType(xn, yn) == CellType::EMPTY)
-                    has_empty_above = true;
-            }
-            if (has_empty_above) to_drain.push_back(idx(x, y));
-        }
+Real FreeSurface::totalMass(const LatticeField& field) const {
+    Real s = 0.0;
+    const int N = field.size();
+    for (int n = 0; n < N; ++n) {
+        if (state_.empty()) break;
+        if (state_[n] == LIQUID) s += field.rhoData()[n];
+        else if (state_[n] == INTERFACE) s += mass_[n];
     }
-
-    // ── Apply EMPTY→FLUID conversions ─────────────────────────────────────────
-    // Use ACTUAL streamed f values (mass already transferred from adjacent FLUID).
-    for (int n : to_wet) {
-        const int y_c = n / nx_;
-        const int x_c = n % nx_;
-
-        field.setCellType(x_c, y_c, CellType::FLUID);
-
-        Real rho_c = 0.0, ux_c = 0.0, uy_c = 0.0;
-        for (int q = 0; q < D2Q9::Q; ++q) {
-            Real fq = field.f(x_c, y_c, q);
-            rho_c += fq;
-            ux_c  += static_cast<Real>(D2Q9::cx[q]) * fq;
-            uy_c  += static_cast<Real>(D2Q9::cy[q]) * fq;
-        }
-        if (rho_c > 1e-10) { ux_c /= rho_c; uy_c /= rho_c; }
-        else               { ux_c = 0.0;    uy_c = 0.0; }
-
-        field.setRho(x_c, y_c, rho_c);
-        field.setUx(x_c, y_c, ux_c);
-        field.setUy(x_c, y_c, uy_c);
-    }
-
-    // ── Apply FLUID→EMPTY conversions ─────────────────────────────────────────
-    // Initialize as atmospheric pressure so they provide the correct inlet BC.
-    for (int n : to_drain) {
-        const int y_c = n / nx_;
-        const int x_c = n % nx_;
-
-        field.setCellType(x_c, y_c, CellType::EMPTY);
-        field.setRho(x_c, y_c, rho_atm_);
-        field.setUx(x_c, y_c, 0.0);
-        field.setUy(x_c, y_c, 0.0);
-        field.initializeEquilibriumAt(x_c, y_c);
-        field.setRho(x_c, y_c, 0.0);  // reset: EMPTY shows rho=0 in VTK
-    }
-
-    // Rebuild boundary node lists if any conversions occurred.
-    if (!to_wet.empty() || !to_drain.empty()) {
-        solver_.rebuildBoundaryNodeLists();
-        total_wetted_ += static_cast<int>(to_wet.size());
-    }
-
-    // Step 3: Re-fill ALL remaining EMPTY cells with feq(rho_atm, 0).
-    // This provides the atmospheric pressure inlet BC for the next LBM step:
-    // FLUID cells adjacent to EMPTY will pull feq(rho_atm, 0) during streaming,
-    // which acts as an open boundary at atmospheric pressure.
-    //
-    // IMPORTANT: initializeEquilibriumAt() reads rho_/ux_/uy_ to build feq,
-    // so we must temporarily set rho_=rho_atm before calling it.
-    // Afterwards reset rho_ to 0 so that VTK output shows EMPTY cells as
-    // rho=0 (visually empty), not rho=rho_atm (which would look like water).
-    for (int y = 0; y < ny_; ++y) {
-        for (int x = 0; x < nx_; ++x) {
-            if (field.getCellType(x, y) != CellType::EMPTY) continue;
-            field.setRho(x, y, rho_atm_);   // needed by initializeEquilibriumAt
-            field.setUx(x, y, 0.0);
-            field.setUy(x, y, 0.0);
-            field.initializeEquilibriumAt(x, y);
-            field.setRho(x, y, 0.0);        // reset: EMPTY cells show rho=0 in VTK
-        }
-    }
+    return s;
 }
 
 bool FreeSurface::isOriginallyEmpty(int x, int y) const {

@@ -1,5 +1,36 @@
 # Changelog
 
+## v3.0 (unreleased): free surface keeps its mass; fluid_fill(), coupling() and fluid(type="none") act
+
+**2D result changes, only for runs that use these features** (approved by
+Dr. Ram): a free surface (`enable_free_surface()`, `set_empty_region()`),
+`fluid_fill("region", ...)`, `coupling("ibm", "one_way")`,
+`coupling("none")` or `fluid(type="none")`. Every other 2D and quasi-2D run
+is unchanged bit for bit (none of the 11 fingerprint cases uses them).
+
+### Changed
+- **Free surface, 2D and 3D**: the wet-dry rule, which gained about 24% of
+  the liquid in a dam break, is replaced by the mass-conserving free surface
+  of Koerner et al. (J. Stat. Phys. 2005, doi:10.1007/s10955-005-8879-8):
+  gas, interface and liquid nodes, mass exchanged through the populations
+  crossing each link, the populations from the gas rebuilt with the gas at
+  rest at `rho_atm`, interface nodes turning liquid or gas (`threshold` is
+  kappa). The liquid mass is conserved to round-off; the 2D and 3D dam
+  breaks agree. New `liquid_mass()` and `fill_fraction()`.
+- **`fluid_fill("region", name)`** now fills only the region: it turns on
+  the free surface with gas outside the region. Before, it was stored for
+  the setup summary only.
+- **`coupling()`** now acts: `mode="one_way"` lets the fluid carry the
+  particles without feeling them (the fluid is the same, bit for bit, as
+  without particles); `method="none"` moves them dry and overdamped, with
+  the new `drag` argument. Before, both were stored for the setup summary
+  only.
+- **`fluid(type="none")`** now runs without a fluid, in 2D and 3D: the fluid
+  is not stepped, the particles move dry, with no buoyancy. Before, in 2D it
+  ran the fluid at the default tau, and 3D refused it.
+- The 2D run no longer stops as "unstable" when the fluid is at rest with
+  `fluid(type="none")` or without two-way coupling.
+
 ## v3.0 performance (unreleased): one-pass 3D fluid kernel
 
 **No result changes**: the same bits in the strict build (2D, quasi-2D and

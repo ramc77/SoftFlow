@@ -185,11 +185,3 @@ def test_inlet_warmup_uses_the_inlet_scale():
     assert np.abs(s.fluid_velocity()).max() < 1e-12      # nothing came in while the inlet was off
     s.run(10)
     assert s.fluid_velocity()[0, 4, 5, 0] == pytest.approx(0.02, rel=1e-9)
-
-
-def test_fluid_fill_and_coupling_are_accepted_as_in_2d():
-    s = SoftFlowSimulation().domain(10, 8, 8, dim=3)
-    s.fluid_fill("all").coupling("ibm", "two_way")
-    assert s._coupling["method"] == "ibm"
-    with pytest.raises(ValueError):
-        s.coupling("spring")

@@ -399,7 +399,6 @@ void SphereSuspension<L>::sphereContacts() {
 template <class L>
 void SphereSuspension<L>::moveSpheres() {
     const Real rhof = fluid_.params().rho0;
-    const auto& g = fluid_.grid();
     sphereContacts();   // sphere-sphere and sphere-wall contact (no-op without setContact)
     for (auto& sp : spheres_) {
         std::array<Real, 3> I, J;
@@ -453,6 +452,87 @@ void SphereSuspension<L>::moveSpheres() {
         sp.torque_prev = sp.torque;
     }
     sphereLubrication();   // implicit squeeze films (no-op when off)
+    advanceSpheres();
+}
+
+template <class L>
+void SphereSuspension<L>::step() {
+    if (fluid_on_) {
+        if (steps_ % visc_every_ == 0 && needViscosity()) updateViscosityField();   // inner fluid (stage 4)
+        fluid_.collideAndStream();     // with last step's force field
+        fluid_.clearForceField();
+        fluid_.updateMacroscopic();    // velocity without the immersed-boundary force
+    } else {
+        fluid_.skipStep();             // no fluid: the clock still runs
+    }
+    ++steps_;
+    if (fluid_on_ && coupling_ == 0) {
+        spreadCapsuleForces();         // membrane forces into the field; velocity corrected
+        forcing();                     // sphere forcing on top; velocity corrected to match
+        moveCapsules();                // vertices move with the corrected velocity
+        moveSpheres();
+    } else if (fluid_on_ && coupling_ == 1) {
+        moveCapsules();                // one-way: vertices with the fluid, which feels nothing
+        oneWaySpheres();
+    } else {
+        dryStep();
+    }
+}
+
+template <class L>
+void SphereSuspension<L>::setCoupling(int mode, Real drag) {
+    if (mode < 0 || mode > 2) throw std::invalid_argument("setCoupling: mode is 0 (two-way), 1 (one-way) or 2 (none)");
+    if (!(drag > 0.0)) throw std::invalid_argument("setCoupling: drag must be > 0");
+    coupling_ = mode;
+    dry_drag_ = drag;
+}
+
+template <class L>
+std::array<std::array<Real, 3>, 3> SphereSuspension<L>::surfaceInertia(size_t s, bool markers) const {
+    // J = sum w (|r|^2 1 - r r) over the surface, in the lab frame: w the
+    // marker volumes (markers = true) or the areas of the true surface
+    const RigidSphere& sp = spheres_[s];
+    std::array<std::array<Real, 3>, 3> J{};
+    auto add = [&](const V3& r, Real w) {
+        const Real r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) J[a][b] += w * ((a == b ? r2 : 0.0) - r[a] * r[b]);
+    };
+    if (markers) {
+        for (size_t k = 0; k < unit_[s].size(); ++k) add(markerArm(s, k), markerVolume(s, k));
+        return J;
+    }
+    if (!isEllipsoid(sp)) {
+        const Real v = 2.0 / 3.0 * 4.0 * PI * sp.radius * sp.radius * sp.radius * sp.radius;
+        J[0][0] = J[1][1] = J[2][2] = v;
+        return J;
+    }
+    std::vector<V3> body;
+    std::vector<Real> area;
+    ellipsoidSurface(unit_[s], sp.semi_axes, body, area);
+    for (size_t k = 0; k < body.size(); ++k) add(qRotate(sp.orientation, body[k]), area[k]);
+    return J;
+}
+
+namespace {
+V3 solve3(const std::array<std::array<Real, 3>, 3>& A, const V3& b) {
+    const Real det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0])
+                     + A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+    if (!(std::abs(det) > 0.0)) return {0, 0, 0};
+    V3 x;
+    for (int c = 0; c < 3; ++c) {
+        auto M = A;
+        for (int r = 0; r < 3; ++r) M[r][c] = b[static_cast<size_t>(r)];
+        x[static_cast<size_t>(c)] = (M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+                + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0])) / det;
+    }
+    return x;
+}
+}  // namespace
+
+template <class L>
+void SphereSuspension<L>::advanceSpheres() {
+    const auto& g = fluid_.grid();
     for (auto& sp : spheres_) {
         if (isEllipsoid(sp)) sp.orientation = qTurn(sp.orientation, V3{sp.omega[0], sp.omega[1], sp.omega[2]});
         for (int a = 0; a < 3; ++a) {
@@ -466,15 +546,84 @@ void SphereSuspension<L>::moveSpheres() {
 }
 
 template <class L>
-void SphereSuspension<L>::step() {
-    if (steps_++ % visc_every_ == 0 && needViscosity()) updateViscosityField();   // inner fluid (stage 4)
-    fluid_.collideAndStream();     // with last step's force field
-    fluid_.clearForceField();
-    fluid_.updateMacroscopic();    // velocity without the immersed-boundary force
-    spreadCapsuleForces();         // membrane forces into the field; velocity corrected
-    forcing();                     // sphere forcing on top; velocity corrected to match
-    moveCapsules();                // vertices move with the corrected velocity
-    moveSpheres();
+void SphereSuspension<L>::oneWaySpheres() {
+    // the rigid-body fit of the fluid velocity at the markers, weighted by
+    // the marker volumes: U = sum w u / sum w, Omega = J^-1 sum w r x u
+    for (size_t s = 0; s < spheres_.size(); ++s) {
+        RigidSphere& sp = spheres_[s];
+        sp.force = sp.torque = {0.0, 0.0, 0.0};
+        if (sp.fixed) continue;
+        V3 P{0, 0, 0}, Lm{0, 0, 0};
+        Real W = 0.0;
+        for (size_t k = 0; k < unit_[s].size(); ++k) {
+            const V3 r = markerArm(s, k);
+            const Real w = markerVolume(s, k);
+            const V3 u = interpolateVelocity({sp.center[0] + r[0], sp.center[1] + r[1], sp.center[2] + r[2]});
+            for (int a = 0; a < 3; ++a) P[static_cast<size_t>(a)] += w * u[static_cast<size_t>(a)];
+            Lm[0] += w * (r[1] * u[2] - r[2] * u[1]);
+            Lm[1] += w * (r[2] * u[0] - r[0] * u[2]);
+            Lm[2] += w * (r[0] * u[1] - r[1] * u[0]);
+            W += w;
+        }
+        const V3 Om = solve3(surfaceInertia(s, true), Lm);
+        for (int a = 0; a < 3; ++a) {
+            sp.velocity[a] = P[static_cast<size_t>(a)] / W;
+            sp.omega[a] = Om[static_cast<size_t>(a)];
+        }
+        if (L::D == 2) { sp.velocity[2] = 0.0; sp.omega[0] = sp.omega[1] = 0.0; }
+    }
+    advanceSpheres();
+}
+
+template <class L>
+void SphereSuspension<L>::dryStep() {
+    // Particles in an overdamped medium, without hydrodynamics.
+    if (!capsules_.empty()) {
+        std::vector<std::vector<V3>> F;
+        capsuleForces(F);   // membrane, viscosity, adhesion, weight, contact (with walls, capsules, spheres)
+        for (size_t ci = 0; ci < capsules_.size(); ++ci) {
+            auto& x = capsules_[ci].positions();
+            const auto A = vertexAreas(x, capsules_[ci].faces());
+            std::vector<V3> u(x.size());
+            for (size_t v = 0; v < x.size(); ++v)
+                for (int a = 0; a < 3; ++a)
+                    u[v][static_cast<size_t>(a)] = F[ci][v][static_cast<size_t>(a)] / (dry_drag_ * std::max(A[v], Real(1e-12)));
+            for (size_t v = 0; v < x.size(); ++v)
+                for (int a = 0; a < 3; ++a) x[v][static_cast<size_t>(a)] += u[v][static_cast<size_t>(a)];
+            cap_vel_[ci] = std::move(u);
+        }
+    }
+    sphereContacts();
+    const Real rhof = fluidDensityForBuoyancy();
+    for (size_t s = 0; s < spheres_.size(); ++s) {
+        RigidSphere& sp = spheres_[s];
+        sp.force = sp.torque = {0.0, 0.0, 0.0};
+        if (sp.fixed) continue;
+        const Real Vp = rigidVolume(sp);
+        Real A;
+        if (isEllipsoid(sp)) {
+            std::vector<V3> body;
+            std::vector<Real> area;
+            ellipsoidSurface(unit_[s], sp.semi_axes, body, area);
+            A = 0.0;
+            for (Real a : area) A += a;
+        } else {
+            A = 4.0 * PI * sp.radius * sp.radius;
+        }
+        V3 F, T;
+        for (int a = 0; a < 3; ++a) {
+            F[static_cast<size_t>(a)] = (sp.density - rhof) * Vp * p_.gravity[a] + sp.external_force[a]
+                                        + sp.capsule_force[a] + sp.contact_force[a];
+            T[static_cast<size_t>(a)] = sp.external_torque[a] + sp.capsule_torque[a] + sp.contact_torque[a];
+        }
+        const V3 Om = solve3(surfaceInertia(s, false), T);
+        for (int a = 0; a < 3; ++a) {
+            sp.velocity[a] = F[static_cast<size_t>(a)] / (dry_drag_ * A);
+            sp.omega[a] = Om[static_cast<size_t>(a)] / dry_drag_;
+        }
+        if (L::D == 2) { sp.velocity[2] = 0.0; sp.omega[0] = sp.omega[1] = 0.0; }
+    }
+    advanceSpheres();
 }
 
 template <class L>
@@ -621,7 +770,7 @@ void SphereSuspension<L>::capsuleForces(std::vector<std::vector<V3>>& F) {
     // buoyancy of heavy (or light) capsules, spread by area
     if (p_.gravity[0] != 0.0 || p_.gravity[1] != 0.0 || p_.gravity[2] != 0.0)
         for (size_t i = 0; i < nc; ++i) {
-            const Real drho = capsules_[i].params().density - fluid_.params().rho0;
+            const Real drho = capsules_[i].params().density - fluidDensityForBuoyancy();
             if (drho == 0.0) continue;
             const auto A = vertexAreas(capsules_[i].positions(), capsules_[i].faces());
             Real At = 0.0;

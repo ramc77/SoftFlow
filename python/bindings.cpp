@@ -334,6 +334,9 @@ PYBIND11_MODULE(softflow_core, m) {
         .def_readwrite("num_steps", &SimulationParams::num_steps)
         .def_readwrite("output_interval", &SimulationParams::output_interval)
         .def_readwrite("ibm_iterations", &SimulationParams::ibm_iterations)
+        .def_readwrite("coupling_mode", &SimulationParams::coupling_mode)
+        .def_readwrite("fluid_enabled", &SimulationParams::fluid_enabled)
+        .def_readwrite("dry_drag", &SimulationParams::dry_drag)
         .def_readwrite("fluid", &SimulationParams::fluid)
         .def_readwrite("membrane", &SimulationParams::membrane)
         .def_readwrite("repulsion", &SimulationParams::repulsion)
@@ -538,7 +541,7 @@ PYBIND11_MODULE(softflow_core, m) {
         .def("rebuildBoundaryNodeLists", &LBMSolver::rebuildBoundaryNodeLists);
 
     // ═══════════════════════════════════════════════════════════════
-    // Free-surface (wet-dry dam-break)
+    // Free surface (mass-conserving, Koerner et al. 2005)
     // ═══════════════════════════════════════════════════════════════
     py::class_<FreeSurface>(m, "FreeSurface")
         .def(py::init<LBMSolver&, Real, Real>(),
@@ -549,7 +552,10 @@ PYBIND11_MODULE(softflow_core, m) {
         .def("step",         &FreeSurface::step)
         .def("total_wetted", &FreeSurface::totalWetted)
         .def("is_originally_empty", &FreeSurface::isOriginallyEmpty,
-             py::arg("x"), py::arg("y"));
+             py::arg("x"), py::arg("y"))
+        .def("total_mass", &FreeSurface::totalMass, py::arg("field"))
+        .def("fill", &FreeSurface::fill, py::arg("x"), py::arg("y"))
+        .def("fill_field", [](const FreeSurface& fs) { return fs.fillField(); });
 
     // ═══════════════════════════════════════════════════════════════
     // Membrane: Capsule and CapsuleSystem

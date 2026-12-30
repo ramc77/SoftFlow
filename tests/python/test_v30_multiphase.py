@@ -60,20 +60,22 @@ def test_initial_density_checks():
         SoftFlowSimulation().domain(8, 8).initial_density(np.ones((8, 8)))
 
 
-def test_dam_break_spreads_and_empty_cells_hold_no_fluid():
+def test_dam_break_spreads_keeps_its_mass_and_empty_cells_hold_no_fluid():
     s = SoftFlowSimulation().domain(62, 4, 32, dim=3)
     s.boundary(x="wall", y="periodic", z="wall").fluid(tau=0.8)
     s.gravity(0, 0, apply_to="fluid", gz=-1e-4)
     s.enable_free_surface()
     s.set_empty_region((16, 61), (0, 3))                 # z defaults to all of it
     s.set_empty_region((0, 61), (0, 3), (21, 31))
-    s.run(500)
+    s.run(1)
+    m0 = s.liquid_mass()
+    s.run(1000)
     rho = s.fluid_density()
     empty = s._fluid3d._full(s._fluid3d.fl.core.emptyMask()) > 0
     assert rho[empty].max() == 0.0
     floor = rho[1, 2, 1:-1] > 0                          # the first fluid layer above the floor
     assert floor[:25].all()                              # the water front passed x = 25
-    assert s._fluid3d.fl.core.totalWetted() > 100
+    assert abs(s.liquid_mass() / m0 - 1.0) < 1e-10       # mass-conserving free surface
 
 
 def test_free_surface_restarts_from_a_checkpoint(tmp_path):

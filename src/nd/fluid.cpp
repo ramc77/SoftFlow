@@ -99,6 +99,7 @@ void LBFluid<L>::setEmptyMask(const std::vector<std::uint8_t>& mask) {
     if (!p_.free_surface) throw std::invalid_argument("LBFluid: empty nodes need free_surface = true");
     if (static_cast<Index>(mask.size()) != N_) throw std::invalid_argument("LBFluid: empty mask size != nx*ny*nz");
     for (Index n = 0; n < N_; ++n) empty_[n] = (mask[n] && !solid_[n]) ? 1 : 0;
+    fs_ready_ = false;   // gas, interface and liquid are set up at the first step
 }
 
 template <class L>
@@ -164,76 +165,197 @@ std::vector<Real> LBFluid<L>::pressure() const {
 }
 
 template <class L>
-void LBFluid<L>::freeSurfaceStep() {
+Index LBFluid<L>::fsNeighbour(Index n, int q) const {
+    // n + c_q across periodic faces; -1 past a wall or open face, or at a solid node
     const Index n3[3] = {grid_.n[0], grid_.n[1], grid_.n[2]};
-    bool per[3];
-    for (int a = 0; a < 3; ++a) per[a] = periodicAxis(p_, a);
-    // "up" is against gravity along its largest component (+y without gravity, as in 2D)
-    int up = 1, sgn = 1;
-    {
-        Real gm = 0.0;
-        for (int a = 0; a < 3; ++a)
-            if (std::abs(p_.gravity[a]) > gm) { gm = std::abs(p_.gravity[a]); up = a; sgn = p_.gravity[a] > 0 ? -1 : 1; }
-    }
-    const Real trig = p_.fs_rho_atm * (1.0 + p_.fs_threshold);
-    const Real drain = p_.fs_rho_atm * (1.0 - 5.0 * p_.fs_threshold);
-    std::vector<Index> wet, dry;
-    auto neighbour = [&](Index x, Index y, Index z, int q, Index& m) {
-        const Index pnt[3] = {x, y, z};
-        Index s[3];
-        for (int a = 0; a < 3; ++a) {
-            s[a] = pnt[a] + L::c[q][a];
-            if (s[a] < 0 || s[a] >= n3[a]) {
-                if (!per[a]) return false;
-                s[a] = (s[a] + n3[a]) % n3[a];
-            }
+    Index p[3] = {n % n3[0], (n / n3[0]) % n3[1], n / (n3[0] * n3[1])};
+    for (int a = 0; a < 3; ++a) {
+        p[a] += L::c[q][a];
+        if (p[a] < 0 || p[a] >= n3[a]) {
+            if (!periodicAxis(p_, a)) return -1;
+            p[a] = (p[a] + n3[a]) % n3[a];
         }
-        m = s[0] + n3[0] * (s[1] + n3[1] * s[2]);
-        return true;
+    }
+    const Index m = p[0] + n3[0] * (p[1] + n3[1] * p[2]);
+    return solid_[m] ? -1 : m;
+}
+
+template <class L>
+void LBFluid<L>::fsInit() {
+    // Gas from the empty mask; liquid next to gas becomes interface, full.
+    fsState_.assign(static_cast<size_t>(N_), FS_OTHER);
+    fsMass_.assign(static_cast<size_t>(N_), 0.0);
+    fsFill_.assign(static_cast<size_t>(N_), 0.0);
+    for (Index n = 0; n < N_; ++n) {
+        if (solid_[n]) continue;
+        fsState_[n] = empty_[n] ? FS_GAS : FS_LIQUID;
+    }
+    for (Index n = 0; n < N_; ++n) {
+        if (fsState_[n] != FS_LIQUID) continue;
+        for (int q = 1; q < L::Q; ++q) {
+            const Index t = fsNeighbour(n, q);
+            if (t >= 0 && fsState_[t] == FS_GAS) { fsState_[n] = FS_INTERFACE; break; }
+        }
+    }
+    for (Index n = 0; n < N_; ++n) {
+        if (fsState_[n] == FS_GAS) { rho_[n] = 0.0; u_[0][n] = u_[1][n] = u_[2][n] = 0.0; continue; }
+        if (fsState_[n] == FS_OTHER) continue;
+        fsMass_[n] = rho_[n];
+        fsFill_[n] = 1.0;
+    }
+    fs_ready_ = true;
+}
+
+template <class L>
+void LBFluid<L>::fsExchange() {
+    // After streaming: mass across the links of interface nodes, then the
+    // populations they pulled from gas rebuilt (gas at rest at fs_rho_atm),
+    // with the velocity of the last step (still in u_). See freeSurfaceStep().
+    std::vector<Real> dm(static_cast<size_t>(N_), 0.0);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (Index n = 0; n < N_; ++n) {
+        if (fsState_[n] != FS_INTERFACE) continue;
+        Real d = 0.0;
+        for (int i = 1; i < L::Q; ++i) {
+            const Index t = fsNeighbour(n, i);
+            if (t < 0) continue;
+            const std::uint8_t st = fsState_[t];
+            if (st != FS_LIQUID && st != FS_INTERFACE) continue;
+            const Real ex = f_[L::opp[i] * N_ + n] - f_[i * N_ + t];
+            d += st == FS_LIQUID ? ex : ex * 0.5 * (fsFill_[n] + fsFill_[t]);
+        }
+        dm[n] = d;
+    }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (Index n = 0; n < N_; ++n) {
+        if (fsState_[n] != FS_INTERFACE) continue;
+        const Real u[3] = {u_[0][n], u_[1][n], u_[2][n]};
+        for (int i = 1; i < L::Q; ++i) {
+            const int o = L::opp[i];
+            const Index s = fsNeighbour(n, o);   // n - c_i
+            if (s < 0 || fsState_[s] != FS_GAS) continue;
+            f_[i * N_ + n] = feq<L>(i, p_.fs_rho_atm, u) + feq<L>(o, p_.fs_rho_atm, u) - f_[o * N_ + s];
+        }
+        fsMass_[n] += dm[n];
+    }
+}
+
+template <class L>
+void LBFluid<L>::freeSurfaceStep() {
+    // Conversions of the mass-conserving free surface (Koerner et al.,
+    // J. Stat. Phys. 2005, doi:10.1007/s10955-005-8879-8; Thuerey 2007), after
+    // the macroscopic update; as the 2D FreeSurface (src/lbm/free_surface.h).
+    const Real kappa = p_.fs_threshold;
+    auto neighbours = [&](Index n, auto&& fn) {
+        for (int i = 1; i < L::Q; ++i) {
+            const Index t = fsNeighbour(n, i);
+            if (t >= 0) fn(t);
+        }
     };
-    for (Index z = 0; z < n3[2]; ++z)
-        for (Index y = 0; y < n3[1]; ++y)
-            for (Index x = 0; x < n3[0]; ++x) {
-                const Index n = x + n3[0] * (y + n3[1] * z);
-                if (solid_[n]) continue;
-                if (empty_[n]) {
-                    for (int q = 1; q < L::Q; ++q) {
-                        Index m;
-                        if (!neighbour(x, y, z, q, m) || solid_[m] || empty_[m]) continue;
-                        if (rho_[m] > trig) { wet.push_back(n); break; }
-                    }
-                } else if (rho_[n] < drain) {
-                    for (int q = 1; q < L::Q; ++q) {
-                        if (L::c[q][up] * sgn <= 0) continue;   // only neighbours above
-                        Index m;
-                        if (neighbour(x, y, z, q, m) && empty_[m]) { dry.push_back(n); break; }
-                    }
-                }
-            }
-    // wetting keeps the populations streamed in (mass-conserving); emptying refills at rho_atm
-    for (Index n : wet) {
-        empty_[n] = 0;
-        Real r = 0.0, m[3] = {0, 0, 0};
-        for (int q = 0; q < L::Q; ++q) {
-            const Real fq = f_[q * N_ + n];
-            r += fq;
-            for (int a = 0; a < 3; ++a) m[a] += fq * L::c[q][a];
-        }
-        rho_[n] = r;
-        Real F[3];
-        nodeForce(n, r, F);
-        for (int a = 0; a < 3; ++a) u_[a][n] = r > 1e-10 ? (m[a] + 0.5 * F[a]) / r : 0.0;
+    std::vector<Index> filled, emptied;
+    for (Index n = 0; n < N_; ++n) {
+        if (fsState_[n] != FS_INTERFACE) continue;
+        bool gas_near = false, liquid_near = false;
+        neighbours(n, [&](Index t) {
+            if (fsState_[t] == FS_GAS) gas_near = true;
+            if (fsState_[t] == FS_LIQUID || fsState_[t] == FS_INTERFACE) liquid_near = true;
+        });
+        if (fsMass_[n] > (1.0 + kappa) * rho_[n] || !gas_near)
+            filled.push_back(n);
+        else if (fsMass_[n] < -kappa * rho_[n] || !liquid_near)
+            emptied.push_back(n);
     }
-    for (Index n : dry) {
+    std::vector<std::uint8_t> mark(static_cast<size_t>(N_), 0);
+    for (Index n : filled) mark[n] = 1;
+    std::vector<Index> emptied_ok;
+    for (Index n : emptied) {
+        bool near_filled = false;
+        neighbours(n, [&](Index t) { if (mark[t] == 1) near_filled = true; });
+        if (!near_filled) { emptied_ok.push_back(n); mark[n] = 2; }
+    }
+    std::vector<Index> wet;
+    for (Index n : filled)
+        neighbours(n, [&](Index g) {
+            if (fsState_[g] != FS_GAS) return;
+            fsState_[g] = FS_INTERFACE;
+            wet.push_back(g);
+        });
+    for (Index g : wet) {
+        Real r = 0.0, v[3] = {0, 0, 0};
+        int k = 0;
+        neighbours(g, [&](Index t) {
+            if ((fsState_[t] == FS_LIQUID || fsState_[t] == FS_INTERFACE) && mark[t] != 2 && !empty_[t]) {
+                r += rho_[t];
+                for (int a = 0; a < 3; ++a) v[a] += u_[a][t];
+                ++k;
+            }
+        });
+        const Real r0 = k ? r / k : p_.fs_rho_atm;
+        const Real u0[3] = {k ? v[0] / k : 0.0, k ? v[1] / k : 0.0, k ? v[2] / k : 0.0};
+        for (int q = 0; q < L::Q; ++q) f_[q * N_ + g] = feq<L>(q, r0, u0);
+        empty_[g] = 0;
+        fsMass_[g] = 0.0;
+        fsFill_[g] = 0.0;
+        rho_[g] = r0;
+        for (int a = 0; a < 3; ++a) u_[a][g] = u0[a];
+    }
+    for (Index n : emptied_ok)
+        neighbours(n, [&](Index t) {
+            if (fsState_[t] != FS_LIQUID || mark[t] == 1) return;
+            fsState_[t] = FS_INTERFACE;
+            fsMass_[t] = rho_[t];
+        });
+    std::vector<std::pair<Index, Real>> excess;
+    for (Index n : filled) {
+        excess.emplace_back(n, fsMass_[n] - rho_[n]);
+        fsState_[n] = FS_LIQUID;
+        fsMass_[n] = rho_[n];
+    }
+    for (Index n : emptied_ok) {
+        excess.emplace_back(n, fsMass_[n]);
+        fsState_[n] = FS_GAS;
+        fsMass_[n] = 0.0;
         empty_[n] = 1;
-        rho_[n] = 0.0;
-        u_[0][n] = u_[1][n] = u_[2][n] = 0.0;
+    }
+    Real pool = 0.0;
+    for (const auto& [n, ex] : excess) {
+        int k = 0;
+        neighbours(n, [&](Index t) { if (fsState_[t] == FS_INTERFACE) ++k; });
+        if (k == 0) { pool += ex; continue; }
+        const Real share = ex / k;
+        neighbours(n, [&](Index t) { if (fsState_[t] == FS_INTERFACE) fsMass_[t] += share; });
+    }
+    if (pool != 0.0) {
+        Index k = 0;
+        for (Index n = 0; n < N_; ++n) k += fsState_[n] == FS_INTERFACE;
+        if (k > 0)
+            for (Index n = 0; n < N_; ++n)
+                if (fsState_[n] == FS_INTERFACE) fsMass_[n] += pool / static_cast<Real>(k);
+    }
+    for (Index n = 0; n < N_; ++n) {
+        switch (fsState_[n]) {
+        case FS_GAS: fsFill_[n] = 0.0; rho_[n] = 0.0; u_[0][n] = u_[1][n] = u_[2][n] = 0.0; break;
+        case FS_INTERFACE: fsFill_[n] = rho_[n] > 0.0 ? std::min(1.0, std::max(0.0, fsMass_[n] / rho_[n])) : 0.0; break;
+        case FS_LIQUID: fsFill_[n] = 1.0; break;
+        default: break;
+        }
     }
     wetted_ += static_cast<std::int64_t>(wet.size());
-    const Real zero[3] = {0.0, 0.0, 0.0};
-    for (Index n = 0; n < N_; ++n)
-        if (empty_[n])
-            for (int q = 0; q < L::Q; ++q) f_[q * N_ + n] = feq<L>(q, p_.fs_rho_atm, zero);
+}
+
+template <class L>
+Real LBFluid<L>::liquidMass() const {
+    Real s = 0.0;
+    for (Index n = 0; n < N_; ++n) {
+        if (fsState_.empty()) break;
+        if (fsState_[n] == FS_LIQUID) s += rho_[n];
+        else if (fsState_[n] == FS_INTERFACE) s += fsMass_[n];
+    }
+    return s;
 }
 
 // Orthogonal moments by Gram-Schmidt on the lattice velocities (unweighted
@@ -371,6 +493,8 @@ void LBFluid<L>::initializeFields(const std::vector<Real>& rho, const std::vecto
 
 template <class L>
 void LBFluid<L>::macroscopic() {
+    const bool fs_now = !empty_.empty() && fs_ready_ && fs_pending_;
+    if (fs_now) fsExchange();
     if (!scF_[0].empty() || !empty_.empty()) {
         // Shan-Chen: densities first, then the force from them, then velocities;
         // free surface: empty nodes show rho = 0, then wet/dry and refill
@@ -400,7 +524,8 @@ void LBFluid<L>::macroscopic() {
             nodeForce(n, rho_[n], F);
             for (int a = 0; a < 3; ++a) u_[a][n] = (u_[a][n] + 0.5 * F[a]) / rho_[n];
         }
-        if (!empty_.empty()) freeSurfaceStep();
+        if (fs_now) freeSurfaceStep();
+        fs_pending_ = false;
         return;
     }
 #ifdef _OPENMP
@@ -925,6 +1050,10 @@ void LBFluid<L>::step() {
 
 template <class L>
 void LBFluid<L>::collideAndStream() {
+    if (!empty_.empty()) {
+        if (!fs_ready_) fsInit();
+        fs_pending_ = true;
+    }
     if (fused_) {
         collideStream();
     } else {
@@ -990,6 +1119,10 @@ void LBFluid<L>::save(CheckpointWriter& w) const {
     w.vec(solid_);
     for (const auto& v : scF_) w.vec(v);
     w.vec(empty_);
+    w.pod(static_cast<std::uint8_t>(fs_ready_));
+    w.vec(fsState_);
+    w.vec(fsMass_);
+    w.vec(fsFill_);
     w.pod(wetted_);
 }
 
@@ -1011,6 +1144,10 @@ void LBFluid<L>::load(CheckpointReader& r) {
     if (solid != solid_) throw std::runtime_error("checkpoint: the solid nodes differ from this setup");
     for (auto& v : scF_) r.vec(v, static_cast<std::int64_t>(v.size()), "Shan-Chen force");
     r.vec(empty_, static_cast<std::int64_t>(empty_.size()), "free-surface cells");
+    fs_ready_ = r.pod<std::uint8_t>() != 0;
+    r.vec(fsState_);
+    r.vec(fsMass_);
+    r.vec(fsFill_);
     r.pod(wetted_);
 }
 

@@ -57,10 +57,11 @@ struct LBFluidParams {
     int sc_eos = 0;
     Real sc_rho0 = 1.0;
     Real sc_a = 1.0, sc_b = 4.0, sc_T = 0.06, sc_R = 1.0;
-    // Free surface (wet-dry cells, as the 2D FreeSurface): empty nodes are
-    // not collided and hold feq(fs_rho_atm, 0); one wets when a fluid
-    // neighbour's density exceeds fs_rho_atm (1 + fs_threshold), a fluid node
-    // with an empty node above it empties below fs_rho_atm (1 - 5 fs_threshold).
+    // Free surface, mass-conserving (volume of fluid on the lattice, Koerner
+    // et al. 2005, as the 2D FreeSurface): gas nodes (the empty mask) are not
+    // collided; interface nodes carry a mass and exchange it across their
+    // links; their populations from gas are rebuilt at fs_rho_atm; an
+    // interface node fills or empties past fs_threshold (kappa).
     bool free_surface = false;
     Real fs_rho_atm = 1.0, fs_threshold = 0.002;
 
@@ -148,10 +149,17 @@ public:
     bool emptyAt(Index n) const { return !empty_.empty() && empty_[n] != 0; }
     const std::vector<std::uint8_t>& emptyMask() const { return empty_; }
     std::int64_t totalWetted() const { return wetted_; }
+    /// Free surface: liquid mass, sum of rho over liquid nodes and of the
+    /// mass over interface nodes (conserved to round-off).
+    Real liquidMass() const;
+    /// Free surface: fill fraction per node (1 liquid, m / rho interface, 0 gas).
+    const std::vector<Real>& fillFraction() const { return fsFill_; }
     /// Shan-Chen pressure p = rho cs2 + G cs2 psi^2 / 2 (zero at solid and empty nodes).
     std::vector<Real> pressure() const;
     void run(std::int64_t steps) { for (std::int64_t s = 0; s < steps; ++s) step(); }
     std::int64_t currentStep() const { return step_; }
+    /// Count a step without moving the fluid (runs with fluid(type="none")).
+    void skipStep() { ++step_; }
 
     // ── results ──
     const Grid<3>& grid() const { return grid_; }
@@ -182,6 +190,9 @@ private:
     void shanChenForces();
     Real psi(Real rho) const;
     void freeSurfaceStep();
+    void fsInit();
+    void fsExchange();
+    Index fsNeighbour(Index n, int q) const;
     Real tauFromShear(Real gamma_dot) const;
     /// Total force density at node n: the body force plus the force field.
     /// Without a field this is the body force alone, the same bits as before.
@@ -213,7 +224,11 @@ private:
     std::array<std::vector<Real>, 3> inlet_profile_;
     std::array<std::vector<Real>, 3> force_;   // per-node force density (empty: none)
     std::array<std::vector<Real>, 3> scF_;     // Shan-Chen force (empty: off)
-    std::vector<std::uint8_t> empty_;          // free surface: 1 = empty node
+    std::vector<std::uint8_t> empty_;          // free surface: 1 = gas node
+    enum : std::uint8_t { FS_GAS = 0, FS_INTERFACE = 1, FS_LIQUID = 2, FS_OTHER = 3 };
+    std::vector<std::uint8_t> fsState_;        // gas, interface, liquid (solid: other)
+    std::vector<Real> fsMass_, fsFill_;        // interface mass and fill fraction
+    bool fs_ready_ = false, fs_pending_ = false;
     std::int64_t wetted_ = 0;
     std::int64_t step_ = 0;
     bool has_gravity_ = false;

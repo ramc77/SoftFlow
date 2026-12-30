@@ -459,6 +459,14 @@ struct SimulationParams {
 
     // IBM coupling
     int ibm_iterations = 1;  // rigid-body constraint passes per step (rigid capsules only)
+    // Fluid-particle coupling (coupling()): 0 two-way (default), 1 one-way
+    // (the fluid moves the particles, the particles do not force the fluid),
+    // 2 none (dry: nodes move at F / (dry_drag * length share), rigid capsules
+    // at the rigid-body fit of that). fluid_enabled = false (fluid(type="none"))
+    // skips the fluid step and moves the particles dry, without buoyancy.
+    int  coupling_mode = 0;
+    bool fluid_enabled = true;
+    Real dry_drag = 1.0;
 
     // Sub-components
     FluidParams fluid;
