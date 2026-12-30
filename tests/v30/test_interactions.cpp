@@ -30,6 +30,9 @@
 using namespace softflow;
 using namespace softflow::nd;
 
+// relative comparisons only (doctest adds an absolute 1 x epsilon by default)
+static doctest::Approx rel(double x) { return doctest::Approx(x).scale(0.0); }
+
 namespace {
 V3 sum(const std::vector<V3>& F) {
     V3 s{0, 0, 0};
@@ -59,8 +62,8 @@ TEST_CASE("Spring network: calibrated moduli on a lattice and on a sphere, exact
     const Real e = 1e-4;
     const Real mu = energy(1 + e, 1 - e) / (2 * e * e), K = energy(1 + e, 1 + e) / (2 * e * e);
     std::printf("WLC-POW lattice: mu %.5f (target 1), K %.5f (target 2)\n", mu, K);
-    CHECK(mu == doctest::Approx(1.0).epsilon(1e-3));
-    CHECK(K == doctest::Approx(2.0).epsilon(1e-3));
+    CHECK(mu == rel(1.0).epsilon(1e-3));
+    CHECK(K == rel(2.0).epsilon(1e-3));
 
     MembraneParams3D p;
     p.law = MembraneLaw3D::SPRING_NETWORK; p.Gs = 0.01; p.kb = 0.01; p.kA = 0.1; p.kV = 0.1;
@@ -99,7 +102,7 @@ TEST_CASE("Spring network: calibrated moduli on a lattice and on a sphere, exact
     }
     const Real Kd = -fr / (8 * PI * 6.0 * lam) / (lam * lam - 1);
     std::printf("WLC-POW inflated sphere: K / (2 mu0) = %.4f\n", Kd / (2 * q.Gs));
-    CHECK(Kd / (2 * q.Gs) == doctest::Approx(1.0).epsilon(0.01));
+    CHECK(Kd / (2 * q.Gs) == rel(1.0).epsilon(0.01));
 }
 
 TEST_CASE("Contact damping and friction: per area, never attractive, opposes slip") {
@@ -110,20 +113,20 @@ TEST_CASE("Contact damping and friction: per area, never attractive, opposes sli
     const Real pn = contactPressure(d, p);
     // at rest: the repulsion alone
     V3 f = contactForce(d, A, n, V3{0, 0, 0}, p);
-    CHECK(f[1] == doctest::Approx(pn * A).epsilon(1e-12));
+    CHECK(f[1] == rel(pn * A).epsilon(1e-12));
     // approaching (v_n < 0 along n): more push; receding: less, never a pull
     const Real v = 1e-3;
     f = contactForce(d, A, n, V3{0, -v, 0}, p);
-    CHECK(f[1] == doctest::Approx((pn + 0.5 * v) * A).epsilon(1e-12));
+    CHECK(f[1] == rel((pn + 0.5 * v) * A).epsilon(1e-12));
     f = contactForce(d, A, n, V3{0, 1.0, 0}, p);
-    CHECK(f[1] == doctest::Approx(0.0));
+    CHECK(f[1] == 0.0);
     // sliding fast: kinetic friction mu p_n against the slip
     f = contactForce(d, A, n, V3{0.1, 0, 0}, p);
-    CHECK(f[0] == doctest::Approx(-0.3 * pn * A).epsilon(1e-12));
-    CHECK(f[1] == doctest::Approx(pn * A).epsilon(1e-12));
+    CHECK(f[0] == rel(-0.3 * pn * A).epsilon(1e-12));
+    CHECK(f[1] == rel(pn * A).epsilon(1e-12));
     // sliding slowly: regularised, slip_regularization |v_t|
     f = contactForce(d, A, n, V3{0, 0, 1e-6}, p);
-    CHECK(f[2] == doctest::Approx(-10.0 * 1e-6 * A).epsilon(1e-9));
+    CHECK(f[2] == rel(-10.0 * 1e-6 * A).epsilon(1e-9));
     // two membranes, one sliding past the other: equal and opposite totals
     MembraneParams3D mp;
     Membrane3D a(TriMesh::icosphere(3, 5.0, {10, 16, 16}), mp), b(TriMesh::icosphere(3, 5.0, {20.6, 16, 16}), mp);
@@ -151,10 +154,10 @@ TEST_CASE("Static friction with contact history (Cundall-Strack): sticks, then s
     int slip_step = -1;
     for (int st = 1; st <= 400; ++st) {
         const V3 f = contactForce(d, A, n, V3{v, 0, 0}, p, &spr, static_cast<unsigned>(st));
-        CHECK(f[1] == doctest::Approx(pn * A).epsilon(1e-12));
+        CHECK(f[1] == rel(pn * A).epsilon(1e-12));
         if (slip_step < 0) {
             if (-f[0] < kt * v * st * A * 0.999) slip_step = st;
-            else CHECK(-f[0] == doctest::Approx(kt * v * st * A).epsilon(1e-9));   // the spring loads linearly
+            else CHECK(-f[0] == rel(kt * v * st * A).epsilon(1e-9));   // the spring loads linearly
         } else {
             // then stick-slip between the kinetic and the static limits (mu < mu_s)
             CHECK(-f[0] >= 0.2 * pn * A * (1 - 1e-9));
@@ -166,7 +169,7 @@ TEST_CASE("Static friction with contact history (Cundall-Strack): sticks, then s
     ContactSpring s1;
     V3 f1{0, 0, 0};
     for (int st = 1; st <= 200; ++st) f1 = contactForce(d, A, n, V3{v, 0, 0}, p, &s1, static_cast<unsigned>(st));
-    CHECK(-f1[0] == doctest::Approx(0.2 * pn * A).epsilon(1e-9));
+    CHECK(-f1[0] == rel(0.2 * pn * A).epsilon(1e-9));
     p.static_friction_coeff = 0.4;
     // it gave way where the spring reached mu_s p_n
     const int expect = static_cast<int>(std::ceil(0.4 * pn / (kt * v)));
@@ -178,23 +181,23 @@ TEST_CASE("Static friction with contact history (Cundall-Strack): sticks, then s
     const V3 n2{std::sin(0.3), std::cos(0.3), 0};
     contactForce(d, A, n2, V3{0, 0, 0}, p, &s2, 1);
     CHECK(std::abs(s2.xi[0] * n2[0] + s2.xi[1] * n2[1]) < 1e-15);
-    CHECK(std::sqrt(s2.xi[0] * s2.xi[0] + s2.xi[1] * s2.xi[1]) == doctest::Approx(0.01));
+    CHECK(std::sqrt(s2.xi[0] * s2.xi[0] + s2.xi[1] * s2.xi[1]) == rel(0.01));
 }
 
 TEST_CASE("Lubrication: Brenner's factor, the correction and a squeeze film between membranes") {
     // Brenner (1961): known values of the exact series
-    CHECK(brennerFactor(1.0) == doctest::Approx(2.1255).epsilon(5e-4));
+    CHECK(brennerFactor(1.0) == rel(2.1255).epsilon(5e-4));
     for (Real h : {0.01, 0.003})   // Cox & Brenner (1967): 1/h + (1/5) ln(1/h) + 0.971
-        CHECK(brennerFactor(h) == doctest::Approx(1.0 / h + 0.2 * std::log(1.0 / h) + 0.971).epsilon(0.002));
+        CHECK(brennerFactor(h) == rel(1.0 / h + 0.2 * std::log(1.0 / h) + 0.971).epsilon(0.002));
     LubricationParams3D lp;
     lp.enabled = true;
     const Real mu = 1.0 / 6.0, a = 4.0;
-    CHECK(lubricationCoefficient(a, lp.h_c, mu, lp) == doctest::Approx(0.0));
-    CHECK(lubricationCoefficient(a, 2.0, mu, lp) == doctest::Approx(0.0));
+    CHECK(lubricationCoefficient(a, lp.h_c, mu, lp) == 0.0);
+    CHECK(lubricationCoefficient(a, 2.0, mu, lp) == 0.0);
     // joins with zero slope at h_c, tends to 6 pi mu a^2 / h at small gaps
     const Real e = 1e-4;
     CHECK(lubricationCoefficient(a, lp.h_c - e, mu, lp) < 1e-6);
-    CHECK(lubricationCoefficient(a, 0.1, mu, lp) == doctest::Approx(6 * PI * mu * a * a * 0.81 / 0.1).epsilon(1e-12));
+    CHECK(lubricationCoefficient(a, 0.1, mu, lp) == rel(6 * PI * mu * a * a * 0.81 / 0.1).epsilon(1e-12));
     // two spheres closing at V: squeeze force on each, equal and opposite
     MembraneParams3D mp;
     Membrane3D A(TriMesh::icosphere(4, 5.0, {10, 16, 16}), mp), B(TriMesh::icosphere(4, 5.0, {20.4, 16, 16}), mp);
@@ -206,7 +209,7 @@ TEST_CASE("Lubrication: Brenner's factor, the correction and a squeeze film betw
     std::printf("squeeze film: F_A %.4e, xi V %.4e, F_A + F_B %.1e\n", sa[0], xi_expect * 2e-4, sa[0] + sb[0]);
     CHECK(sa[0] < 0.0);
     CHECK(std::abs(sa[0] + sb[0]) < 1e-12 * std::abs(sa[0]));
-    CHECK(-sa[0] == doctest::Approx(xi_expect * 2e-4).epsilon(0.15));   // closest gap 0.4 at one vertex pair
+    CHECK(-sa[0] == rel(xi_expect * 2e-4).epsilon(0.15));   // closest gap 0.4 at one vertex pair
     // receding: the film pulls them back together (lubrication is symmetric)
     for (auto& v : vA) v[0] = -1e-4;
     for (auto& v : vB) v[0] = 1e-4;
@@ -258,7 +261,7 @@ TEST_CASE("Adhesion: receptors follow area, Bell kinetics, momentum") {
         const double frac = acc / cnt / reach, th = pf / (pf + pb * (1 - pf));
         std::printf("bound fraction %.4f, theory %.4f (k_on/(k_on+k_off) = %.4f), %d receptors\n", frac, th,
                     a.wall_k_on / (a.wall_k_on + a.wall_k_off), reach);
-        CHECK(frac == doctest::Approx(th).epsilon(0.02));
+        CHECK(frac == rel(th).epsilon(0.02));
     }
     // 3. Bell lifetime of loaded bonds
     {
@@ -299,7 +302,7 @@ TEST_CASE("Adhesion: receptors follow area, Bell kinetics, momentum") {
             nb += static_cast<int>(ids.size());
         }
         std::printf("loaded bonds: mean lifetime %.2f, Bell %.2f, over %d bonds\n", meas / nb, expect / nb, nb);
-        CHECK(meas / nb == doctest::Approx(expect / nb).epsilon(0.08));
+        CHECK(meas / nb == rel(expect / nb).epsilon(0.08));
     }
     // 4. bonds between two cells: equal and opposite, along the pull
     {
@@ -383,13 +386,13 @@ TEST_CASE("Adhesion rules: types, walls, obstacles, several bonds per site, comp
     const auto wl = sitting(a, 0, {}, 6000);
     std::printf("bonds: wall ligands %.1f, obstacle ligands (k_off x 3) %.1f; ratio %.3f, expected %.3f\n", wl[0], ob[1],
                 ob[1] / wl[0], (0.02 / 0.05) / (0.02 / 0.03));
-    CHECK(ob[1] / wl[0] == doctest::Approx((0.02 / 0.05) / (0.02 / 0.03)).epsilon(0.06));
+    CHECK(ob[1] / wl[0] == rel((0.02 / 0.05) / (0.02 / 0.03)).epsilon(0.06));
     // competing channels: both kinds in reach, equal off rates, k_on 0.02 against 0.01
     AdhesionParams3D c = a;
     c.obstacle_adhesion = true; c.obstacle_k_on = 0.01; c.obstacle_k_off = 0.01; c.wall_ligand_spacing = 0.25;
     const auto both = sitting(c, 0, lay, 6000);
     std::printf("competing: wall %.1f, obstacle %.1f bonds, ratio %.3f (k_on ratio 2)\n", both[0], both[1], both[0] / both[1]);
-    CHECK(both[0] / both[1] == doctest::Approx(2.0).epsilon(0.08));
+    CHECK(both[0] / both[1] == rel(2.0).epsilon(0.08));
     // several bonds per receptor
     AdhesionParams3D m = a;
     m.max_bonds_per_receptor = 3; m.wall_k_on = 0.5; m.wall_k_off = 0.001;
@@ -399,9 +402,9 @@ TEST_CASE("Adhesion rules: types, walls, obstacles, several bonds per site, comp
     // the wall's catch-slip rates
     AdhesionParams3D cs; cs.use_catch_slip = true; cs.wall_k_off_catch = 0.2; cs.wall_k_off_slip = 0.0;
     Adhesion3D adc(cs);
-    CHECK(adc.koff(0.0, Adhesion3D::WALL) == doctest::Approx(0.2));
-    CHECK(adc.koff(0.0, Adhesion3D::OBSTACLE) == doctest::Approx(0.2));
-    CHECK(adc.koff(0.0, Adhesion3D::CELL) == doctest::Approx(cs.k_off_catch + cs.k_off_slip));
+    CHECK(adc.koff(0.0, Adhesion3D::WALL) == rel(0.2));
+    CHECK(adc.koff(0.0, Adhesion3D::OBSTACLE) == rel(0.2));
+    CHECK(adc.koff(0.0, Adhesion3D::CELL) == rel(cs.k_off_catch + cs.k_off_slip));
 }
 
 TEST_CASE("Rigid sphere against a capsule: contact and squeeze film match a meshed sphere, torque") {
@@ -420,7 +423,7 @@ TEST_CASE("Rigid sphere against a capsule: contact and squeeze film match a mesh
     std::printf("sphere-capsule contact: analytic sphere %.5e, meshed sphere %.5e; torque %.1e\n", fs[0], fm[0],
                 std::abs(tq[0]) + std::abs(tq[1]) + std::abs(tq[2]));
     CHECK(fs[0] < 0.0);
-    CHECK(fs[0] == doctest::Approx(fm[0]).epsilon(0.03));
+    CHECK(fs[0] == rel(fm[0]).epsilon(0.03));
     CHECK(std::abs(tq[0]) + std::abs(tq[1]) + std::abs(tq[2]) < 1e-12);   // radial forces: no torque
     // sliding friction on the sphere's surface gives it a torque R x f_t
     p.friction_coeff = 0.3;
@@ -429,7 +432,7 @@ TEST_CASE("Rigid sphere against a capsule: contact and squeeze film match a mesh
     const V3 ff = sphereMembraneContact(cap, c, R, V3{0, 0, 0}, V3{0, 0, 0}, p, F3, &vcap, nullptr, tq);
     std::printf("with friction: force on membrane y %.3e, torque on sphere z %.3e (R F_y %.3e)\n", ff[1], tq[2], R * ff[1]);
     CHECK(ff[1] < 0.0);                                        // the membrane is held back
-    CHECK(tq[2] == doctest::Approx(R * ff[1]).epsilon(0.02));  // the arm is -R x on the sphere's near side
+    CHECK(tq[2] == rel(R * ff[1]).epsilon(0.02));  // the arm is -R x on the sphere's near side
     // squeeze film: the sphere approaching the capsule against two meshes
     LubricationParams3D lp;
     lp.enabled = true;
@@ -444,5 +447,127 @@ TEST_CASE("Rigid sphere against a capsule: contact and squeeze film match a mesh
     const V3 lm = membraneLubrication(near, ballN, V3{0, 0, 0}, aeff, mu, lp, G2, Gb, vc, vb);
     std::printf("sphere-capsule squeeze film: analytic sphere %.5e, meshed sphere %.5e\n", ls[0], lm[0]);
     CHECK(ls[0] < 0.0);
-    CHECK(ls[0] == doctest::Approx(lm[0]).epsilon(0.15));
+    CHECK(ls[0] == rel(lm[0]).epsilon(0.15));
+}
+
+TEST_CASE("Hookean spring network and membrane viscosity on the mesh edges") {
+    // lattice moduli of linear springs k = 4 Gs / sqrt(3): mu = Gs, K = 2 Gs
+    const Real k = 4.0 / std::sqrt(3.0), Acell = std::sqrt(3.0) / 2.0, e = 1e-4;
+    auto energy = [&](Real Fxx, Real Fyy) {
+        Real E = 0;
+        for (int j = 0; j < 3; ++j) {
+            const Real a = j * PI / 3;
+            const Real l = std::hypot(Fxx * std::cos(a), Fyy * std::sin(a));
+            E += 0.5 * k * (l - 1.0) * (l - 1.0);
+        }
+        return E / Acell;
+    };
+    const Real mu = energy(1 + e, 1 - e) / (2 * e * e), K = energy(1 + e, 1 + e) / (2 * e * e);
+    std::printf("Hookean lattice: mu %.5f (target 1), K %.5f (target 2)\n", mu, K);
+    CHECK(mu == rel(1.0).epsilon(1e-3));
+    CHECK(K == rel(2.0).epsilon(1e-3));
+    // the same coefficient for dashpots: a lattice sheared at rate D_xy has shear stress 2 eta D_xy
+    {
+        const Real eta = 1.0, gam = 4.0 * eta / std::sqrt(3.0), D = 1e-3;
+        Real sxy = 0;
+        for (int j = 0; j < 3; ++j) {
+            const Real a = j * PI / 3, ex = std::cos(a), ey = std::sin(a);
+            const Real ldot = 2 * D * ex * ey;           // r . D r for a unit edge, D = [[0, D], [D, 0]]
+            sxy += gam * ldot * ex * ey;                  // virial: f (along the edge) x r
+        }
+        sxy /= Acell;
+        std::printf("dashpot lattice: shear stress / (2 eta D) = %.5f\n", sxy / (2 * eta * D));
+        CHECK(sxy / (2 * eta * D) == rel(1.0).epsilon(1e-9));
+    }
+    MembraneParams3D p;
+    p.law = MembraneLaw3D::HOOKEAN; p.Gs = 0.01; p.kb = 0.01; p.kA = 0.1; p.kV = 0.1;
+    Membrane3D mem(TriMesh::redCell(3, 5.0), p);
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<Real> u(-0.1, 0.1);
+    for (auto& v : mem.positions()) { v[0] = 1.1 * v[0] + u(rng); v[1] += u(rng); v[2] += u(rng); }
+    std::vector<V3> F;
+    mem.forces(F);
+    Real worst = 0, sc = 0;
+    for (int i = 0; i < mem.numVertices(); i += 7)
+        for (int a = 0; a < 3; ++a) {
+            auto& x = mem.positions()[static_cast<size_t>(i)][static_cast<size_t>(a)];
+            const Real xs = x, h = 1e-6;
+            x = xs + h; const Real ep = mem.energy();
+            x = xs - h; const Real em = mem.energy();
+            x = xs;
+            worst = std::max(worst, std::abs(-(ep - em) / (2 * h) - F[static_cast<size_t>(i)][static_cast<size_t>(a)]));
+            sc = std::max(sc, std::abs(F[static_cast<size_t>(i)][static_cast<size_t>(a)]));
+        }
+    std::printf("Hookean gradient check %.1e\n", worst / sc);
+    CHECK(worst / sc < 1e-5);
+    auto radialTension = [](const Membrane3D& s, const std::vector<V3>& G, Real R) {
+        Real fr = 0;
+        for (int i = 0; i < s.numVertices(); ++i) {
+            const auto& x = s.positions()[static_cast<size_t>(i)];
+            const auto& g = G[static_cast<size_t>(i)];
+            fr += (g[0] * x[0] + g[1] * x[1] + g[2] * x[2]) / std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+        }
+        return -fr / (8 * PI * R);
+    };
+    // inflated sphere: K = 2 Gs
+    {
+        MembraneParams3D q; q.law = MembraneLaw3D::HOOKEAN; q.Gs = 0.01;
+        Membrane3D s(TriMesh::icosphere(4, 6.0), q);
+        const Real lam = 1.002;
+        for (auto& v : s.positions()) v = {lam * v[0], lam * v[1], lam * v[2]};
+        std::vector<V3> G;
+        s.forces(G);
+        const Real Kd = radialTension(s, G, 6.0 * lam) / (lam * lam - 1);
+        std::printf("Hookean inflated sphere: K / (2 Gs) = %.4f\n", Kd / (2 * q.Gs));
+        CHECK(Kd / (2 * q.Gs) == rel(1.0).epsilon(0.01));
+    }
+    // inflating at a steady rate: viscous tension 2 eta_m times the area strain rate
+    {
+        MembraneParams3D q; q.eta_m = 0.5;
+        Membrane3D s(TriMesh::icosphere(4, 6.0), q);
+        std::vector<V3> G(s.positions().size(), V3{0, 0, 0});
+        s.addViscousForces(G);   // records the lengths
+        for (auto& g : G) CHECK(g[0] == 0.0);
+        const Real lam = 1.0 + 1e-5;
+        for (auto& v : s.positions()) v = {lam * v[0], lam * v[1], lam * v[2]};
+        s.addViscousForces(G);
+        const Real T = radialTension(s, G, 6.0 * lam);
+        std::printf("viscous inflation: tension / (2 eta_m dalpha/dt) = %.4f\n", T / (2 * q.eta_m * (lam * lam - 1)));
+        CHECK(T / (2 * q.eta_m * (lam * lam - 1)) == rel(1.0).epsilon(0.015));
+        const V3 tot = sum(G);
+        CHECK(std::abs(tot[0]) + std::abs(tot[1]) + std::abs(tot[2]) < 1e-15);   // no net force
+    }
+}
+
+TEST_CASE("Rigid sphere contact: the pressure law integrated over the sphere agrees with a meshed sphere") {
+    ContactParams3D p;
+    p.enabled = true;
+    MembraneParams3D mp;
+    const Real R = 5.0;
+    for (Real h : {0.3, 0.6, 1.0}) {
+        // sphere against sphere: the second one meshed finely
+        const Membrane3D mesh(TriMesh::icosphere(5, R, {20.0 + 2 * R + h, 16, 16}), mp);
+        std::vector<V3> F(mesh.positions().size(), V3{0, 0, 0});
+        V3 tq;
+        const V3 fm = sphereMembraneContact(mesh, {20, 16, 16}, R, V3{0, 0, 0}, V3{0, 0, 0}, p, F, nullptr, nullptr, tq);
+        const V3 fr = rigidContactForce(h, R, R, V3{-1, 0, 0}, V3{0, 0, 0}, p);
+        // sphere against a flat wall
+        WallDistance w({64, 64, 64}, {false, false, true, false, false, false}, [](Index, Index, Index) { return false; });
+        const Membrane3D m2(TriMesh::icosphere(5, R, {32, -0.5 + R + h, 32}), mp);
+        std::vector<V3> F2(m2.positions().size(), V3{0, 0, 0});
+        const V3 fw = wallContact(m2, w, p, F2);
+        const V3 frw = rigidContactForce(h, R, 0.0, V3{0, 1, 0}, V3{0, 0, 0}, p);
+        std::printf("gap %.1f: sphere-sphere %.4e (meshed %.4e), sphere-wall %.4e (meshed %.4e)\n", h, fr[0], -fm[0],
+                    frw[1], fw[1]);
+        CHECK(fr[0] == rel(-fm[0]).epsilon(0.01));
+        CHECK(frw[1] == rel(fw[1]).epsilon(0.01));
+    }
+    // dashpot and friction on the contact area; Cundall-Strack spring
+    p.damping_normal = 0.5; p.friction_coeff = 0.3; p.friction_model = 1;
+    ContactSpring spr;
+    const V3 f0 = rigidContactForce(0.5, 5.0, 5.0, V3{0, 1, 0}, V3{0, 0, 0}, p, &spr, 1);
+    const V3 f1 = rigidContactForce(0.5, 5.0, 5.0, V3{0, 1, 0}, V3{1e-3, -1e-4, 0}, p, &spr, 2);
+    CHECK(f1[1] == rel(f0[1] + 0.5 * 1e-4 * 2 * PI * 2.5 * 1.0).epsilon(1e-9));   // A = 2 pi R_eff (rc - h)
+    CHECK(f1[0] < 0.0);
+    CHECK(-f1[0] <= 0.3 * f1[1] * (1 + 1e-12));
 }

@@ -273,6 +273,7 @@ void Membrane3D::build(const TriMesh& ref) {
         Edge ed{a, b, c, it->second, 0.0, 0.0, 0.0, 0.0};
         ed.l0 = norm(sub(x_[static_cast<size_t>(b)], x_[static_cast<size_t>(a)]));
         if (p_.law == MembraneLaw3D::SPRING_NETWORK) wlcPowCalibrate(ed.l0, p_.x0, p_.pow_m, p_.Gs, ed.kTp, ed.kp);
+        if (p_.law == MembraneLaw3D::HOOKEAN) ed.kTp = 4.0 * p_.Gs / std::sqrt(3.0);   // spring constant
         ed.theta0 = dihedral(x_[static_cast<size_t>(a)], x_[static_cast<size_t>(b)], x_[static_cast<size_t>(c)],
                              x_[static_cast<size_t>(it->second)]);
         edges_.push_back(ed);
@@ -297,7 +298,18 @@ Real Membrane3D::forces(std::vector<V3>& F) const {
             addTo(F[static_cast<size_t>(ed.b)], d, -dU / l);
         }
     }
-    for (size_t k = 0; k < f_.size() && p_.law != MembraneLaw3D::SPRING_NETWORK; ++k) {
+    if (p_.law == MembraneLaw3D::HOOKEAN) {
+        for (const auto& ed : edges_) {
+            const V3 d = sub(x_[static_cast<size_t>(ed.b)], x_[static_cast<size_t>(ed.a)]);
+            const Real l = norm(d);
+            const Real dU = ed.kTp * (l - ed.l0);
+            E += 0.5 * ed.kTp * (l - ed.l0) * (l - ed.l0);
+            addTo(F[static_cast<size_t>(ed.a)], d, dU / l);
+            addTo(F[static_cast<size_t>(ed.b)], d, -dU / l);
+        }
+    }
+    const bool edge_law = p_.law == MembraneLaw3D::SPRING_NETWORK || p_.law == MembraneLaw3D::HOOKEAN;
+    for (size_t k = 0; k < f_.size() && !edge_law; ++k) {
         const int i1 = f_[k][0], i2 = f_[k][1], i3 = f_[k][2];
         const V3& x1 = x_[static_cast<size_t>(i1)];
         const V3 e1 = sub(x_[static_cast<size_t>(i2)], x1), e2 = sub(x_[static_cast<size_t>(i3)], x1);
@@ -386,6 +398,24 @@ Real Membrane3D::forces(std::vector<V3>& F) const {
 Real Membrane3D::energy() const {
     std::vector<V3> F;
     return forces(F);
+}
+
+void Membrane3D::addViscousForces(std::vector<V3>& F) {
+    if (!(p_.eta_m > 0.0)) return;
+    const Real gamma = 4.0 * p_.eta_m / std::sqrt(3.0);
+    const bool first = l_prev_.size() != edges_.size();
+    if (first) l_prev_.assign(edges_.size(), 0.0);
+    for (size_t e = 0; e < edges_.size(); ++e) {
+        const auto& ed = edges_[e];
+        const V3 d = sub(x_[static_cast<size_t>(ed.b)], x_[static_cast<size_t>(ed.a)]);
+        const Real l = norm(d);
+        if (!first && l > 1e-15) {
+            const Real f = gamma * (l - l_prev_[e]) / l;   // stretching pulls the ends together
+            addTo(F[static_cast<size_t>(ed.a)], d, f);
+            addTo(F[static_cast<size_t>(ed.b)], d, -f);
+        }
+        l_prev_[e] = l;
+    }
 }
 
 Real Membrane3D::volume() const {

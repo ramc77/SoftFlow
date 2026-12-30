@@ -82,6 +82,10 @@ struct RigidSphere {
     // against membranes (stage 4; applied explicitly in the next velocity update).
     std::array<Real, 3> capsule_force{0.0, 0.0, 0.0};
     std::array<Real, 3> capsule_torque{0.0, 0.0, 0.0};
+    // Contact force and torque from other spheres and the walls at the last
+    // step (stage 4, with setContact; Derjaguin form of the membrane law).
+    std::array<Real, 3> contact_force{0.0, 0.0, 0.0};
+    std::array<Real, 3> contact_torque{0.0, 0.0, 0.0};
 };
 
 struct SphereParams {
@@ -136,7 +140,7 @@ public:
     const Adhesion3D* adhesion() const { return adh_.get(); }
     const LubricationParams3D& lubrication() const { return lub_; }
     /// Contact between capsules and with walls (stage 4); off by default.
-    void setContact(const ContactParams3D& c) { contact_ = c; walls_.reset(); chist_.clear(); }
+    void setContact(const ContactParams3D& c) { contact_ = c; walls_.reset(); chist_.clear(); shist_.clear(); }
     const ContactParams3D& contact() const { return contact_; }
     /// Total contact force on capsule i at the last step (from other capsules and walls).
     std::array<Real, 3> contactForce(int i) const {
@@ -186,6 +190,8 @@ private:
     void sphereLubrication();
     void capsuleLubrication(std::vector<std::vector<V3>>& F);
     void sphereCapsuleForces(std::vector<std::vector<V3>>& F, bool contact);
+    void sphereContacts();
+    std::vector<ContactHistory3D> shist_;   // per sphere: springs against other spheres (j) and walls (-1)
     V3 nearestImage(const V3& from, const V3& x) const;
     WallDistance& walls();
     std::unique_ptr<WallDistance> walls_;

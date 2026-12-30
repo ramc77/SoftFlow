@@ -164,7 +164,7 @@ def test_write_vtk_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("call", [
-    lambda s: s.particle_type("cap"),                    # Hookean springs: 2D only
+    lambda s: s.clog_monitor(),
     lambda s: s.quasi2d(gap=4.0),
     lambda s: s.scalar_transport(),
     lambda s: s.gravity(0.0, -1e-6),
@@ -273,8 +273,9 @@ def test_simulation_facade_spheres():
 
 def test_capsule_options_not_in_3d_name_the_stage():
     s = SoftFlowSimulation().domain(16, 16, 16, dim=3)
-    with pytest.raises(NotAvailableIn3D, match="2D only"):
-        s.particle_type("cap", model="hookean")
+    s.particle_type("hk", model="hookean", k_stretch=0.01)   # Hookean springs are 3D too since stage 4
+    with pytest.raises(ValueError, match="G_s is not used"):
+        s.particle_type("hk2", model="hookean", G_s=0.01)
     s.particle_type("net", model="wlc", G_s=0.01)   # the WLC-POW network is 3D too since stage 4
     with pytest.raises(NotAvailableIn3D):
         s.gravity(0, -1e-6)                       # gravity on the fluid: not yet in 3D
@@ -587,3 +588,121 @@ def test_sphere_pushes_a_capsule_with_contact_and_lubrication_in_3d():
     assert min(gaps) > 0.1                               # contact keeps the membrane off the sphere
     assert s.particle_velocities()[1, 0] > 5e-4          # the capsule is pushed along
     assert sp.capsule_force[0] < 0.0                     # and pushes back on the sphere
+
+
+def test_hookean_and_membrane_viscosity_in_3d():
+    # Hookean springs with k_stretch = G_s deform like neo-Hookean at small
+    # strain; membrane viscosity slows the start-up and leaves the steady shape
+    D = {}
+    for key, kw in (("nh", dict(model="neo_hookean", G_s=0.01)), ("hk", dict(model="hookean", k_stretch=0.01)),
+                    ("visc", dict(model="neo_hookean", G_s=0.01, eta_membrane=2.0))):
+        s = SoftFlowSimulation().domain(24, 24, 24, dim=3)
+        s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+        s.moving_wall(0.02, -0.02)
+        s.particle_type("c", **kw)
+        s.particle("c", center=(11.5, 11.5, 11.5), radius=4)
+        s.run(150)
+        early = s.capsule_deformation()[0, 0]
+        s.run(2350)
+        D[key] = (early, s.capsule_deformation()[0, 0])
+    assert D["hk"][1] == pytest.approx(D["nh"][1], rel=0.1)
+    assert D["visc"][0] < 0.8 * D["nh"][0]                     # slower to deform
+    assert D["visc"][1] == pytest.approx(D["nh"][1], rel=0.15)  # about the same steady shape
+
+
+def test_rigid_sphere_contact_in_3d():
+    # a heavy sphere settles onto the wall and rests where the contact force
+    # holds its buoyant weight
+    import softflow_core as sc
+    g = 1e-4
+    p = sc.ContactParams3D()
+    p.enabled = True
+    W = 0.5 * 4.0 / 3.0 * np.pi * 4.0 ** 3 * g
+    lo, hi = 0.26, 1.49   # the gap where contact holds the weight
+    for _ in range(60):
+        m = 0.5 * (lo + hi)
+        lo, hi = (m, hi) if sc.rigid_sphere_normal_force(4.0, 0.0, m, p) > W else (lo, m)
+    s = SoftFlowSimulation().domain(20, 20, 20, dim=3)
+    s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s.particle_type("ball", is_rigid=True, density=1.5)
+    s.particle("ball", center=(9.5, 0.5 + 4.0 + 1.0, 9.5), radius=4)
+    s.gravity(0.0, -g, apply_to="particles")
+    s.interaction("particle-wall", epsilon=1e-3, r_cut=1.5)
+    hs = []
+    for _ in range(12):
+        s.run(500)
+        sp = s._fluid3d.spheres.sphere(0)
+        hs.append(sp.center[1] + 0.5 - 4.0)
+    assert min(hs) > lo - 0.03                          # no overshoot into the wall
+    assert hs[-1] == pytest.approx(lo, abs=0.04)        # rests where contact holds the weight
+    assert sp.contact_force[1] == pytest.approx(W, rel=0.15)
+    # two spheres driven at each other stop short of touching
+    s = SoftFlowSimulation().domain(40, 20, 20, dim=3)
+    s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s.particle_type("ball", is_rigid=True, density=1.5)
+    s.particle("ball", center=(15.5, 9.5, 9.5), radius=4)
+    s.particle("ball", center=(25.0, 9.5, 9.5), radius=4)
+    s.interaction("particle-particle", epsilon=1e-3, r_cut=1.5)
+    s.initialize()
+    sus = s._fluid3d.spheres
+    gaps = []
+    for _ in range(30):
+        for i, f in ((0, 5e-3), (1, -5e-3)):
+            sus.sphere(i).external_force = [f, 0.0, 0.0]
+        s.run(100)
+        gaps.append(sus.sphere(1).center[0] - sus.sphere(0).center[0] - 8.0)
+    assert min(gaps) > 0.0
+    f0, f1 = sus.sphere(0).contact_force[0], sus.sphere(1).contact_force[0]
+    assert f0 < 0.0 and f0 == pytest.approx(-f1, rel=1e-12)
+
+
+def test_generate_in_a_region_in_3d():
+    import warnings
+    s = SoftFlowSimulation().domain(40, 32, 32, dim=3)
+    s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s.particle_type("rbc", model="skalak", G_s=0.01, C_skalak=10.0, shape="rbc")
+    s.particle_type("ball", is_rigid=True)
+    s.region("box", x=(0, 40), y=(0, 32), z=(0, 32))
+    s.generate("rbc", None, "box", radius=4, volume_fraction=0.08, seed=3, num_nodes=642)
+    s.generate("ball", 5, "box", radius=3, seed=4)
+    s.run(1)
+    v = s.capsule_volumes()
+    n_rbc = len(v)
+    import softflow_core as sc
+    vcell = sc.TriMesh.redCell(3, 4.0).volume()
+    assert n_rbc == round(0.08 * 40 * 32 * 32 / vcell)
+    # every pair apart by at least the enclosing radii plus the gap, walls clear
+    caps = [s.capsule_vertices(i) for i in range(n_rbc)]
+    cents = [x.mean(axis=0) for x in caps]
+    for i in range(n_rbc):
+        assert caps[i][:, 1].min() > 0.5 and caps[i][:, 1].max() < 32 - 1.5
+        for j in range(i):
+            d = cents[i] - cents[j]
+            d[[0, 2]] -= np.array([40, 32]) * np.round(d[[0, 2]] / np.array([40, 32]))
+            assert np.linalg.norm(d) >= 8.0 + 1.0 - 1e-6
+    # random orientations: the cells' axes point different ways
+    axes = []
+    for x in caps:
+        w, V = np.linalg.eigh(np.cov((x - x.mean(axis=0)).T))
+        axes.append(V[:, 0])
+    assert np.std([abs(a[2]) for a in axes]) > 0.1
+    # FCC fill packs more than random addition; asking for too many warns
+    s2 = SoftFlowSimulation().domain(24, 24, 24, dim=3)
+    s2.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s2.particle_type("ball", is_rigid=True)
+    s2.region("all")
+    s2.generate("ball", 1000, "all", radius=2.5, method="fill", min_gap=1.0)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        s2.initialize()
+    assert any("placed" in str(x.message) for x in w)
+    n_fill = len(s2.particle_velocities())
+    s3 = SoftFlowSimulation().domain(24, 24, 24, dim=3)
+    s3.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s3.particle_type("ball", is_rigid=True)
+    s3.region("all")
+    s3.generate("ball", 1000, "all", radius=2.5, method="random", min_gap=1.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s3.initialize()
+    assert n_fill >= len(s3.particle_velocities()) > 20

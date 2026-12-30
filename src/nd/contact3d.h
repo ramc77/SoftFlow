@@ -87,6 +87,18 @@ struct ContactHistory3D {
 /// surface to the vertex.
 V3 contactForce(Real d, Real A, const V3& n, const V3& v, const ContactParams3D& p,
                 ContactSpring* spring = nullptr, unsigned stamp = 0);
+/// Integral of the contact pressure from gap h to r_cut.
+Real contactPressureIntegral(Real h, const ContactParams3D& p);
+/// Contact of a rigid sphere (radius R1) with another sphere (radius R2) or,
+/// with R2 = 0, a flat wall, at gap h: the membrane pressure law integrated
+/// over the sphere surfaces (for two spheres both ways, averaged, as between
+/// membranes; for a wall 2 pi R1 int_h^rc p(d) dd, exact for a plane), the
+/// dashpot and friction acting on the area 2 pi R_eff (rc - h) within range.
+/// n points from the other surface to this body, v is this body's velocity
+/// relative to the other at the contact point.
+Real rigidSphereNormalForce(Real R1, Real R2, Real h, const ContactParams3D& p);
+V3 rigidContactForce(Real h, Real R1, Real R2, const V3& n, const V3& v, const ContactParams3D& p,
+                     ContactSpring* spring = nullptr, unsigned stamp = 0);
 
 // Lubrication: the squeeze-film force the lattice cannot resolve at gaps below
 // h_c, after Nguyen & Ladd (PRE 66, 046708, 2002):

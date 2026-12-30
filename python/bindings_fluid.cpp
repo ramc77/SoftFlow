@@ -131,7 +131,8 @@ void bindMembranes(py::module_& m) {
         .value("NEO_HOOKEAN", MembraneLaw3D::NEO_HOOKEAN)
         .value("SKALAK", MembraneLaw3D::SKALAK)
         .value("YEOH", MembraneLaw3D::YEOH)
-        .value("SPRING_NETWORK", MembraneLaw3D::SPRING_NETWORK);
+        .value("SPRING_NETWORK", MembraneLaw3D::SPRING_NETWORK)
+        .value("HOOKEAN", MembraneLaw3D::HOOKEAN);
     py::class_<MembraneParams3D>(m, "MembraneParams3D")
         .def(py::init<>())
         .def_readwrite("law", &MembraneParams3D::law)
@@ -143,7 +144,8 @@ void bindMembranes(py::module_& m) {
         .def_readwrite("viscosity_ratio", &MembraneParams3D::viscosity_ratio)
         .def_readwrite("density", &MembraneParams3D::density)
         .def_readwrite("x0", &MembraneParams3D::x0)
-        .def_readwrite("pow_m", &MembraneParams3D::pow_m);
+        .def_readwrite("pow_m", &MembraneParams3D::pow_m)
+        .def_readwrite("eta_m", &MembraneParams3D::eta_m);
     py::class_<ContactParams3D>(m, "ContactParams3D")
         .def(py::init<>())
         .def_readwrite("enabled", &ContactParams3D::enabled)
@@ -167,6 +169,8 @@ void bindMembranes(py::module_& m) {
         .def_readwrite("h_min", &LubricationParams3D::h_min)
         .def_readwrite("xi_max", &LubricationParams3D::xi_max)
         .def_readwrite("walls", &LubricationParams3D::walls);
+    m.def("rigid_sphere_normal_force", &rigidSphereNormalForce, py::arg("R1"), py::arg("R2"), py::arg("h"),
+          py::arg("params"), "contact normal force between rigid spheres (R2 = 0: a sphere and a flat wall)");
     m.def("brenner_factor", [](Real h_over_a) { return brennerFactor(h_over_a); }, py::arg("h_over_a"),
           "Brenner (1961) drag factor F / (6 pi mu a U) for a sphere approaching a plane wall");
     py::class_<AdhesionParams3D>(m, "AdhesionParams3D")
@@ -301,7 +305,9 @@ void bind_lbfluid(py::module_& m) {
         .def_readonly("torque", &RigidSphere::torque)
         .def_readonly("lubrication_force", &RigidSphere::lubrication_force)
         .def_readonly("capsule_force", &RigidSphere::capsule_force)
-        .def_readonly("capsule_torque", &RigidSphere::capsule_torque);
+        .def_readonly("capsule_torque", &RigidSphere::capsule_torque)
+        .def_readonly("contact_force", &RigidSphere::contact_force)
+        .def_readonly("contact_torque", &RigidSphere::contact_torque);
     m.def("peskin4", &peskin4, py::arg("r"));
     m.def("default_retraction", &defaultRetraction, py::arg("radius"));
     bindFluid<D2Q9Lattice>(m, "LBFluid_D2Q9");

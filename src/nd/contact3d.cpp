@@ -87,12 +87,11 @@ Real contactPressure(Real d, const ContactParams3D& p) {
     return p.epsilon * (std::pow(p.sigma / dd, p.power) - std::pow(p.sigma / p.r_cut, p.power));
 }
 
-V3 contactForce(Real d, Real A, const V3& n, const V3& v, const ContactParams3D& p, ContactSpring* spring,
-                unsigned stamp) {
-    if (!(d < p.r_cut)) return {0, 0, 0};
+namespace {
+// normal pressure pn (>= 0) on area A plus the friction of the chosen law
+V3 forceFromPressure(Real pn, Real A, const V3& n, const V3& v, const ContactParams3D& p, ContactSpring* spring,
+                     unsigned stamp) {
     const Real vn = dot(v, n);
-    Real pn = contactPressure(d, p) - p.damping_normal * vn;
-    if (pn < 0.0) pn = 0.0;                   // no attraction
     V3 f = mul(pn * A, n);
     const V3 vt = sub(v, mul(vn, n));
     if (p.friction_model == 1 && spring) {
@@ -126,6 +125,75 @@ V3 contactForce(Real d, Real A, const V3& n, const V3& v, const ContactParams3D&
         }
     }
     return f;
+}
+}  // namespace
+
+V3 contactForce(Real d, Real A, const V3& n, const V3& v, const ContactParams3D& p, ContactSpring* spring,
+                unsigned stamp) {
+    if (!(d < p.r_cut)) return {0, 0, 0};
+    Real pn = contactPressure(d, p) - p.damping_normal * dot(v, n);
+    if (pn < 0.0) pn = 0.0;                   // no attraction
+    return forceFromPressure(pn, A, n, v, p, spring, stamp);
+}
+
+Real contactPressureIntegral(Real h, const ContactParams3D& p) {
+    if (h >= p.r_cut) return 0.0;
+    const Real df = 0.25 * p.sigma, P = static_cast<Real>(p.power), rc = p.r_cut;
+    auto I = [&](Real x) {   // integral of the pressure from x to r_cut
+        return p.epsilon * (std::pow(p.sigma, P) * (std::pow(x, 1.0 - P) - std::pow(rc, 1.0 - P)) / (P - 1.0) -
+                            std::pow(p.sigma / rc, P) * (rc - x));
+    };
+    if (h >= df) return I(h);
+    return I(df) + contactPressure(df, p) * (df - h);
+}
+
+namespace {
+// normal force on sphere A (radius Ra) from the pressure on the surface of
+// sphere B (radius Rb) at centre distance r: the pressure of each patch of B
+// at its distance d to A's surface, projected on the line of centres
+Real sphereOnSphere(Real Ra, Real Rb, Real r, const ContactParams3D& p) {
+    auto dist = [&](Real th) {
+        const Real x = r - Rb * std::cos(th), rho = Rb * std::sin(th);
+        return std::sqrt(x * x + rho * rho) - Ra;
+    };
+    if (!(dist(0.0) < p.r_cut)) return 0.0;
+    Real lo = 0.0, hi = PI / 2;   // the angle where the gap reaches r_cut
+    if (dist(hi) < p.r_cut) hi = PI;
+    for (int it = 0; it < 60; ++it) {
+        const Real m = 0.5 * (lo + hi);
+        (dist(m) < p.r_cut ? lo : hi) = m;
+    }
+    const int N = 400;    // Simpson
+    const Real dth = hi / N;
+    Real F = 0.0;
+    for (int k = 0; k <= N; ++k) {
+        const Real th = k * dth;
+        const Real x = r - Rb * std::cos(th), rho = Rb * std::sin(th);
+        const Real D = std::sqrt(x * x + rho * rho);
+        const Real w = (k == 0 || k == N) ? 1.0 : (k % 2 ? 4.0 : 2.0);
+        F += w * contactPressure(D - Ra, p) * (x / D) * 2.0 * PI * Rb * Rb * std::sin(th);
+    }
+    return F * dth / 3.0;
+}
+}  // namespace
+
+Real rigidSphereNormalForce(Real R1, Real R2, Real h, const ContactParams3D& p) {
+    if (R2 <= 0.0) return 2.0 * PI * R1 * contactPressureIntegral(h, p);   // a flat wall: exact
+    const Real r = R1 + R2 + h;
+    return 0.5 * (sphereOnSphere(R1, R2, r, p) + sphereOnSphere(R2, R1, r, p));
+}
+
+V3 rigidContactForce(Real h, Real R1, Real R2, const V3& n, const V3& v, const ContactParams3D& p,
+                     ContactSpring* spring, unsigned stamp) {
+    if (!(h < p.r_cut)) return {0, 0, 0};
+    // the membrane pressure law integrated over the sphere's surface (both
+    // ways for two spheres, averaged, as between membranes); the dashpot and
+    // friction act on the area within range, 2 pi R_eff (rc - h)
+    const Real Reff = R2 > 0.0 ? R1 * R2 / (R1 + R2) : R1;
+    const Real A = 2.0 * PI * Reff * (p.r_cut - h);
+    Real pn = rigidSphereNormalForce(R1, R2, h, p) / A - p.damping_normal * dot(v, n);
+    if (pn < 0.0) pn = 0.0;
+    return forceFromPressure(pn, A, n, v, p, spring, stamp);
 }
 
 V3 closestPointOnTriangle(const V3& p, const V3& a, const V3& b, const V3& c, Real w[3]) {

@@ -40,6 +40,13 @@ strict build); stage 1 to 3 3D results unchanged too.
   `wall_k_off_slip`; competing bond channels as in 2D.
 - **Rigid spheres against capsules in 3D**: contact (with friction and its
   torque on the sphere) and lubrication.
+- **3D Hookean springs and membrane viscosity**: `model="hookean"` (the 2D
+  default; `k_stretch` is the network's shear modulus) and `eta_membrane`
+  (surface shear viscosity, default 0 in 3D).
+- **3D contact of rigid spheres** with spheres and walls, with friction and
+  torque.
+- **3D random insertion**: `region(name, x, y, z)` and `generate(...)`, with
+  `volume_fraction` for a haematocrit, random orientations for red cells.
 - C++ `TriMesh::redCell`, `relaxStatic` (FIRE), `nd::contact3d`, `nd::adhesion3d`,
   `MembraneLaw3D::SPRING_NETWORK`, `LubricationParams3D`, `brennerFactor`,
   `LBFluid::setViscosityField`, `SphereSuspension::setContact`,

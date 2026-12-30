@@ -683,15 +683,24 @@ class SoftFlowSimulation:
     def _particle_type_3d(self, name, is_rigid, density, shape, model, *, G_s=None, k_stretch=0.1,
                           C_skalak=10.0, C_yeoh=1.0 / 30.0, k_bend=0.0, k_area=0.0, k_perimeter=0.0,
                           viscosity_ratio=1.0, aspect_ratio=1.0, mesh=None, wlc_L_max_ratio=2.2,
-                          wlc_kBT_p=0.0, wlc_k_pow=0.0):
+                          wlc_kBT_p=0.0, wlc_k_pow=0.0, eta_membrane=None):
         if not is_rigid:
             if model == "wlc" and (wlc_kBT_p or wlc_k_pow):
                 raise ValueError("in 3D the WLC-POW springs are calibrated edge by edge from G_s "
                                  "(Fedosov et al. 2010); leave wlc_kBT_p and wlc_k_pow at 0 and set "
                                  "G_s and wlc_L_max_ratio")
-            return self._capsule_type_3d(name, density, shape, model, G_s, k_stretch, C_skalak, C_yeoh,
-                                         k_bend, k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh,
-                                         wlc_L_max_ratio)
+            if model == "hookean" and G_s is not None:
+                raise ValueError("particle_type(model='hookean'): G_s is not used by the Hookean law; set its "
+                                 "stiffness with k_stretch (in 3D the network's shear modulus), or use "
+                                 "model='neo_hookean'/'skalak' for a G_s-based law.")
+            self._capsule_type_3d(name, density, shape, model, G_s, k_stretch, C_skalak, C_yeoh,
+                                  k_bend, k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh,
+                                  wlc_L_max_ratio)
+            eta = 0.0 if eta_membrane is None else float(eta_membrane)
+            if not eta >= 0.0:
+                raise ValueError("eta_membrane must be >= 0")
+            self._particle_types[name]["eta_m"] = eta
+            return self
         if mesh is not None:
             raise ValueError("mesh= is for deformable 3D capsules (is_rigid=False)")
         if shape not in ("circle", "sphere"):
@@ -705,7 +714,7 @@ class SoftFlowSimulation:
 
     def _capsule_type_3d(self, name, density, shape, model, G_s, k_stretch, C_skalak, C_yeoh, k_bend,
                          k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh, wlc_L_max_ratio=2.2):
-        if model not in ("neo_hookean", "skalak", "yeoh", "wlc"):
+        if model not in ("neo_hookean", "skalak", "yeoh", "wlc", "hookean"):
             raise not_in_3d(f"particle_type({name!r}, model={model!r})", "membrane_law")
         if not viscosity_ratio > 0.0:
             raise ValueError("viscosity_ratio must be > 0")
@@ -756,7 +765,7 @@ class SoftFlowSimulation:
         k_area: float = 0.5,
         k_perimeter: float = 0.1,
         gamma_visc: float = 0.01,
-        eta_membrane: float = 0.05,
+        eta_membrane: Optional[float] = None,
         use_helfrich: bool = False,
         kappa_0: float = 0.0,
         viscosity_ratio: float = 1.0,
@@ -850,7 +859,9 @@ class SoftFlowSimulation:
         eta_membrane : float
             Kelvin-Voigt membrane viscosity (strain-rate damping).
             Resists rapid deformation while allowing slow deformation.
-            Higher values = more viscous response. Default 0.05.
+            Higher values = more viscous response. Default 0.05 in 2D. In 3D
+            it is the membrane's surface shear viscosity eta_m (a dashpot on
+            every mesh edge, Fedosov et al. 2010), default 0 (none).
         use_helfrich : bool
             Use a uniform spontaneous curvature ``kappa_0`` as bending
             reference instead of the rest shape.
@@ -885,7 +896,7 @@ class SoftFlowSimulation:
                                           viscosity_ratio=viscosity_ratio,
                                           aspect_ratio=aspect_ratio, mesh=mesh,
                                           wlc_L_max_ratio=wlc_L_max_ratio, wlc_kBT_p=wlc_kBT_p,
-                                          wlc_k_pow=wlc_k_pow)
+                                          wlc_k_pow=wlc_k_pow, eta_membrane=eta_membrane)
         if mesh is not None:
             raise ValueError("particle_type(mesh=...) is for 3D capsules")
         if model == "yeoh":
@@ -924,7 +935,7 @@ class SoftFlowSimulation:
         mp.k_area = k_area
         mp.k_perimeter = k_perimeter
         mp.gamma_visc = gamma_visc
-        mp.eta_membrane = eta_membrane
+        mp.eta_membrane = 0.05 if eta_membrane is None else eta_membrane
 
         # Viscosity contrast
         mp.viscosity_ratio = viscosity_ratio
@@ -1870,12 +1881,12 @@ class SoftFlowSimulation:
     # 8. Regions & particle generation
     # ══════════════════════════════════════════════════════════
 
-    @two_d_only("particles")
     def region(
         self,
         name: str,
         x: Tuple[float, float] = None,
         y: Tuple[float, float] = None,
+        z: Tuple[float, float] = None,
     ) -> "SoftFlowSimulation":
         """Define a named rectangular region.
 
@@ -1887,8 +1898,22 @@ class SoftFlowSimulation:
             X-range of the region.
         y : (y0, y1)
             Y-range of the region.
+        z : (z0, z1)
+            3D: z-range of the region (default: the whole domain).
         """
         self._require_domain("region")
+        if self._dim == 3:
+            d = self._domain
+            rng = []
+            for ax, v, nmax in (("x", x, d["nx"]), ("y", y, d["ny"]), ("z", z, d["nz"])):
+                a0, a1 = (0.0, float(nmax)) if v is None else (float(v[0]), float(v[1]))
+                if not a1 > a0:
+                    raise ValueError(f"region {ax}-range must have {ax}1 > {ax}0")
+                rng.append((a0, a1))
+            self._regions[name] = tuple(r[0] for r in rng) + tuple(r[1] for r in rng)
+            return self
+        if z is not None:
+            raise ValueError("region(z=...) needs a 3D domain")
         nx = self._domain["nx"]
         ny = self._domain["ny"]
         x0, x1 = x if x is not None else (0, nx)
@@ -1896,11 +1921,10 @@ class SoftFlowSimulation:
         self._regions[name] = (x0, y0, x1, y1)
         return self
 
-    @two_d_only("particles")
     def generate(
         self,
         type_name: str,
-        count: int,
+        count: Optional[int],
         region: str,
         radius: Union[float, Tuple[float, float]] = 5.0,
         num_nodes: Optional[int] = None,
@@ -1911,6 +1935,7 @@ class SoftFlowSimulation:
         min_gap: float = 1.0,
         packing: str = "hex",
         jitter: float = 0.0,
+        volume_fraction: Optional[float] = None,
     ) -> "SoftFlowSimulation":
         """Generate particles in a named region.
 
@@ -1955,7 +1980,53 @@ class SoftFlowSimulation:
         min_gap : float
             Minimum gap between capsule surfaces in lattice units
             (default 1.0).  Smaller values → denser packing.
+        volume_fraction : float, optional
+            3D: the share of the region's volume the particles fill (a
+            haematocrit for red cells); sets ``count`` (pass ``count=None``).
+
+        In 3D (stage 4) the region is a box (``region(name, x, y, z)``) and
+        ``velocity`` has three components. Particles are kept apart by
+        ``min_gap`` between the spheres that enclose them (also across
+        periodic faces and from particles placed before), clear of the walls
+        and solid nodes; red cells and ellipsoids get random orientations.
+        ``"random"`` is random sequential addition (up to about 0.3 volume
+        fraction of enclosing spheres); ``"fill"`` takes the sites of an FCC
+        lattice (``packing="hex"``, up to 0.74) or a cubic one
+        (``"square"``) with spacing ``2 r_max + min_gap``. A warning tells
+        when fewer fit than asked.
         """
+        if self._dim == 3:
+            if type_name not in self._particle_types:
+                raise ValueError(f"Unknown particle type {type_name!r}. Define it first with particle_type()")
+            if region not in self._regions or len(self._regions[region]) != 6:
+                raise ValueError(f"Unknown 3D region {region!r}. Define it first with region(name, x, y, z)")
+            if (count is None) == (volume_fraction is None):
+                raise ValueError("generate() in 3D takes count or volume_fraction (with count=None)")
+            if volume_fraction is not None and not 0.0 < volume_fraction < 0.74:
+                raise ValueError("volume_fraction must be between 0 and 0.74")
+            if count is not None and int(count) < 0:
+                raise ValueError("count must be >= 0")
+            if method not in ("random", "fill", "dense", "lattice", "hexagonal"):
+                raise ValueError(f"Unknown generation method: {method!r}")
+            rr = (float(radius), float(radius)) if isinstance(radius, (int, float)) else tuple(map(float, radius))
+            if not 0 < rr[0] <= rr[1]:
+                raise ValueError("radius must be > 0 (or (rmin, rmax) with 0 < rmin <= rmax)")
+            t = self._particle_types[type_name]
+            v = _dim3.as_vec3(velocity, "generate velocity")
+            if not t["rigid"] and any(c != 0.0 for c in v):
+                raise ValueError("a 3D capsule starts at the fluid velocity: no velocity=")
+            r6 = self._regions[region]
+            self._particle_specs.append({
+                "mode": "generate3d", "type_name": type_name, "region": region,
+                "box": (r6[:3], r6[3:]), "count": None if count is None else int(count),
+                "volume_fraction": volume_fraction, "rmin": rr[0], "rmax": rr[1], "num_nodes": num_nodes,
+                "method": method, "spacing": spacing, "velocity": v, "seed": int(seed),
+                "min_gap": float(min_gap), "packing": packing, "jitter": float(jitter)})
+            return self
+        if volume_fraction is not None:
+            raise ValueError("generate(volume_fraction=...) is 3D only so far; in 2D give count")
+        if count is None:
+            raise ValueError("generate() needs count")
         if type_name not in self._particle_types:
             raise ValueError(
                 f"Unknown particle type {type_name!r}. "
@@ -3468,7 +3539,7 @@ class SoftFlowSimulation:
         checks = [
             (any(not (isinstance(t, dict) and t.get("dim") == 3) for t in self._particle_types.values()),
              "particle_type() set before domain(..., dim=3)", "particles"),
-            (any(sp.get("mode") not in ("sphere3d", "capsule3d") for sp in self._particle_specs),
+            (any(sp.get("mode") not in ("sphere3d", "capsule3d", "generate3d") for sp in self._particle_specs),
              "particle() or generate() set before domain(..., dim=3)", "particles"),
             (self._gravity != (0.0, 0.0), "gravity()", "gravity"),
             (self._quasi2d, "quasi2d()", "quasi2d"),

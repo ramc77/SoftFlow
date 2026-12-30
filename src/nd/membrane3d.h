@@ -72,7 +72,11 @@ struct TriMesh {
 // stress-free at its rest length l0; kBT/p is set per edge so that the
 // network's linear shear modulus is Gs (Fedosov eq. 13); area and volume by
 // kA, kV, bending by kb, as for the other laws.
-enum class MembraneLaw3D : int { NEO_HOOKEAN = 0, SKALAK = 1, YEOH = 2, SPRING_NETWORK = 3 };
+// HOOKEAN: linear springs on the mesh edges, U = (k/2)(l - l0)^2 with
+// k = 4 Gs / sqrt(3), so the network's small-strain shear modulus is Gs and
+// its area modulus 2 Gs (Seung & Nelson 1988; Fedosov et al. 2010); the 2D
+// default law, here as a surface network.
+enum class MembraneLaw3D : int { NEO_HOOKEAN = 0, SKALAK = 1, YEOH = 2, SPRING_NETWORK = 3, HOOKEAN = 4 };
 
 struct MembraneParams3D {
     MembraneLaw3D law = MembraneLaw3D::NEO_HOOKEAN;
@@ -83,6 +87,12 @@ struct MembraneParams3D {
     Real kV = 0.0;           // global volume penalty
     Real x0 = 1.0 / 2.2;     // spring network: l0 / l_max (Fedosov 2010: 2.2)
     int pow_m = 2;           // spring network: exponent of the power repulsion
+    // Membrane (surface) viscosity, Kelvin-Voigt: a dashpot on every edge,
+    // F = gamma dl/dt along it with gamma = 4 eta_m / sqrt(3), so the
+    // membrane's shear viscosity is eta_m (Fedosov et al. 2010, the central
+    // part of their dissipative force); dl/dt from the length change over
+    // the last step. 0: none.
+    Real eta_m = 0.0;
     // Used by the suspension, not by the membrane itself (stage 4):
     Real viscosity_ratio = 1.0;   // inner / outer fluid viscosity
     Real density = 1.0;           // capsule density (fluid rho0 = 1): buoyancy (rho_c - rho0) V g
@@ -103,6 +113,9 @@ public:
     Real forces(std::vector<V3>& F) const;
     /// Total energy (for tests).
     Real energy() const;
+    /// Membrane viscosity forces from each edge's length change since the
+    /// last call (the first call only records the lengths), added to F.
+    void addViscousForces(std::vector<V3>& F);
 
     Real volume() const;
     Real area() const;
@@ -127,6 +140,7 @@ private:
     struct Edge { int a, b, c, d; Real theta0; Real l0, kTp, kp; };   // shared edge a-b, opposite c (face a,b,c) and d (face b,a,d)
     std::vector<Edge> edges_;
     Real A0tot_ = 0.0, V0_ = 0.0;
+    std::vector<Real> l_prev_;                // edge lengths at the last viscous step
 };
 
 /// Signed dihedral angle across edge a-b between faces (a, b, c) and (b, a, d),

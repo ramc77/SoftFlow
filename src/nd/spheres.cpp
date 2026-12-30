@@ -224,9 +224,73 @@ void SphereSuspension<L>::innerMomentum(const RigidSphere& sp, std::array<Real, 
 }
 
 template <class L>
+void SphereSuspension<L>::sphereContacts() {
+    for (auto& sp : spheres_) { sp.contact_force = {0, 0, 0}; sp.contact_torque = {0, 0, 0}; }
+    if (!contact_.enabled || spheres_.empty()) return;
+    const auto& g = fluid_.grid();
+    const bool cs = contact_.friction_model == 1;
+    if (cs) {
+        shist_.resize(spheres_.size());
+        for (auto& h : shist_) h.expire();
+    }
+    auto crossv = [](const V3& a, const V3& b) {
+        return V3{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    };
+    auto add = [](std::array<Real, 3>& to, const V3& f, Real s) {
+        for (int a = 0; a < 3; ++a) to[static_cast<size_t>(a)] += s * f[static_cast<size_t>(a)];
+    };
+    auto vec = [](const std::array<Real, 3>& a) { return V3{a[0], a[1], a[2]}; };
+    if (contact_.pairs)
+        for (size_t i = 0; i < spheres_.size(); ++i)
+            for (size_t j = i + 1; j < spheres_.size(); ++j) {
+                auto& s1 = spheres_[i];
+                auto& s2 = spheres_[j];
+                V3 d;
+                for (int a = 0; a < 3; ++a) {
+                    d[static_cast<size_t>(a)] = s1.center[static_cast<size_t>(a)] - s2.center[static_cast<size_t>(a)];
+                    if (periodic_[a] && g.n[a] > 1) {
+                        const Real Lx = static_cast<Real>(g.n[a]);
+                        d[static_cast<size_t>(a)] -= Lx * std::round(d[static_cast<size_t>(a)] / Lx);
+                    }
+                }
+                const Real r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                const Real h = r - s1.radius - s2.radius;
+                if (!(h < contact_.r_cut) || r < 1e-12) continue;
+                const V3 n{d[0] / r, d[1] / r, d[2] / r};             // from 2 to 1
+                const V3 a1{-s1.radius * n[0], -s1.radius * n[1], -s1.radius * n[2]};
+                const V3 a2{s2.radius * n[0], s2.radius * n[1], s2.radius * n[2]};
+                const V3 w1 = crossv(vec(s1.omega), a1), w2 = crossv(vec(s2.omega), a2);
+                const V3 v{s1.velocity[0] + w1[0] - s2.velocity[0] - w2[0], s1.velocity[1] + w1[1] - s2.velocity[1] - w2[1],
+                           s1.velocity[2] + w1[2] - s2.velocity[2] - w2[2]};
+                ContactSpring* spr = cs ? &shist_[i].s[static_cast<int>(j)] : nullptr;
+                const V3 f = rigidContactForce(h, s1.radius, s2.radius, n, v, contact_, spr, cs ? shist_[i].stamp : 0);
+                add(s1.contact_force, f, 1.0);
+                add(s2.contact_force, f, -1.0);
+                add(s1.contact_torque, crossv(a1, f), 1.0);
+                add(s2.contact_torque, crossv(a2, f), -1.0);
+            }
+    if (contact_.walls)
+        for (size_t i = 0; i < spheres_.size(); ++i) {
+            auto& sp = spheres_[i];
+            V3 n, vw;
+            const Real dist = walls().distance(V3{sp.center[0], sp.center[1], sp.center[2]}, n, &vw);
+            const Real h = dist - sp.radius;
+            if (!(h < contact_.r_cut)) continue;
+            const V3 a1{-sp.radius * n[0], -sp.radius * n[1], -sp.radius * n[2]};
+            const V3 w1 = crossv(vec(sp.omega), a1);
+            const V3 v{sp.velocity[0] + w1[0] - vw[0], sp.velocity[1] + w1[1] - vw[1], sp.velocity[2] + w1[2] - vw[2]};
+            ContactSpring* spr = cs ? &shist_[i].s[-1] : nullptr;
+            const V3 f = rigidContactForce(h, sp.radius, 0.0, n, v, contact_, spr, cs ? shist_[i].stamp : 0);
+            add(sp.contact_force, f, 1.0);
+            add(sp.contact_torque, crossv(a1, f), 1.0);
+        }
+}
+
+template <class L>
 void SphereSuspension<L>::moveSpheres() {
     const Real rhof = fluid_.params().rho0;
     const auto& g = fluid_.grid();
+    sphereContacts();   // sphere-sphere and sphere-wall contact (no-op without setContact)
     for (auto& sp : spheres_) {
         std::array<Real, 3> I, J;
         innerMomentum(sp, I, J);
@@ -240,9 +304,9 @@ void SphereSuspension<L>::moveSpheres() {
                 const Real T = 0.5 * (sp.torque[a] + sp.torque_prev[a]);
                 sp.velocity[a] += (F + rhof * (I[a] - sp.inner_momentum[a])
                                    + (sp.density - rhof) * Vp * p_.gravity[a] + sp.external_force[a]
-                                   + sp.capsule_force[a]) / mp;
+                                   + sp.capsule_force[a] + sp.contact_force[a]) / mp;
                 sp.omega[a] += (T + rhof * (J[a] - sp.inner_angular[a]) + sp.external_torque[a]
-                                + sp.capsule_torque[a]) / Ip;
+                                + sp.capsule_torque[a] + sp.contact_torque[a]) / Ip;
             }
             if (L::D == 2) { sp.velocity[2] = 0.0; sp.omega[0] = sp.omega[1] = 0.0; }
         }
@@ -408,7 +472,10 @@ template <class L>
 void SphereSuspension<L>::capsuleForces(std::vector<std::vector<V3>>& F) {
     const size_t nc = capsules_.size();
     F.resize(nc);
-    for (size_t i = 0; i < nc; ++i) capsules_[i].forces(F[i]);
+    for (size_t i = 0; i < nc; ++i) {
+        capsules_[i].forces(F[i]);
+        capsules_[i].addViscousForces(F[i]);   // membrane viscosity (stage 4; none when eta_m = 0)
+    }
     if (adh_) {
         const auto& g = fluid_.grid();
         adh_->step(capsules_, F, {g.n[0], g.n[1], g.n[2]}, {periodic_[0], periodic_[1], periodic_[2]});

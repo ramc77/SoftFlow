@@ -38,10 +38,17 @@ sim.run(20000)
 | `lubrication(h_threshold, h_min, xi_max)` | between spheres, capsules, walls and obstacles in every combination: the squeeze-film force the lattice cannot resolve, F = -xi V_n with xi = 6 pi mu a_eff^2 (h_c - h)^2 / (h h_c^2) below h_c = `h_threshold` (default 1 in 3D), h at least `h_min`; a_eff = a1 a2 / (a1 + a2) for two bodies, a for a body and a wall (Nguyen & Ladd, PRE 66, 046708, 2002; the leading term is Cox & Brenner's 6 pi mu a^2 V / h). Between spheres and from spheres to walls it is applied implicitly in the velocity update (stable at any gap); for capsules explicitly, spread over the vertices within h_c, capped at `xi_max` (default 20). Walls include solid obstacles |
 | `adhesion(k_on, k_off, k_bond, d_bond, F_crit, receptor_spacing, wall_adhesion, wall_k_on, wall_k_off, wall_k_bond, wall_receptor_spacing, tension_only, bond_model, pairs, adhesion_matrix, wall_types, obstacle_adhesion, adhesive_obstacles, obstacle_ligand_spacing, obstacle_k_on/k_off/k_bond, max_bonds_per_receptor, max_bonds_per_ligand, wall_k_off_catch, wall_k_off_slip)` | receptors on each capsule, one per `receptor_spacing`^2 of its rest area, placed at random inside the triangles and carried with them; ligands on the wall faces of the box, a square grid of spacing `wall_receptor_spacing`, moving with their wall; ligands on obstacle surfaces (all obstacles, or those in `adhesive_obstacles`) at one per `obstacle_ligand_spacing`^2. A receptor with room for a bond finds the nearest free partner of each kind within `d_bond` (a receptor of another capsule whose types `pairs` or `adhesion_matrix` allow, a wall ligand if its type is in `wall_types`, an obstacle ligand), binds with probability 1 - exp(-K), K the sum of their k_on, to each with probability k_on / K, as in 2D; at most `max_bonds_per_receptor` and `max_bonds_per_ligand` bonds per site, never two to the same partner. Obstacle rates below 0 take the wall's, and `wall_k_off_catch` / `wall_k_off_slip` set the catch-slip rates of wall and obstacle bonds; a bond breaks with probability 1 - exp(-k_off(F)), k_off(F) = k_off exp(F / F_crit) (Bell 1978) or the catch-slip law; a bond is a spring of stiffness `k_bond` and rest length its length at formation, tension-only by default. The random stream follows `seed()` |
 
-Still 2D only, each with a `NotAvailableIn3D` error: linear Hookean
-springs, membrane viscosity, random insertion with `generate()`. Rigid
-spheres do not yet touch each other or the walls by contact forces (the
-squeeze film keeps them apart in most flows); they do touch capsules.
+| `model="hookean"` with `k_stretch` | linear springs on the mesh edges, U = (k/2)(l - l0)^2 with k = 4 `k_stretch` / sqrt(3), so `k_stretch` is the network's small-strain shear modulus (area modulus 2 `k_stretch`), as for linear springs on a triangular lattice (Seung & Nelson 1988); the 2D default law. As in 2D, `G_s` is refused for this law |
+| `eta_membrane` | 3D: the membrane's surface shear viscosity eta_m, a dashpot on every edge, F = (4 eta_m / sqrt(3)) dl/dt along it (the central part of the dissipative force of Fedosov et al. 2010); default 0 in 3D (2D keeps its own default of 0.05) |
+| contact of rigid spheres (`interaction("particle-particle" / "particle-wall")`) | spheres against spheres and walls feel the same pressure law as membranes, integrated over the sphere's surface (for two spheres both ways, averaged; for a flat wall 2 pi R int_h^rc p(d) dd), with the dashpot and friction of the chosen law on the area within range and their torques; applied in the next velocity update |
+| `region(name, x, y, z)`, `generate(type, count, region, radius, method, seed, min_gap, packing, jitter, velocity, volume_fraction)` | particles placed in a box region without overlap: the spheres that enclose them stay `min_gap` apart (also across periodic faces and from particles placed earlier) and clear of walls and solid nodes; red cells and ellipsoids get uniformly random orientations; `volume_fraction` (a haematocrit) sets the count from the particle volume; `"random"` is random sequential addition, `"fill"` the sites of an FCC (`packing="hex"`) or cubic lattice; a warning says how many fit when fewer than asked |
+
+Still 2D only, each with a `NotAvailableIn3D` error, and on later stages of
+the 3D plan: scalar transport, multiphase, quasi-2D (a 2D mode by design),
+density-weighted gravity on the fluid, checkpoints, the data files of
+`data_output()`, MRT, the pressure inlet, and the 2D analysis and monitoring
+commands (`clog_monitor`, `groups`, `metrics`, `stability`, `warmup`,
+`fluid_fill`, `coupling`).
 
 ## Method
 
@@ -53,6 +60,8 @@ squeeze film keeps them apart in most flows); they do touch capsules.
 | Walls | wall faces of the box at half a node outside the first and last layers, and solid nodes through an exact Euclidean distance transform (Felzenszwalb & Huttenlocher 2012), interpolated trilinearly |
 | Spring network | per-edge calibration of Fedosov et al. 2010: with x0 = l0 / l_max, A = x0 / (2 (1 - x0)^3) - 1 / (4 (1 - x0)^2) + 1/4 and B = 1 / (4 (1 - x0)^2) - 1/4 + x0, k_BT/p = 4 l0 mu0 / (sqrt(3) (A + (m + 1) B)) and k_p = l0^m k_BT/p B; on the same mesh as the continuum laws, so bending, area and volume penalties are shared |
 | Lubrication fit | the lattice under-resolves the film only at gaps below about one lattice unit, and the shortfall against Brenner depends on the gap in lattice units alone (the same at sphere radius 4 and 6). The correction's form (the 1/h - 1/h_c law minus its slope at h_c, so it joins the resolved force smoothly) and h_c = 1 were fitted to the drag on a sphere approaching a wall at radii 4 and 6 |
+| Sphere against sphere or wall | the normal force is the pressure law integrated over the sphere: 400-interval Simpson rule over the polar angle up to where the gap reaches r_cut (sphere-sphere, both ways), or the exact integral for a plane; Cundall-Strack springs per pair |
+| Random insertion | random sequential addition (up to 2,000 tries per particle) or lattice sites, accepted when clear of placed particles (minimum image), wall faces and solid nodes within the enclosing radius plus half the gap; orientations from the QR decomposition of a Gaussian matrix (uniform on rotations); seeded |
 | Sphere against capsule | the sphere's surface is exact: each vertex's distance to it, the sphere's surface velocity U + omega x R n there; the sphere takes minus the force on the membrane and the torque (R n) x (-f), in its next velocity update |
 | Obstacle ligands | the faces between an obstacle's solid nodes and fluid nodes (the surface the wall distance uses); a staircase face stands for 1 / (\|n_x\| + \|n_y\| + \|n_z\|) of the true surface, n the shape's own normal (sphere, box, cylinder, prism) or that of the mask, so each face carries that many expected ligands per spacing^2, placed at random on the face with a seed |
 | Adhesion | bond partners found through a grid of cell size d_bond; free receptors are visited in random order each step; bond forces go to the receptor's triangle with its barycentric weights and the reaction to the partner, so bonds between cells conserve momentum (a wall takes its share) |
@@ -112,6 +121,23 @@ The last gaps (`tests/v30/test_interactions.cpp`, `tests/python/test_v30_dimensi
 | A cell settling on a box obstacle coated with ligands | bonds form, all of them to the obstacle |
 | Sphere against a capsule, gap 0.6 | contact force within 0.06% and squeeze film within 0.1% of the same sphere meshed with 10,242 vertices; normal forces give no torque, sliding friction gives the sphere the torque R F_t |
 | A sphere driven into a free capsule | the capsule is pushed along without touching it (smallest gap above 0.1), and the sphere feels it push back |
+
+The rest of the port (`tests/v30/test_interactions.cpp`, `tests/python/test_v30_dimension.py`):
+
+| Case | Result |
+| --- | --- |
+| Hookean springs on a regular lattice | shear modulus 0.99995 `k_stretch`, area modulus 2.00000 `k_stretch` |
+| Hookean forces against finite differences, distorted red-cell mesh | 4.2e-8 relative |
+| Hookean sphere mesh inflated by 0.2% | area modulus / (2 `k_stretch`) = 1.0069 at 2,562 vertices |
+| Hookean capsule against neo-Hookean of the same modulus in shear | the same steady deformation within 10% |
+| Edge dashpots on a lattice sheared at a steady rate | shear stress exactly 2 eta_m times the strain rate |
+| Sphere mesh inflated at a steady rate | viscous tension 1.0099 x 2 eta_m times the area strain rate; no net force |
+| Capsule in shear with eta_m = 2 against none | deforms more slowly at first, ends at about the same shape |
+| Sphere-sphere and sphere-wall contact at gaps 0.3, 0.6 and 1.0 | within 0.02% of the same law summed over a sphere meshed with 10,242 vertices |
+| Heavy sphere settling onto the wall | comes to rest at the gap where the contact force holds its buoyant weight (within 0.04 lattice units), never closer |
+| Two spheres pushed together | stop short of touching; equal and opposite contact forces |
+| Red cells generated at a volume fraction of 0.08 | the count that fills 0.08 of the region; no two enclosing spheres closer than the gap, also across periodic faces; clear of the walls; orientations spread over all directions |
+| Asking for more particles than fit | a warning with the number placed; the lattice fill places at least as many as random addition |
 
 **Not checked against.** The measured Mills et al. 2004 points: they are
 only in the paper's figures; the comparison above is with the model they

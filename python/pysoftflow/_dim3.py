@@ -33,14 +33,11 @@ class NotAvailableIn3D(NotImplementedError):
 
 # Which stage of the SoftFlow 3D plan brings each missing feature.
 _STAGES = {
-    "particles": "3D particles so far are rigid spheres and deformable capsules placed "
-                 "one by one with particle(); random insertion at a set haematocrit comes "
-                 "in stage 7 of the SoftFlow 3D plan",
+    "particles": "this particle command is 2D only so far; 3D particles are placed with "
+                 "particle() or generate() in a region()",
     "capsules": "3D capsules take shape='sphere', 'ellipsoid' or 'rbc', or particle_type(mesh='file.obj')",
-    "membrane_law": "3D capsules have the neo-Hookean, Skalak and Yeoh laws and the WLC-POW "
-                    "spring network: use model='neo_hookean', 'skalak', 'yeoh' or 'wlc' (linear "
-                    "Hookean springs are 2D only; a 3D red cell is shape='rbc' with model='skalak', "
-                    "'yeoh' or 'wlc')",
+    "membrane_law": "3D capsules have model='hookean', 'neo_hookean', 'skalak', 'yeoh' and "
+                    "'wlc'",
     "contact": "3D contact has the repulsion, a normal dashpot and Coulomb friction, "
                "Cundall-Strack (default) or kinetic, for capsules against capsules, walls, "
                "obstacles and rigid spheres; rigid spheres do not touch each other or walls yet",
@@ -418,7 +415,7 @@ def build(sim):
     if mask is not None:
         fl.solid(mask[view.inner])
     core = fl.core   # build the C++ object and set the initial state now
-    specs = [sp for sp in sim._particle_specs if sp.get("mode") in ("sphere3d", "capsule3d")]
+    specs = expand_specs(sim, mask, pad)
     if specs:
         import softflow_core as sc
         sp = sc.SphereParams()
@@ -486,18 +483,170 @@ def capsule_mesh(sc, t, spec, off):
         return m
     a = t["axes"]
     if a == "rbc":       # biconcave rest shape, axis along z; radius = the cell's radius
-        return sc.TriMesh.redCell(spec["level"], R, c)
-    if a == (1.0, 1.0, 1.0):
+        m = sc.TriMesh.redCell(spec["level"], R, c)
+    elif a == (1.0, 1.0, 1.0):
         return sc.TriMesh.icosphere(spec["level"], R, c)
-    # equal volume to the sphere of the given radius
+    else:                # equal volume to the sphere of the given radius
+        s = R / (a[0] * a[1] * a[2]) ** (1.0 / 3.0)
+        m = sc.TriMesh.ellipsoid(spec["level"], [s * a[0], s * a[1], s * a[2]], c)
+    rot = spec.get("rotation")
+    if rot is not None:   # a random orientation from generate()
+        x = np.array(m.x, dtype=float)
+        cc = np.array(c, dtype=float)
+        m.x = [list(v) for v in (x - cc) @ np.asarray(rot, dtype=float).T + cc]
+    return m
+
+
+def bounding_radius(t, R):
+    """Radius of the sphere that holds a particle of this type and radius."""
+    if t.get("rigid") or t.get("mesh") is not None:
+        return float(R)
+    a = t["axes"]
+    if a in ("rbc", (1.0, 1.0, 1.0)):
+        return float(R)
     s = R / (a[0] * a[1] * a[2]) ** (1.0 / 3.0)
-    return sc.TriMesh.ellipsoid(spec["level"], [s * a[0], s * a[1], s * a[2]], c)
+    return float(s * max(a))
+
+
+def particle_volume(sc, t, R):
+    if t.get("rigid") or t["axes"] == (1.0, 1.0, 1.0):
+        return 4.0 / 3.0 * np.pi * R ** 3
+    if t["axes"] == "rbc":
+        return float(sc.TriMesh.redCell(4, float(R)).volume())
+    if t.get("mesh") is not None:
+        m = sc.TriMesh.readObj(t["mesh"])
+        x = np.array(m.x, dtype=float)
+        x -= x.mean(axis=0)
+        k = R / np.sqrt((x * x).sum(axis=1)).max()
+        return float(m.volume()) * k ** 3
+    return 4.0 / 3.0 * np.pi * R ** 3   # ellipsoids keep the sphere's volume
+
+
+def random_rotation(rng):
+    """A uniformly random rotation matrix (QR of a Gaussian matrix)."""
+    q, r = np.linalg.qr(rng.normal(size=(3, 3)))
+    q = q * np.sign(np.diag(r))
+    if np.linalg.det(q) < 0:
+        q[:, 0] = -q[:, 0]
+    return q
+
+
+def expand_specs(sim, mask, pad):
+    """The particles of a 3D run: those placed one by one, then those of
+    generate(), placed without overlap (their enclosing spheres keep min_gap
+    apart, also across periodic faces), clear of walls and solid nodes."""
+    import softflow_core as sc
+    d = sim._domain
+    n = np.array([d["nx"], d["ny"], d["nz"]], dtype=float)
+    per = [sim._boundary.get(ax) == "periodic" for ax in ("x", "y", "z")]
+    padv = np.array(pad[::-1], dtype=float)   # wall layers per axis (x, y, z)
+    out = [sp for sp in sim._particle_specs if sp.get("mode") in ("sphere3d", "capsule3d")]
+    placed = [(np.array(sp["center"], dtype=float),
+               bounding_radius(sim._particle_types[sp["type_name"]], sp["radius"])) for sp in out]
+
+    def clear(c, rb, gap):
+        for k in range(3):   # inside the fluid box, clear of the wall faces
+            if padv[k] > 0 and not (padv[k] - 0.5 + rb + gap <= c[k] <= n[k] - padv[k] - 0.5 - rb - gap):
+                return False
+        for q, rq in placed:
+            dd = c - q
+            for k in range(3):
+                if per[k]:
+                    dd[k] -= n[k] * np.round(dd[k] / n[k])
+            if np.linalg.norm(dd) < rb + rq + gap:
+                return False
+        if mask is not None:   # no solid node within rb + gap / 2 of the centre
+            lo = np.maximum(np.floor(c - rb - gap).astype(int), 0)
+            hi = np.minimum(np.ceil(c + rb + gap).astype(int) + 1, n.astype(int))
+            z, y, x = np.meshgrid(np.arange(lo[2], hi[2]), np.arange(lo[1], hi[1]), np.arange(lo[0], hi[0]),
+                                  indexing="ij")
+            near = (x - c[0]) ** 2 + (y - c[1]) ** 2 + (z - c[2]) ** 2 <= (rb + 0.5 * gap + 0.5) ** 2
+            if np.any(mask[z[near], y[near], x[near]]):
+                return False
+        return True
+
+    for spec in sim._particle_specs:
+        if spec.get("mode") != "generate3d":
+            continue
+        t = sim._particle_types[spec["type_name"]]
+        rng = np.random.default_rng(spec["seed"])
+        (x0, y0, z0), (x1, y1, z1) = spec["box"]
+        lo, hi = np.array([x0, y0, z0], float), np.array([x1, y1, z1], float)
+        rmin, rmax, gap = spec["rmin"], spec["rmax"], spec["min_gap"]
+        count = spec["count"]
+        if count is None:   # from the volume fraction of the region
+            vbox = float(np.prod(hi - lo))
+            vmean = np.mean([particle_volume(sc, t, r) for r in np.linspace(rmin, rmax, 5)])
+            count = int(round(spec["volume_fraction"] * vbox / vmean))
+        made = 0
+
+        def add(c, R):
+            nonlocal made
+            rot = random_rotation(rng) if not t.get("rigid") and t["axes"] != (1.0, 1.0, 1.0) else None
+            if t.get("rigid"):
+                out.append({"mode": "sphere3d", "type_name": spec["type_name"], "center": tuple(c), "radius": R,
+                            "velocity": spec["velocity"], "fixed": False})
+            else:
+                out.append({"mode": "capsule3d", "type_name": spec["type_name"], "center": tuple(c), "radius": R,
+                            "level": icosphere_level(R, spec["num_nodes"]),
+                            "rotation": None if rot is None else rot.tolist()})
+            placed.append((np.array(c, dtype=float), bounding_radius(t, R)))
+            made += 1
+
+        if spec["method"] == "random":
+            tries = 0
+            while made < count and tries < 2000 * max(count, 1):
+                tries += 1
+                R = float(rng.uniform(rmin, rmax)) if rmax > rmin else rmin
+                rb = bounding_radius(t, R)
+                c = lo + rng.random(3) * (hi - lo)   # centres anywhere in the region
+                if clear(c, rb, gap):
+                    add(c, R)
+        else:   # "fill" / "dense" / "lattice" / "hexagonal": sites of an FCC ("hex") or cubic lattice
+            rb = bounding_radius(t, rmax)
+            jit = float(spec.get("jitter", 0.0))
+            a0 = spec["spacing"] or (2.0 * rb + gap + 2.0 * jit)
+            fcc = spec["method"] in ("fill", "dense", "hexagonal") and spec.get("packing", "hex") == "hex"
+            a = a0 * np.sqrt(2.0) if fcc else a0    # FCC: nearest neighbours a / sqrt(2) apart
+            basis = [np.zeros(3)] + ([np.array([0.5, 0.5, 0]), np.array([0.5, 0, 0.5]), np.array([0, 0.5, 0.5])]
+                                     if fcc else [])
+            # sites from one face of the region
+            av = np.full(3, a)
+            start = lo + rb + 0.5 * gap
+            m = np.maximum(np.floor((hi - lo) / a).astype(int) + 1, 1)
+            for ax in range(3):
+                if per[ax] and lo[ax] <= 0.0 and hi[ax] >= n[ax]:
+                    start[ax] = lo[ax]   # across a periodic box: the overlap check takes care of the seam
+            for i in range(m[0]):
+                for j in range(m[1]):
+                    for k in range(m[2]):
+                        for b in basis:
+                            if made >= count:
+                                break
+                            c = start + av * (np.array([i, j, k]) + b)
+                            if jit > 0:
+                                c = c + rng.uniform(-jit, jit, 3)
+                            if any(c[q] + rb > hi[q] + 0.5 * gap + 1e-9 for q in range(3)
+                                   if not (per[q] and lo[q] <= 0.0 and hi[q] >= n[q])):
+                                continue
+                            R = float(rng.uniform(rmin, rmax)) if rmax > rmin else rmin
+                            if clear(c, bounding_radius(t, R), gap):
+                                add(c, R)
+        if made < count:
+            import warnings
+            warnings.warn(f"generate({spec['type_name']!r}): placed {made} of {count} particles in region "
+                          f"{spec['region']!r} (no more room with min_gap={gap}); use method='fill' for dense "
+                          f"packings", stacklevel=2)
+        spec["placed"] = made
+    return out
 
 
 def membrane_params(sc, t, viscosity_contrast=False):
     p = sc.MembraneParams3D()
     p.law = {"neo_hookean": sc.MembraneLaw3D.NEO_HOOKEAN, "skalak": sc.MembraneLaw3D.SKALAK,
-             "yeoh": sc.MembraneLaw3D.YEOH, "wlc": sc.MembraneLaw3D.SPRING_NETWORK}[t["law"]]
+             "yeoh": sc.MembraneLaw3D.YEOH, "wlc": sc.MembraneLaw3D.SPRING_NETWORK,
+             "hookean": sc.MembraneLaw3D.HOOKEAN}[t["law"]]
+    p.eta_m = float(t.get("eta_m", 0.0))
     p.x0 = t.get("x0", 1.0 / 2.2)
     p.Gs, p.C, p.kb, p.kA, p.kV = t["Gs"], t["C"], t["kb"], t["kA"], t["kV"]
     p.viscosity_ratio = t["viscosity_ratio"] if viscosity_contrast else 1.0   # as in 2D
