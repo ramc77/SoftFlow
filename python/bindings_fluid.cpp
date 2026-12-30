@@ -66,6 +66,11 @@ void bindFluid(py::module_& m, const char* name) {
             return field3(f, f.velocity(axis));
         }, py::arg("axis"))
         .def("shearRate", [](const F& f) { return field3(f, f.shearRate()); })
+        .def("viscosityField", [](const F& f) {
+            // per-node viscosity multiplier, shape (nz, ny, nx); ones when none is set
+            if (f.viscosityField().empty()) return field3(f, std::vector<Real>(static_cast<size_t>(f.grid().size()), 1.0));
+            return field3(f, f.viscosityField());
+        })
         .def("relaxationTime", [](const F& f) { return field3(f, f.relaxationTime()); })
         .def("distributions", [](const F& f) {
             const auto& g = f.grid();
@@ -98,13 +103,18 @@ void bindSpheres(py::module_& m, const char* name) {
         .def("interpolateVelocity", &S::interpolateVelocity, py::arg("x"))
         .def("addCapsule", &S::addCapsule, py::arg("mesh"), py::arg("params"))
         .def("capsule", py::overload_cast<int>(&S::capsule), py::arg("i"), py::return_value_policy::reference_internal)
-        .def("numCapsules", &S::numCapsules);
+        .def("numCapsules", &S::numCapsules)
+        .def("setContact", &S::setContact, py::arg("params"))
+        .def("contactForce", &S::contactForce, py::arg("i"))
+        .def("setViscosityUpdateInterval", &S::setViscosityUpdateInterval, py::arg("k"))
+        .def("insideNodes", &S::insideNodes, py::arg("i"));
 }
 
 void bindMembranes(py::module_& m) {
     py::enum_<MembraneLaw3D>(m, "MembraneLaw3D")
         .value("NEO_HOOKEAN", MembraneLaw3D::NEO_HOOKEAN)
-        .value("SKALAK", MembraneLaw3D::SKALAK);
+        .value("SKALAK", MembraneLaw3D::SKALAK)
+        .value("YEOH", MembraneLaw3D::YEOH);
     py::class_<MembraneParams3D>(m, "MembraneParams3D")
         .def(py::init<>())
         .def_readwrite("law", &MembraneParams3D::law)
@@ -112,7 +122,19 @@ void bindMembranes(py::module_& m) {
         .def_readwrite("C", &MembraneParams3D::C)
         .def_readwrite("kb", &MembraneParams3D::kb)
         .def_readwrite("kA", &MembraneParams3D::kA)
-        .def_readwrite("kV", &MembraneParams3D::kV);
+        .def_readwrite("kV", &MembraneParams3D::kV)
+        .def_readwrite("viscosity_ratio", &MembraneParams3D::viscosity_ratio)
+        .def_readwrite("density", &MembraneParams3D::density);
+    py::class_<ContactParams3D>(m, "ContactParams3D")
+        .def(py::init<>())
+        .def_readwrite("enabled", &ContactParams3D::enabled)
+        .def_readwrite("epsilon", &ContactParams3D::epsilon)
+        .def_readwrite("sigma", &ContactParams3D::sigma)
+        .def_readwrite("r_cut", &ContactParams3D::r_cut)
+        .def_readwrite("power", &ContactParams3D::power)
+        .def_readwrite("pairs", &ContactParams3D::pairs)
+        .def_readwrite("walls", &ContactParams3D::walls);
+    m.def("contact_pressure", &contactPressure, py::arg("d"), py::arg("params"));
     py::class_<TriMesh>(m, "TriMesh")
         .def(py::init<>())
         .def_readwrite("x", &TriMesh::x)
@@ -122,6 +144,10 @@ void bindMembranes(py::module_& m) {
         .def_static("ellipsoid", &TriMesh::ellipsoid, py::arg("level"), py::arg("semi_axes"),
                     py::arg("center") = V3{0.0, 0.0, 0.0})
         .def_static("readObj", &TriMesh::readObj, py::arg("path"))
+        .def_static("redCell", &TriMesh::redCell, py::arg("level"), py::arg("radius"),
+                    py::arg("center") = V3{0.0, 0.0, 0.0}, py::arg("c0") = 0.1035805, py::arg("c1") = 1.001279,
+                    py::arg("c2") = -0.561381)
+        .def("minAngle", &TriMesh::minAngle)
         .def("orientOutward", &TriMesh::orientOutward)
         .def("volume", &TriMesh::volume)
         .def("area", &TriMesh::area);
@@ -152,6 +178,11 @@ void bindMembranes(py::module_& m) {
         }, py::arg("i") = 0, py::arg("j") = 1)
         .def("referenceVolume", &Membrane3D::referenceVolume)
         .def("referenceArea", &Membrane3D::referenceArea);
+    m.def("relax_static", [](Membrane3D& mem, const std::vector<V3>& F, Real ftol, int maxit,
+                             const std::vector<std::vector<int>>& rigid) {
+        return relaxStatic(mem, F, ftol, maxit, rigid);
+    }, py::arg("membrane"), py::arg("external_forces"), py::arg("ftol"), py::arg("maxit") = 200000,
+       py::arg("rigid_groups") = std::vector<std::vector<int>>{});
 }
 
 }  // namespace

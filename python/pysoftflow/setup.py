@@ -681,11 +681,11 @@ class SoftFlowSimulation:
     # ══════════════════════════════════════════════════════════
 
     def _particle_type_3d(self, name, is_rigid, density, shape, model, *, G_s=None, k_stretch=0.1,
-                          C_skalak=10.0, k_bend=0.0, k_area=0.0, k_perimeter=0.0,
+                          C_skalak=10.0, C_yeoh=1.0 / 30.0, k_bend=0.0, k_area=0.0, k_perimeter=0.0,
                           viscosity_ratio=1.0, aspect_ratio=1.0, mesh=None):
         if not is_rigid:
-            return self._capsule_type_3d(name, density, shape, model, G_s, k_stretch, C_skalak, k_bend,
-                                         k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh)
+            return self._capsule_type_3d(name, density, shape, model, G_s, k_stretch, C_skalak, C_yeoh,
+                                         k_bend, k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh)
         if mesh is not None:
             raise ValueError("mesh= is for deformable 3D capsules (is_rigid=False)")
         if shape not in ("circle", "sphere"):
@@ -697,18 +697,18 @@ class SoftFlowSimulation:
         self._next_type_id += 1
         return self
 
-    def _capsule_type_3d(self, name, density, shape, model, G_s, k_stretch, C_skalak, k_bend,
+    def _capsule_type_3d(self, name, density, shape, model, G_s, k_stretch, C_skalak, C_yeoh, k_bend,
                          k_area, k_perimeter, viscosity_ratio, aspect_ratio, mesh):
-        if model not in ("neo_hookean", "skalak"):
+        if model not in ("neo_hookean", "skalak", "yeoh"):
             raise not_in_3d(f"particle_type({name!r}, model={model!r})", "membrane_law")
-        if viscosity_ratio != 1.0:
-            raise not_in_3d("particle_type(viscosity_ratio != 1)", "viscosity_contrast")
-        if density != 1.0:
-            raise not_in_3d("particle_type(density != 1) for a 3D capsule", "capsule_density")
-        if shape not in ("circle", "sphere", "ellipse", "ellipsoid"):
-            raise ValueError(f"3D capsule shape {shape!r}: use 'sphere', 'ellipsoid' or mesh='file.obj'")
+        if not viscosity_ratio > 0.0:
+            raise ValueError("viscosity_ratio must be > 0")
+        if not density > 0.0:
+            raise ValueError("density must be > 0")
+        if shape not in ("circle", "sphere", "ellipse", "ellipsoid", "rbc", "biconcave"):
+            raise ValueError(f"3D capsule shape {shape!r}: use 'sphere', 'ellipsoid', 'rbc' or mesh='file.obj'")
         Gs = float(k_stretch if G_s is None else G_s)
-        for label, v in (("G_s", Gs), ("C_skalak", C_skalak), ("k_bend", k_bend),
+        for label, v in (("G_s", Gs), ("C_skalak", C_skalak), ("C_yeoh", C_yeoh), ("k_bend", k_bend),
                          ("k_area", k_area), ("k_perimeter", k_perimeter)):
             if not v >= 0.0:
                 raise ValueError(f"{label} must be >= 0")
@@ -717,12 +717,16 @@ class SoftFlowSimulation:
             if a.size not in (1, 2) or not np.all(a > 0):
                 raise ValueError("a 3D ellipsoid needs aspect_ratio a (a:1:1) or (a, b) (a:b:1) > 0")
             axes = (float(a[0]), float(a[1]) if a.size == 2 else 1.0, 1.0)
+        elif shape in ("rbc", "biconcave"):
+            axes = "rbc"
         else:
             axes = (1.0, 1.0, 1.0)
         if mesh is not None and not os.path.isfile(str(mesh)):
             raise ValueError(f"mesh file not found: {mesh!r}")
         self._particle_types[name] = {
-            "dim": 3, "rigid": False, "law": model, "Gs": Gs, "C": float(C_skalak),
+            "dim": 3, "rigid": False, "law": model, "Gs": Gs,
+            "C": float(C_yeoh if model == "yeoh" else C_skalak),
+            "viscosity_ratio": float(viscosity_ratio), "density": float(density),
             # dihedral bending: k_b = 2 kappa / sqrt(3) (Gompper & Kroll 1996)
             "kb": 2.0 * float(k_bend) / np.sqrt(3.0), "k_bend": float(k_bend),
             "kV": float(k_area), "kA": float(k_perimeter), "axes": axes,
@@ -738,6 +742,7 @@ class SoftFlowSimulation:
         k_stretch: float = 0.1,
         G_s: Optional[float] = None,
         C_skalak: float = 10.0,
+        C_yeoh: float = 1.0 / 30.0,
         k_bend: float = 0.005,
         k_area: float = 0.5,
         k_perimeter: float = 0.1,
@@ -804,6 +809,16 @@ class SoftFlowSimulation:
             - ``"wlc"`` — Worm-Like Chain (Fedosov et al., Biophys J 2010,
               nonlinear polymer chain model for cytoskeletal networks)
 
+            In 3D: ``"neo_hookean"``, ``"skalak"`` and ``"yeoh"`` (the
+            neo-Hookean term plus ``C_yeoh * G_s * J^3``, Mills et al. 2004,
+            ``C_yeoh = 1/30``) on a triangulated membrane. A 3D red cell is
+            ``shape="rbc"`` (the biconcave rest shape of Evans & Skalak, radius
+            = the cell's radius) with ``model="skalak"`` and a large
+            ``C_skalak`` (about 100: area nearly fixed), ``k_bend`` and
+            ``viscosity_ratio=5`` (needs ``viscosity_contrast()``, as in 2D).
+            3D ``density`` != 1 makes the capsule heavy under
+            ``gravity(..., apply_to="particles")``. See docs/3d/stage4.md.
+
         k_stretch : float
             Stretching stiffness (used only for ``"hookean"`` model).
         G_s : float, optional
@@ -855,12 +870,15 @@ class SoftFlowSimulation:
         """
         if self._dim == 3:
             return self._particle_type_3d(name, is_rigid, density, shape, model, G_s=G_s,
-                                          k_stretch=k_stretch, C_skalak=C_skalak, k_bend=k_bend,
+                                          k_stretch=k_stretch, C_skalak=C_skalak, C_yeoh=C_yeoh,
+                                          k_bend=k_bend,
                                           k_area=k_area, k_perimeter=k_perimeter,
                                           viscosity_ratio=viscosity_ratio,
                                           aspect_ratio=aspect_ratio, mesh=mesh)
         if mesh is not None:
             raise ValueError("particle_type(mesh=...) is for 3D capsules")
+        if model == "yeoh":
+            raise ValueError("model='yeoh' is a 3D capsule option; in 2D use model='skalak' or 'wlc'")
         if model not in _MEMBRANE_MODELS:
             raise ValueError(f"Unknown membrane model: {model!r}. "
                              f"Choose from {list(_MEMBRANE_MODELS.keys())}")
@@ -1093,7 +1111,6 @@ class SoftFlowSimulation:
     # 6. Interactions
     # ══════════════════════════════════════════════════════════
 
-    @two_d_only("contact")
     def interaction(
         self,
         pair: str,
@@ -1637,7 +1654,6 @@ class SoftFlowSimulation:
                     self._core.setAdsorptionParams(tid, k_adsorb, k_desorb, Gamma_max)
         return self
 
-    @two_d_only("particles")
     def viscosity_contrast(
         self,
         enabled: bool = True,
@@ -3412,11 +3428,13 @@ class SoftFlowSimulation:
              "particle() or generate() set before domain(..., dim=3)", "particles"),
             (self._gravity != (0.0, 0.0), "gravity()", "gravity"),
             (self._quasi2d, "quasi2d()", "quasi2d"),
-            (self._interactions or self._lubrication_config or self._adhesion_config,
-             "interaction() / lubrication() / adhesion()", "contact"),
+            (self._lubrication_config or self._adhesion_config, "lubrication() / adhesion()", "contact"),
+            (any(v.get("style", "morse") not in ("morse", "dem")
+                 or v.get("damping_normal", 0.0) or v.get("friction_coeff", 0.0)
+                 for v in self._interactions.values()),
+             "interaction() with damping or friction", "contact"),
             (self._scalar_config or self._scalar_sources, "scalar_transport()", "scalar"),
             (self._fluid_phases > 1, "fluid_phases()", "multiphase"),
-            (self._viscosity_contrast_config.get("enabled"), "viscosity_contrast()", "particles"),
             (self._clog_config, "clog_monitor()", "particles"),
             (self._data_output_config.get("enabled"), "data_output()", "data_output"),
             (self._checkpoint_config, "checkpoint()", "checkpoint"),

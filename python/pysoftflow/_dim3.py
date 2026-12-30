@@ -34,19 +34,15 @@ class NotAvailableIn3D(NotImplementedError):
 # Which stage of the SoftFlow 3D plan brings each missing feature.
 _STAGES = {
     "particles": "3D particles so far are rigid spheres and deformable capsules placed "
-                 "one by one with particle(); random insertion and red cells come in "
-                 "stage 4 of the SoftFlow 3D plan",
-    "capsules": "3D capsules take shape='sphere' or 'ellipsoid', or particle_type(mesh='file.obj'); "
-                "red-cell shapes come in stage 4 of the SoftFlow 3D plan",
-    "membrane_law": "3D capsules have the neo-Hookean and Skalak laws so far: use "
-                    "model='neo_hookean' or model='skalak' (Hookean springs and WLC "
-                    "are 2D only; the WLC-based red cell comes in stage 4 of the SoftFlow 3D plan)",
-    "viscosity_contrast": "an inner fluid of other viscosity is not in 3D yet (planned with the "
-                          "red cells in stage 4 of the SoftFlow 3D plan); 3D capsules have "
-                          "viscosity_ratio=1",
-    "capsule_density": "3D capsules are neutrally buoyant so far (density=1); heavy capsules "
-                       "come with the 3D contact forces in stage 4 of the SoftFlow 3D plan",
-    "contact": "3D contact, lubrication and adhesion arrive in stage 4 of the SoftFlow 3D plan",
+                 "one by one with particle(); random insertion at a set haematocrit comes "
+                 "in stage 7 of the SoftFlow 3D plan",
+    "capsules": "3D capsules take shape='sphere', 'ellipsoid' or 'rbc', or particle_type(mesh='file.obj')",
+    "membrane_law": "3D capsules have the neo-Hookean, Skalak and Yeoh laws: use "
+                    "model='neo_hookean', 'skalak' or 'yeoh' (Hookean springs and the WLC "
+                    "spring network are 2D only; a 3D red cell is shape='rbc' with model='skalak')",
+    "contact": "3D contact is a conservative repulsion so far (interaction(style='morse') with "
+               "epsilon, sigma, r_cut, power); damping, friction, lubrication and adhesion bonds "
+               "are not in 3D yet (after stage 4 of the SoftFlow 3D plan)",
     "ibm": "the 3D immersed boundary arrives with rigid spheres in stage 2 of the SoftFlow 3D plan",
     "scalar": "3D scalar transport (D3Q7) is planned after stage 4 of the SoftFlow 3D plan",
     "multiphase": "Shan-Chen multiphase and free surface are not ported to 3D yet "
@@ -431,7 +427,9 @@ def build(sim):
         for spec in specs:
             t = sim._particle_types[spec["type_name"]]
             if spec["mode"] == "capsule3d":
-                view.order.append(("c", sus.addCapsule(capsule_mesh(sc, t, spec, off), membrane_params(sc, t))))
+                vc = bool(sim._viscosity_contrast_config.get("enabled"))
+                view.order.append(("c", sus.addCapsule(capsule_mesh(sc, t, spec, off),
+                                                       membrane_params(sc, t, vc))))
                 continue
             s = sc.RigidSphere()
             s.center = list(np.array(spec["center"]) - off)
@@ -440,6 +438,9 @@ def build(sim):
             s.density = t["density"]
             s.fixed = spec["fixed"]
             view.order.append(("s", sus.addSphere(s)))
+        sus.setContact(contact_params(sc, sim._interactions))
+        if sim._viscosity_contrast_config.get("enabled"):
+            sus.setViscosityUpdateInterval(int(sim._viscosity_contrast_config.get("update_interval", 10)))
         view.spheres = sus
     return view
 
@@ -460,6 +461,8 @@ def capsule_mesh(sc, t, spec, off):
         m.x = [list(v + np.array(c)) for v in x]
         return m
     a = t["axes"]
+    if a == "rbc":       # biconcave rest shape, axis along z; radius = the cell's radius
+        return sc.TriMesh.redCell(spec["level"], R, c)
     if a == (1.0, 1.0, 1.0):
         return sc.TriMesh.icosphere(spec["level"], R, c)
     # equal volume to the sphere of the given radius
@@ -467,11 +470,30 @@ def capsule_mesh(sc, t, spec, off):
     return sc.TriMesh.ellipsoid(spec["level"], [s * a[0], s * a[1], s * a[2]], c)
 
 
-def membrane_params(sc, t):
+def membrane_params(sc, t, viscosity_contrast=False):
     p = sc.MembraneParams3D()
-    p.law = sc.MembraneLaw3D.NEO_HOOKEAN if t["law"] == "neo_hookean" else sc.MembraneLaw3D.SKALAK
+    p.law = {"neo_hookean": sc.MembraneLaw3D.NEO_HOOKEAN, "skalak": sc.MembraneLaw3D.SKALAK,
+             "yeoh": sc.MembraneLaw3D.YEOH}[t["law"]]
     p.Gs, p.C, p.kb, p.kA, p.kV = t["Gs"], t["C"], t["kb"], t["kA"], t["kV"]
+    p.viscosity_ratio = t["viscosity_ratio"] if viscosity_contrast else 1.0   # as in 2D
+    p.density = t["density"]
     return p
+
+
+def contact_params(sc, interactions):
+    """3D contact from interaction(): a repulsive pressure per membrane area."""
+    c = sc.ContactParams3D()
+    if not interactions:
+        return c
+    pp = interactions.get("particle-particle") or next(iter(interactions.values()))
+    c.enabled = True
+    c.pairs = "particle-particle" in interactions
+    c.walls = "particle-wall" in interactions or "particle-obstacle" in interactions
+    c.epsilon = float(pp.get("epsilon", 1e-3))
+    c.sigma = float(pp.get("sigma", 1.0))
+    c.r_cut = float(pp.get("r_cut", 1.5))
+    c.power = int(pp.get("power", 4))
+    return c
 
 
 def write_outputs(sim, step: int) -> None:

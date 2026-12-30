@@ -274,9 +274,8 @@ def test_simulation_facade_spheres():
 
 def test_capsule_options_not_in_3d_name_the_stage():
     s = SoftFlowSimulation().domain(16, 16, 16, dim=3)
-    for kw in ({"model": "wlc"}, {"model": "hookean"}, {"model": "skalak", "viscosity_ratio": 5.0},
-               {"model": "neo_hookean", "density": 1.1}):
-        with pytest.raises(NotAvailableIn3D, match="stage 4"):
+    for kw in ({"model": "wlc"}, {"model": "hookean"}):
+        with pytest.raises(NotAvailableIn3D, match="2D only"):
             s.particle_type("cap", **kw)
     with pytest.raises(NotAvailableIn3D):
         s.gravity(0, -1e-6)                       # gravity on the fluid: not yet in 3D
@@ -371,3 +370,59 @@ def test_simulation_facade_capsules():
     assert sim.capsule_deformation().shape == (2, 2) and sim.capsule_volumes().shape == (2,)
     with pytest.raises(ValueError):
         Simulation(nx=16, ny=16).add_capsule((1, 2, 3), 2.0)
+
+
+# ── stage 4: red cells, contact, viscosity contrast, heavy capsules ────────
+
+def test_red_cell_type_with_viscosity_contrast():
+    s = SoftFlowSimulation().domain(32, 26, 24, dim=3)
+    s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s.moving_wall(top_velocity=0.006, bottom_velocity=-0.006)
+    s.particle_type("rbc", model="skalak", shape="rbc", G_s=0.005, C_skalak=100.0, k_bend=0.002,
+                    k_area=0.05, viscosity_ratio=5.0)
+    s.viscosity_contrast(update_interval=1)
+    s.particle("rbc", center=(16, 12.5, 12), radius=6)
+    s.run(300)
+    x = s.capsule_vertices(0)
+    assert x.shape == (642, 3)                              # radius 6: edges of about 1 lattice unit
+    assert 2.4 < np.ptp(x[:, 2]) < 2.9 * 6 / 3.91          # thickness of a red cell, 2.56 um at 3.91 um
+    assert abs(s.capsule_volumes()[0] - 1.0) < 2e-3
+    fl = s._fluid3d.fl.core
+    vf = np.asarray(fl.viscosityField())
+    assert vf.shape == (24, 24, 32)                         # y walls are left out of the lattice
+    inside = int((vf == 5.0).sum())
+    vol = s._fluid3d.spheres.capsule(0).volume()
+    assert abs(inside / vol - 1.0) < 0.15                   # a sharp node count of a cell 1.2 nodes thick
+
+
+def test_yeoh_is_a_3d_option_and_rbc_shape_works_in_both():
+    with pytest.raises(ValueError, match="3D capsule option"):
+        SoftFlowSimulation().domain(16, 16).particle_type("c", model="yeoh")
+    SoftFlowSimulation().domain(16, 16).particle_type("c", model="skalak", shape="rbc")   # the 2D red cell
+    s = SoftFlowSimulation().domain(16, 16, 16, dim=3)
+    s.particle_type("c", model="yeoh", G_s=0.01)
+    assert s._particle_types["c"]["C"] == pytest.approx(1 / 30)
+
+
+def test_heavy_capsule_settles_and_rests_on_the_wall_with_contact():
+    s = SoftFlowSimulation().domain(20, 24, 20, dim=3)
+    s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s.particle_type("drop", model="neo_hookean", G_s=0.02, density=2.0)
+    s.particle("drop", center=(9.5, 8.0, 9.5), radius=4)
+    s.gravity(0.0, -2e-5, apply_to="particles")
+    s.interaction("particle-wall", epsilon=1e-3, r_cut=1.5)
+    s.run(400)
+    assert s.particle_velocities()[0, 1] < 0.0             # sinks
+    s.run(6000)
+    x = s.capsule_vertices(0)
+    assert x[:, 1].min() > 0.5 + 0.2                        # wall surface at y = 0.5; kept off it
+    assert abs(s.particle_velocities()[0, 1]) < 2e-4        # at rest on the wall
+
+
+def test_3d_contact_options():
+    s = SoftFlowSimulation().domain(16, 16, 16, dim=3).fluid(tau=1.0)
+    s.interaction("particle-particle", style="dem", damping_normal=0.1)
+    with pytest.raises(NotAvailableIn3D, match="damping"):
+        s.initialize()
+    with pytest.raises(NotAvailableIn3D):
+        SoftFlowSimulation().domain(16, 16, 16, dim=3).lubrication()

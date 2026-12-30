@@ -1,5 +1,31 @@
 # Changelog
 
+## v3.0 stage 4 (unreleased): 3D red cells, contact, viscosity contrast
+
+**No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
+strict build); stage 1 to 3 3D results unchanged too.
+
+### Added
+- **3D red cells**: `particle_type(..., shape="rbc")` (biconcave rest shape of
+  Evans & Skalak, area 133.8 um^2 and volume 93.8 um^3 at radius 3.91 um),
+  `model="yeoh"` (Mills et al. 2004, `C_yeoh`), Skalak with large
+  `C_skalak` for a nearly fixed area.
+- **3D viscosity contrast**: `viscosity_ratio` with `viscosity_contrast()`,
+  as in 2D; a per-node viscosity multiplier in the shared fluid, nodes inside
+  a capsule found by ray casting.
+- **Heavy 3D capsules**: `density` with `gravity(..., apply_to="particles")`.
+- **3D contact**: `interaction("particle-particle" | "particle-wall" |
+  "particle-obstacle", epsilon, sigma, r_cut, power)`, a repulsive pressure
+  per membrane area between membranes (vertex to Phong-lifted triangle, both
+  ways) and from wall faces and solid nodes (exact distance transform).
+- C++ `TriMesh::redCell`, `relaxStatic` (FIRE), `nd::contact3d`,
+  `LBFluid::setViscosityField`, `SphereSuspension::setContact`,
+  `insideNodes`; Python `fluid.viscosityField()`, `relax_static`.
+- Tests `test_v30_redcells` (mesh, Yeoh gradients, optical tweezers at
+  193 pN against the model of Mills et al., contact against vertex count,
+  wall faces against solid nodes, inside nodes, inclination against
+  viscosity ratio); docs/3d/stage4.md; examples/3d/red_cell_shear.py.
+
 ## v3.0 stage 3 (unreleased): 3D deformable capsules
 
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
