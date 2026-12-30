@@ -35,8 +35,9 @@ class NotAvailableIn3D(NotImplementedError):
 _STAGES = {
     "particles": "this particle command is 2D only so far; 3D particles are placed with "
                  "particle() or generate() in a region()",
-    "no_fluid": "3D particles move with the fluid through the immersed boundary; a particle-only "
-                "run without fluid is 2D only",
+    "no_fluid": "SoftFlow particles move with the fluid through the immersed boundary; in 2D "
+                "fluid(type='none') only changes the run summary and the fluid still runs with the "
+                "default tau, so 3D refuses it rather than do the same",
     "engine2d": "this returns an object of the 2D engine; in 3D use fluid_velocity(), fluid_density(), "
                 "particle_positions() and the other getters",
     "capsules": "3D capsules take shape='sphere', 'ellipsoid' or 'rbc', or particle_type(mesh='file.obj')",
@@ -48,6 +49,9 @@ _STAGES = {
     "adhesion": "3D adhesion has the 2D options except bonds on obstacles given as a "
                 "polygon domain or a solid mask",
     "ibm": "the 3D immersed boundary has its own setup (ibm() and particle())",
+    "rigid_shapes": "3D rigid particles are spheres and ellipsoids (shape='sphere' or 'ellipsoid' with "
+                    "aspect_ratio); other rigid shapes are 2D only, a deformable capsule takes "
+                    "shape='rbc' or mesh='file.obj'",
     "ml_surrogate": "the ML surrogate learns the 2D engine's immersed-boundary forces; the 3D immersed "
                     "boundary computes them directly",
     "quasi2d": "quasi-2D is a 2D mode by design: it models a thin 3D gap with a 2D lattice",
@@ -312,6 +316,20 @@ class Fluid3DView:
                 out.append(np.linalg.solve(I, L))
         return np.array(out, dtype=float).reshape(-1, 3)
 
+    def orientations(self) -> np.ndarray:
+        """First body axis of each particle (rigid: the stretched axis;
+        capsule: the longest principal axis of its vertices)."""
+        out = []
+        for kind, i in self.order:
+            if kind == "s":
+                out.append(np.array(self.spheres.sphere(i).axis[0], dtype=float))
+            else:
+                x = np.array(self.spheres.capsule(i).positions, dtype=float).reshape(-1, 3)
+                x = x - x.mean(axis=0)
+                w, v = np.linalg.eigh(x.T @ x)
+                out.append(v[:, -1])
+        return np.array(out, dtype=float).reshape(-1, 3)
+
     def write_capsules_vtp(self, path):
         """Capsule surfaces as VTK PolyData triangles, with a capsule id per vertex."""
         from ._lbfluid import _encode
@@ -354,6 +372,11 @@ class Fluid3DView:
         r = np.array([self.spheres.sphere(i).radius for i in range(n)]) if n else np.zeros(0)
         arrays = [("radius", 1, r), ("velocity", 3, self.sphere_array("velocity")),
                   ("force", 3, self.sphere_array("force"))]
+        if n and any(self.spheres.sphere(i).is_ellipsoid for i in range(n)):   # glyph data for ParaView
+            ax = np.array([self.spheres.sphere(i).axis[0] for i in range(n)], dtype=float)
+            sa = np.array([self.spheres.sphere(i).semi_axes if self.spheres.sphere(i).is_ellipsoid
+                           else [r[i]] * 3 for i in range(n)], dtype=float)
+            arrays += [("axis", 3, ax), ("semi_axes", 3, sa)]
         lines = ['<?xml version="1.0"?>',
                  '<VTKFile type="PolyData" version="1.0" byte_order="LittleEndian" header_type="UInt64">',
                  '  <PolyData>',
@@ -494,6 +517,12 @@ def build(sim):
             s = sc.RigidSphere()
             s.center = list(np.array(spec["center"]) - off)
             s.radius = spec["radius"]
+            ax = t.get("axes", (1.0, 1.0, 1.0))
+            if ax != (1.0, 1.0, 1.0):   # an ellipsoid with the volume of the sphere of this radius
+                k = spec["radius"] / (ax[0] * ax[1] * ax[2]) ** (1.0 / 3.0)
+                s.semi_axes = [k * ax[0], k * ax[1], k * ax[2]]
+            if spec.get("rotation") is not None:
+                s.orientation = quaternion(spec["rotation"])
             s.velocity = list(spec["velocity"])
             s.density = t["density"]
             s.fixed = spec["fixed"]
@@ -638,9 +667,9 @@ def capsule_mesh(sc, t, spec, off):
 
 def bounding_radius(t, R):
     """Radius of the sphere that holds a particle of this type and radius."""
-    if t.get("rigid") or t.get("mesh") is not None:
+    if t.get("mesh") is not None:
         return float(R)
-    a = t["axes"]
+    a = t.get("axes", (1.0, 1.0, 1.0))
     if a in ("rbc", (1.0, 1.0, 1.0)):
         return float(R)
     s = R / (a[0] * a[1] * a[2]) ** (1.0 / 3.0)
@@ -648,7 +677,7 @@ def bounding_radius(t, R):
 
 
 def particle_volume(sc, t, R):
-    if t.get("rigid") or t["axes"] == (1.0, 1.0, 1.0):
+    if t.get("rigid") or t["axes"] == (1.0, 1.0, 1.0):   # rigid ellipsoids keep the sphere's volume
         return 4.0 / 3.0 * np.pi * R ** 3
     if t["axes"] == "rbc":
         return float(sc.TriMesh.redCell(4, float(R)).volume())
@@ -659,6 +688,46 @@ def particle_volume(sc, t, R):
         k = R / np.sqrt((x * x).sum(axis=1)).max()
         return float(m.volume()) * k ** 3
     return 4.0 / 3.0 * np.pi * R ** 3   # ellipsoids keep the sphere's volume
+
+
+def rotation_matrix(orientation) -> np.ndarray:
+    """A rotation (columns: the body axes in the lab frame) from a 3x3 matrix
+    or from the direction of the first body axis (the shortest turn from x)."""
+    a = np.asarray(orientation, dtype=float)
+    if a.shape == (3, 3):
+        if not (np.allclose(a.T @ a, np.eye(3), atol=1e-6) and np.linalg.det(a) > 0):
+            raise ValueError("orientation: a 3x3 matrix must be a rotation (orthonormal, det +1)")
+        return a
+    if a.shape != (3,) or not np.linalg.norm(a) > 0:
+        raise ValueError("orientation: give the first body axis as (x, y, z) or a 3x3 rotation matrix")
+    v = a / np.linalg.norm(a)
+    ex = np.array([1.0, 0.0, 0.0])
+    c = float(ex @ v)
+    if c < -1.0 + 1e-12:   # half a turn about z
+        return np.diag([-1.0, -1.0, 1.0])
+    k = np.cross(ex, v)
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + K + K @ K / (1.0 + c)
+
+
+def quaternion(R) -> list:
+    """Unit quaternion (w, x, y, z) of a rotation matrix (Shepperd's method)."""
+    R = np.asarray(R, dtype=float)
+    t = np.trace(R)
+    if t > 0:
+        s = 2.0 * np.sqrt(1.0 + t)
+        q = [0.25 * s, (R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s]
+    else:
+        i = int(np.argmax(np.diag(R)))
+        j, k = (i + 1) % 3, (i + 2) % 3
+        s = 2.0 * np.sqrt(1.0 + R[i, i] - R[j, j] - R[k, k])
+        q = [0.0] * 4
+        q[0] = (R[k, j] - R[j, k]) / s
+        q[1 + i] = 0.25 * s
+        q[1 + j] = (R[j, i] + R[i, j]) / s
+        q[1 + k] = (R[k, i] + R[i, k]) / s
+    q = np.array(q)
+    return list(q / np.linalg.norm(q))
 
 
 def random_rotation(rng):
@@ -721,10 +790,11 @@ def expand_specs(sim, mask, pad):
 
         def add(c, R):
             nonlocal made
-            rot = random_rotation(rng) if not t.get("rigid") and t["axes"] != (1.0, 1.0, 1.0) else None
+            rot = random_rotation(rng) if t.get("axes", (1.0, 1.0, 1.0)) != (1.0, 1.0, 1.0) else None
             if t.get("rigid"):
                 out.append({"mode": "sphere3d", "type_name": spec["type_name"], "center": tuple(c), "radius": R,
-                            "velocity": spec["velocity"], "fixed": False})
+                            "velocity": spec["velocity"], "fixed": False,
+                            "rotation": None if rot is None else rot.tolist()})
             else:
                 out.append({"mode": "capsule3d", "type_name": spec["type_name"], "center": tuple(c), "radius": R,
                             "level": icosphere_level(R, spec["num_nodes"]),

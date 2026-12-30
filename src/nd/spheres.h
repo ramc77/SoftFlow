@@ -45,6 +45,7 @@
 #include "membrane3d.h"
 #include "contact3d.h"
 #include "adhesion3d.h"
+#include "rigid_shape.h"
 
 #include <map>
 #include <memory>
@@ -86,7 +87,24 @@ struct RigidSphere {
     // step (stage 4, with setContact; Derjaguin form of the membrane law).
     std::array<Real, 3> contact_force{0.0, 0.0, 0.0};
     std::array<Real, 3> contact_torque{0.0, 0.0, 0.0};
+    // A rigid ellipsoid instead of a sphere: semi-axes along the body axes,
+    // all > 0 (zero: a sphere of `radius`). addSphere then sets `radius` to the
+    // largest semi-axis (the bounding radius). orientation turns body vectors
+    // into lab vectors, a unit quaternion (w, x, y, z).
+    std::array<Real, 3> semi_axes{0.0, 0.0, 0.0};
+    std::array<Real, 4> orientation{1.0, 0.0, 0.0, 0.0};
 };
+
+/// True for a rigid ellipsoid (semi_axes set), false for a sphere.
+inline bool isEllipsoid(const RigidSphere& s) { return s.semi_axes[0] > 0.0; }
+/// Volume of a rigid sphere or ellipsoid.
+inline Real rigidVolume(const RigidSphere& s) {
+    return isEllipsoid(s) ? ellipsoidVolume(s.semi_axes) : 4.0 / 3.0 * PI * s.radius * s.radius * s.radius;
+}
+inline Ellipsoid rigidGeometry(const RigidSphere& s) {
+    return Ellipsoid{V3{s.center[0], s.center[1], s.center[2]}, s.orientation,
+                     isEllipsoid(s) ? s.semi_axes : V3{s.radius, s.radius, s.radius}};
+}
 
 struct SphereParams {
     int iterations = 3;               // multi-direct forcing passes
@@ -114,7 +132,8 @@ public:
     const RigidSphere& sphere(int i) const { return spheres_[static_cast<size_t>(i)]; }
     int numSpheres() const { return static_cast<int>(spheres_.size()); }
     int numMarkers(int i) const { return static_cast<int>(unit_[static_cast<size_t>(i)].size()); }
-    /// Radius of sphere i's markers (its radius minus the retraction).
+    /// Radius of sphere i's markers (its radius minus the retraction; for an
+    /// ellipsoid its shortest retracted semi-axis).
     Real markerRadius(int i) const { return marker_r_[static_cast<size_t>(i)]; }
 
     // ── deformable capsules (stage 3) ──
@@ -187,6 +206,17 @@ private:
     std::vector<std::vector<std::array<Real, 3>>> unit_;   // marker directions per sphere
     std::vector<Real> marker_dv_;                          // marker volume per sphere
     std::vector<Real> marker_r_;                           // marker radius per sphere
+    std::vector<std::vector<V3>> body_;      // ellipsoids: marker positions in the body frame (empty: sphere)
+    std::vector<std::vector<Real>> body_dv_; // ellipsoids: marker volume each
+    V3 markerArm(size_t s, size_t k) const;  // marker k of body s relative to its centre (lab)
+    Real markerVolume(size_t s, size_t k) const {
+        return body_[s].empty() ? marker_dv_[s] : body_dv_[s][k];
+    }
+    // surface of body s facing lab direction dir: support distance, contact point, curvature radius
+    Real surfaceToward(const RigidSphere& s, const V3& dir, V3& arm, Real& Rc) const;
+    // gap between a rigid body and the walls, the direction away from the wall,
+    // the wall velocity, the body's contact point and its curvature radius there
+    Real wallGap(const RigidSphere& s, V3& n, V3& vw, V3& arm, Real& Rc);
     std::vector<Real> tmp_[3];
     std::vector<Membrane3D> capsules_;
     std::vector<std::vector<V3>> cap_vel_;   // vertex velocities over the last step

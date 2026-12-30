@@ -1,6 +1,6 @@
 # Changelog
 
-## v3.0 stage 5 (unreleased): 3D scalars, fluid options, data files, checkpoints, monitoring, two phases
+## v3.0 stage 5 (unreleased): 3D scalars, fluid options, data files, checkpoints, monitoring, two phases, rigid ellipsoids
 
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
 strict build); stage 1 to 4 3D results unchanged too.
@@ -24,6 +24,13 @@ strict build); stage 1 to 4 3D results unchanged too.
 - **3D two-phase fluid**: `fluid_phases(2, ...)` (Shan-Chen, exponential or
   Carnahan-Starling), `initial_density()`, `fluid_pressure()`.
 - **3D free surface**: `enable_free_surface()`, `set_empty_region(x, y, z)`.
+- **3D rigid ellipsoids**: `particle_type(is_rigid=True, shape="ellipsoid",
+  aspect_ratio=a or (a, b))` (prolate, oblate and triaxial), with contact and
+  lubrication against walls, spheres, ellipsoids and capsules;
+  `particle(orientation=...)`, random orientations from `generate()`,
+  `particle_orientations()`; the facade's rigid ellipses map to them.
+- **3D tilted gravity**: `tilted_gravity()` tilts the gravity vector (plates
+  normal to z).
 - Facade: `add_capsules()` and `add_single_capsule()` in 3D (region
   `(x0, y0, z0, x1, y1, z1)`), `enable_clog_monitor`, `enable_metrics`,
   `enable_checkpoint`, `save_checkpoint`/`load_checkpoint`,
@@ -34,6 +41,10 @@ strict build); stage 1 to 4 3D results unchanged too.
   summary only; they do not change a run (the same in 3D).
 - The free-surface wet-dry rule is not mass-conserving, in 2D as in 3D: a
   dam-break column gains about a quarter of its mass as it spreads.
+- In 2D, `fluid(type="none")` only changes the setup summary; the fluid still
+  runs at tau = 0.8. 3D refuses it.
+- 3D checkpoints are format 2 (rigid ellipsoids); format-1 files are refused
+  with a message.
 
 See docs/3d/stage5.md.
 

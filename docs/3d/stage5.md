@@ -1,4 +1,4 @@
-# SoftFlow 3D, stage 5: scalars, fluid options, data files, checkpoints, monitoring, two phases
+# SoftFlow 3D, stage 5: scalars, fluid options, data files, checkpoints, monitoring, two phases, rigid ellipsoids
 
 Stage 5 brings to 3D the 2D commands that still raised `NotAvailableIn3D`
 after stage 4. They are the same calls as in 2D; the v2.x 2D engine is
@@ -51,11 +51,18 @@ sim.run(50000)
 | `fluid_phases(2, G, eos, T, a, b, R)` with `initial_density(rho)` | the single-component Shan-Chen pseudopotential, psi = 1 - exp(-rho) or Carnahan-Starling (Yuan & Schaefer 2006); walls, solids and open planes take the local psi (neutral wetting), as in 2D. `initial_density` takes an array on the user's grid or a function of (x, y, z); `fluid_pressure()` gives rho/3 + G psi^2 / 6 |
 | `enable_free_surface(rho_atm, threshold)`, `set_empty_region(x, y, z)` | the 2D wet-dry rule: empty nodes are not collided and hold feq(rho_atm, 0); one wets when a fluid neighbour exceeds rho_atm (1 + threshold), a fluid node with an empty node above empties below rho_atm (1 - 5 threshold), "above" against gravity |
 | `fluid_fill()`, `coupling()` | accepted as in 2D, where they are stored for the setup summary and do not change the run |
+| `particle_type(is_rigid=True, shape="ellipsoid", aspect_ratio=a or (a, b))` | a rigid ellipsoid a:1:1 (spheroid; a < 1 oblate) or a:b:1, with the volume of the sphere of the particle's radius. Markers on the ellipsoid retracted by the sphere rule for the radius of equal volume, at most `marker_spacing` apart where sparsest, each with its own area; Newton-Euler with the inertia tensor in the body frame (Euler's equations with the gyroscopic term) and the inner-fluid momentum of the ellipsoid; the orientation is a unit quaternion turned by the angular velocity each step |
+| `particle(..., orientation=v or R)`, `particle_orientations()` | the direction of the first body axis (the one `aspect_ratio` stretches) or a rotation matrix whose columns are the body axes; `generate()` turns each ellipsoid at random. `particle_orientations()` gives each particle's first axis (for a capsule its longest principal axis). Sphere VTP files carry `axis` and `semi_axes` for glyphs |
+| contact and lubrication of ellipsoids | with walls, rigid spheres, other ellipsoids and capsules: the gap along the line of centres between the supports of the two bodies (a lower bound of the true distance, so contact starts no later), the Derjaguin force with the Gaussian curvature radius at the contact points, the wall gap from the planes nearest the centre and the six axis tips; against capsule vertices the first-order distance (s - 1) / abs(grad s) of the ellipsoid's level set s. The lubrication impulse acts on the centres' normal velocity, as for spheres (the squeeze from the spin of a tumbling ellipsoid is not included) |
+| `tilted_gravity(g, tilt_deg, direction, target)` | the tilted cell with its plates normal to z: |g| sin(tilt) along `direction` and -|g| cos(tilt) along z |
 
-Still 2D only: quasi-2D (a 2D mode by design), `tilted_gravity` (a quasi-2D
-cell), the ML surrogate of the 2D immersed-boundary forces, `fluid(type="none")`
-(particles without fluid), rigid particles other than spheres, and the
-facade's accessors of 2D engine objects (`core`, `params`, `field`, ...).
+Still 2D only: quasi-2D (a 2D mode by design), the ML surrogate (it learns
+the 2D engine's immersed-boundary forces; the 3D immersed boundary computes
+them directly), rigid shapes other than spheres and ellipsoids (a rigid red
+cell or outline), and the facade's accessors of 2D engine objects (`core`,
+`params`, `field`, ...). `fluid(type="none")` is refused in 3D: in 2D it
+only changes the setup summary and the fluid still runs at the default tau,
+so there is no particle-only 2D mode to carry over.
 
 ## Verification
 
@@ -81,6 +88,21 @@ facade's accessors of 2D engine objects (`core`, `params`, `field`, ...).
 | Laplace law, droplets of radius 10.1 and 13.2 | Delta p R / 2 the same within 2.1% (the interface is about 5 nodes wide) |
 | Carnahan-Starling, T = 0.085 and 0.075 (a = 1, b = 4, R = 1) | density ratio 6.2 and 43.6; T = 0.065 from a step start is unstable at tau = 1 |
 | Dam break with free surface (60 x 30 column 15 x 20) | the front moves from x 14 to 28 and stops; fluid nodes 1200 to 1492, the same 24% gain as the 2D engine's dam break (300 to 373): the wet-dry rule is not mass-conserving, in 2D as in 3D |
+
+| Ellipsoid geometry (`tests/v30/test_ellipsoids.cpp`) | support and curvature radius exact; marker areas sum to the surface area within 4e-6 (6:3:2); distance estimate within 6% at 0.8 from the surface |
+| An ellipsoid with three equal semi-axes in shear | spins at 0.9817 of gamma/2, the same as the sphere of that radius |
+| Jeffery orbits in simple shear, Re_p 0.18 to 0.55 (`validation/3d/jeffery_orbit.py`) | half a turn against Jeffery's pi (r + 1/r) / gamma: 2:1 prolate (semi-axes 6, 3, 3) 0.992, 3:1 prolate (10.5, 3.5, 3.5) 0.991, 1:2 oblate (3, 6, 6) 0.987; the axis stays in the shear plane (out-of-plane component below 1.1e-4) |
+| A thin 3:1 prolate (7.5, 2.5, 2.5) | half turn 0.914 of Jeffery's: it tumbles as a 2.67:1 body, so keep the thinnest semi-axis at 3 lattice units or more |
+| Ellipsoids pushed onto a wall and together, contact on | smallest gaps 1.28 and 0.61 (r_cut 1.5), no overlap |
+| Restart and OpenMP thread count | orientation and spin bit for bit |
+
+Retracting each semi-axis by the sphere's retraction t made a 2:1 spheroid
+tumble as a 2.2:1 one (about 6% slow), the same within 0.5% in a box 1.7
+times larger and at half the shear rate, so it is not confinement or
+inertia: the kernel thickens the tips more than the sides. Scaling the
+markers by (R - t) / R, with R the radius of the sphere of equal volume,
+keeps the aspect ratio and brings the three shapes above within 1.3% of
+Jeffery.
 
 The 3D velocity inlet started from rest keeps a standing pressure wave for a
 long time: in a 60-node channel at tau = 0.8 and inlet speed 0.05 the

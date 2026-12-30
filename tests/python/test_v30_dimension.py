@@ -163,8 +163,14 @@ def test_write_vtk_round_trip(tmp_path):
     assert np.allclose(np.moveaxis(v, -1, 0), s.fluid_velocity())
 
 
+def test_tilted_gravity_in_3d_tilts_the_gravity_vector():
+    s = SoftFlowSimulation().domain(8, 8, 8, dim=3)
+    s.tilted_gravity(1e-5, 30.0, direction="+x", target="all")
+    assert np.allclose(s._gravity3, (0.5e-5, 0.0, -1e-5 * np.cos(np.radians(30.0))))
+    assert s._gravity3_fluid == s._gravity3
+
+
 @pytest.mark.parametrize("call", [
-    lambda s: s.tilted_gravity(1e-5, 10.0),
     lambda s: s.quasi2d(gap=4.0),
 ])
 def test_2d_only_commands_say_so_in_3d(call):

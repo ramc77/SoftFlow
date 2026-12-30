@@ -50,7 +50,45 @@ SphereSuspension<L>::SphereSuspension(LBFluid<L>& fluid, const SphereParams& p) 
 }
 
 template <class L>
-int SphereSuspension<L>::addSphere(const RigidSphere& s) {
+int SphereSuspension<L>::addSphere(const RigidSphere& s0) {
+    RigidSphere s = s0;
+    if (isEllipsoid(s)) {
+        // A rigid ellipsoid: markers on the ellipsoid scaled by (R - t) / R,
+        // R the radius of the sphere of the same volume and t its retraction,
+        // at most marker_spacing apart where they are sparsest, each with its
+        // own area.
+        if (fluid_.grid().n[2] == 1) throw std::invalid_argument("SphereSuspension: rigid ellipsoids need a 3D lattice");
+        const V3 a = s.semi_axes;
+        if (!(a[1] > 0.0 && a[2] > 0.0)) throw std::invalid_argument("SphereSuspension: an ellipsoid needs three semi-axes > 0");
+        const Real Req = std::cbrt(a[0] * a[1] * a[2]);
+        const Real t = p_.retraction < 0.0 ? defaultRetraction(Req) : p_.retraction;
+        // Retract by scaling: the markers keep the aspect ratio. (Taking t off
+        // every axis made a 6:3:3 spheroid tumble as a 2.2:1 one; scaled, its
+        // Jeffery half-period is within 1% of the 2:1 value, docs/3d/stage5.md.)
+        const Real k = (Req - t) / Req;
+        const V3 ra{k * a[0], k * a[1], k * a[2]};
+        if (!(std::min({ra[0], ra[1], ra[2]}) > 0.5))
+            throw std::invalid_argument("SphereSuspension: each retracted semi-axis must be > 0.5");
+        if (!s.fixed && !(s.density >= 0.3 * fluid_.params().rho0))
+            throw std::invalid_argument("SphereSuspension: a free ellipsoid needs density >= 0.3 x the fluid density");
+        s.orientation = qNormalize(s.orientation);
+        s.radius = std::max({a[0], a[1], a[2]});
+        std::array<Real, 3> srt = ra;
+        std::sort(srt.begin(), srt.end());
+        const Real sp2 = p_.marker_spacing * p_.marker_spacing;
+        const int n = std::max(12, static_cast<int>(std::ceil(4.0 * PI * srt[1] * srt[2] / sp2)));
+        unit_.push_back(fibonacciSphere(n));
+        std::vector<V3> body;
+        std::vector<Real> area;
+        ellipsoidSurface(unit_.back(), ra, body, area);
+        for (auto& v : area) v *= p_.marker_spacing;
+        spheres_.push_back(s);
+        body_.push_back(std::move(body));
+        body_dv_.push_back(std::move(area));
+        marker_dv_.push_back(0.0);
+        marker_r_.push_back(srt[0]);
+        return static_cast<int>(spheres_.size()) - 1;
+    }
     const Real rm = s.radius - (p_.retraction < 0.0 ? defaultRetraction(s.radius) : p_.retraction);
     if (!(rm > 0.5)) throw std::invalid_argument("SphereSuspension: radius - retraction must be > 0.5");
     if (!s.fixed && !(s.density >= 0.3 * fluid_.params().rho0))
@@ -62,7 +100,67 @@ int SphereSuspension<L>::addSphere(const RigidSphere& s) {
     unit_.push_back(fibonacciSphere(n));
     marker_dv_.push_back(area / n * p_.marker_spacing);
     marker_r_.push_back(rm);
+    body_.emplace_back();
+    body_dv_.emplace_back();
     return static_cast<int>(spheres_.size()) - 1;
+}
+
+template <class L>
+V3 SphereSuspension<L>::markerArm(size_t s, size_t k) const {
+    if (body_[s].empty()) {
+        const Real rm = marker_r_[s];
+        const auto& e = unit_[s][k];
+        return {rm * e[0], rm * e[1], rm * e[2]};
+    }
+    return qRotate(spheres_[s].orientation, body_[s][k]);
+}
+
+template <class L>
+Real SphereSuspension<L>::surfaceToward(const RigidSphere& s, const V3& dir, V3& arm, Real& Rc) const {
+    if (!isEllipsoid(s)) {
+        arm = {s.radius * dir[0], s.radius * dir[1], s.radius * dir[2]};
+        Rc = s.radius;
+        return s.radius;
+    }
+    const Ellipsoid e = rigidGeometry(s);
+    const Real h = ellipsoidSupport(e, dir, arm);
+    Rc = ellipsoidCurvatureRadius(e, arm);
+    return h;
+}
+
+template <class L>
+Real SphereSuspension<L>::wallGap(const RigidSphere& s, V3& n, V3& vw, V3& arm, Real& Rc) {
+    const V3 c{s.center[0], s.center[1], s.center[2]};
+    const Real dc = walls().distance(c, n, &vw);
+    if (!isEllipsoid(s)) {
+        Rc = s.radius;
+        arm = {-s.radius * n[0], -s.radius * n[1], -s.radius * n[2]};
+        return dc - s.radius;
+    }
+    // The wall plane nearest the centre and nearest each axis tip; the body's
+    // gap to each plane is its distance along the plane normal minus its
+    // support, and the smallest gap wins.
+    const Ellipsoid e = rigidGeometry(s);
+    Real best = 1e300;
+    auto tryPoint = [&](const V3& x) {
+        V3 nk, vk;
+        const Real dk = walls().distance(x, nk, &vk);
+        const Real along = (c[0] - x[0]) * nk[0] + (c[1] - x[1]) * nk[1] + (c[2] - x[2]) * nk[2] + dk;
+        V3 ak;
+        const Real h = ellipsoidSupport(e, V3{-nk[0], -nk[1], -nk[2]}, ak);
+        const Real gap = along - h;
+        if (gap < best) { best = gap; n = nk; vw = vk; arm = ak; }
+    };
+    tryPoint(c);
+    for (int i = 0; i < 3; ++i)
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            V3 ax{0, 0, 0};
+            ax[static_cast<size_t>(i)] = sgn * e.a[static_cast<size_t>(i)];
+            const V3 tip = qRotate(e.q, ax);
+            tryPoint(V3{c[0] + tip[0], c[1] + tip[1], c[2] + tip[2]});
+        }
+    Rc = ellipsoidCurvatureRadius(e, arm);
+    return best;
 }
 
 template <class L>
@@ -126,11 +224,9 @@ void SphereSuspension<L>::forcing() {
         for (auto& t : tmp_) std::fill(t.begin(), t.end(), 0.0);
         for (size_t s = 0; s < spheres_.size(); ++s) {
             const RigidSphere& sp = spheres_[s];
-            const Real rm = marker_r_[s];
-            const Real dv = marker_dv_[s];
             for (size_t k = 0; k < unit_[s].size(); ++k) {
-                const auto& e = unit_[s][k];
-                const std::array<Real, 3> r = {rm * e[0], rm * e[1], rm * e[2]};
+                const Real dv = markerVolume(s, k);
+                const std::array<Real, 3> r = markerArm(s, k);
                 const std::array<Real, 3> X = {sp.center[0] + r[0], sp.center[1] + r[1], sp.center[2] + r[2]};
                 const std::array<Real, 3> U = {sp.velocity[0] + sp.omega[1] * r[2] - sp.omega[2] * r[1],
                                                sp.velocity[1] + sp.omega[2] * r[0] - sp.omega[0] * r[2],
@@ -169,12 +265,10 @@ void SphereSuspension<L>::forcing() {
     // Force and torque of the fluid on each sphere.
     for (size_t s = 0; s < spheres_.size(); ++s) {
         RigidSphere& sp = spheres_[s];
-        const Real rm = marker_r_[s];
-        const Real dv = marker_dv_[s];
         std::array<Real, 3> F{0.0, 0.0, 0.0}, T{0.0, 0.0, 0.0};
         for (size_t k = 0; k < unit_[s].size(); ++k) {
-            const auto& e = unit_[s][k];
-            const Real r[3] = {rm * e[0], rm * e[1], rm * e[2]};
+            const Real dv = markerVolume(s, k);
+            const V3 r = markerArm(s, k);
             const auto& f = fk[s][k];
             for (int a = 0; a < 3; ++a) F[a] -= f[a] * dv;
             T[0] -= (r[1] * f[2] - r[2] * f[1]) * dv;
@@ -192,6 +286,8 @@ void SphereSuspension<L>::innerMomentum(const RigidSphere& sp, std::array<Real, 
     const auto& g = fluid_.grid();
     I = {0.0, 0.0, 0.0};
     J = {0.0, 0.0, 0.0};
+    const bool ell = isEllipsoid(sp);
+    const Ellipsoid e = rigidGeometry(sp);   // centre at the unwrapped position: c below is unwrapped too
     Index lo[3], hi[3];
     for (int a = 0; a < 3; ++a) {
         lo[a] = static_cast<Index>(std::floor(sp.center[a] - sp.radius - 1.0));
@@ -211,7 +307,15 @@ void SphereSuspension<L>::innerMomentum(const RigidSphere& sp, std::array<Real, 
                     d2 += r[a] * r[a];
                     w[a] = periodic_[a] ? ((c[a] % g.n[a]) + g.n[a]) % g.n[a] : c[a];
                 }
-                const Real phi = std::min(1.0, std::max(0.0, sp.radius + 0.5 - std::sqrt(d2)));
+                Real phi;
+                if (ell) {
+                    V3 nn, arm;
+                    const Real d = ellipsoidDistance(e, V3{static_cast<Real>(c[0]), static_cast<Real>(c[1]),
+                                                           static_cast<Real>(c[2])}, nn, arm);
+                    phi = std::min(1.0, std::max(0.0, 0.5 - d));
+                } else {
+                    phi = std::min(1.0, std::max(0.0, sp.radius + 0.5 - std::sqrt(d2)));
+                }
                 if (phi == 0.0) continue;
                 const Index n = w[0] + g.n[0] * (w[1] + g.n[1] * w[2]);
                 if (fluid_.solidAt(n)) continue;
@@ -255,16 +359,22 @@ void SphereSuspension<L>::sphereContacts() {
                     }
                 }
                 const Real r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-                const Real h = r - s1.radius - s2.radius;
-                if (!(h < contact_.r_cut) || r < 1e-12) continue;
+                if (r < 1e-12) continue;
+                if (!(r - s1.radius - s2.radius < contact_.r_cut)) continue;   // bounding spheres apart
                 const V3 n{d[0] / r, d[1] / r, d[2] / r};             // from 2 to 1
-                const V3 a1{-s1.radius * n[0], -s1.radius * n[1], -s1.radius * n[2]};
-                const V3 a2{s2.radius * n[0], s2.radius * n[1], s2.radius * n[2]};
+                // the surfaces facing each other along the line of centres (for
+                // ellipsoids the gap along it, a lower bound of the distance)
+                V3 a1, a2;
+                Real R1, R2;
+                const Real h1 = surfaceToward(s1, V3{-n[0], -n[1], -n[2]}, a1, R1);
+                const Real h2 = surfaceToward(s2, n, a2, R2);
+                const Real h = r - h1 - h2;
+                if (!(h < contact_.r_cut)) continue;
                 const V3 w1 = crossv(vec(s1.omega), a1), w2 = crossv(vec(s2.omega), a2);
                 const V3 v{s1.velocity[0] + w1[0] - s2.velocity[0] - w2[0], s1.velocity[1] + w1[1] - s2.velocity[1] - w2[1],
                            s1.velocity[2] + w1[2] - s2.velocity[2] - w2[2]};
                 ContactSpring* spr = cs ? &shist_[i].s[static_cast<int>(j)] : nullptr;
-                const V3 f = rigidContactForce(h, s1.radius, s2.radius, n, v, contact_, spr, cs ? shist_[i].stamp : 0);
+                const V3 f = rigidContactForce(h, R1, R2, n, v, contact_, spr, cs ? shist_[i].stamp : 0);
                 add(s1.contact_force, f, 1.0);
                 add(s2.contact_force, f, -1.0);
                 add(s1.contact_torque, crossv(a1, f), 1.0);
@@ -273,15 +383,14 @@ void SphereSuspension<L>::sphereContacts() {
     if (contact_.walls)
         for (size_t i = 0; i < spheres_.size(); ++i) {
             auto& sp = spheres_[i];
-            V3 n, vw;
-            const Real dist = walls().distance(V3{sp.center[0], sp.center[1], sp.center[2]}, n, &vw);
-            const Real h = dist - sp.radius;
+            V3 n, vw, a1;
+            Real R1;
+            const Real h = wallGap(sp, n, vw, a1, R1);
             if (!(h < contact_.r_cut)) continue;
-            const V3 a1{-sp.radius * n[0], -sp.radius * n[1], -sp.radius * n[2]};
             const V3 w1 = crossv(vec(sp.omega), a1);
             const V3 v{sp.velocity[0] + w1[0] - vw[0], sp.velocity[1] + w1[1] - vw[1], sp.velocity[2] + w1[2] - vw[2]};
             ContactSpring* spr = cs ? &shist_[i].s[-1] : nullptr;
-            const V3 f = rigidContactForce(h, sp.radius, 0.0, n, v, contact_, spr, cs ? shist_[i].stamp : 0);
+            const V3 f = rigidContactForce(h, R1, 0.0, n, v, contact_, spr, cs ? shist_[i].stamp : 0);
             add(sp.contact_force, f, 1.0);
             add(sp.contact_torque, crossv(a1, f), 1.0);
         }
@@ -296,7 +405,34 @@ void SphereSuspension<L>::moveSpheres() {
         std::array<Real, 3> I, J;
         innerMomentum(sp, I, J);
         if (!sp.inner_known) { sp.inner_momentum = I; sp.inner_angular = J; sp.inner_known = true; }
-        if (!sp.fixed) {
+        if (!sp.fixed && isEllipsoid(sp)) {
+            // Newton-Euler for an ellipsoid: the angular momentum in the body
+            // frame, L_b = I_b omega_b, takes the torque; the orientation turns
+            // with the new omega below.
+            const Real Vp = ellipsoidVolume(sp.semi_axes);
+            const Real mp = sp.density * Vp;
+            const V3 Ib = ellipsoidInertiaPerMass(sp.semi_axes);
+            V3 T;
+            for (int a = 0; a < 3; ++a) {
+                const Real F = 0.5 * (sp.force[a] + sp.force_prev[a]);
+                sp.velocity[a] += (F + rhof * (I[a] - sp.inner_momentum[a])
+                                   + (sp.density - rhof) * Vp * p_.gravity[a] + sp.external_force[a]
+                                   + sp.capsule_force[a] + sp.contact_force[a]) / mp;
+                T[static_cast<size_t>(a)] = 0.5 * (sp.torque[a] + sp.torque_prev[a]) + rhof * (J[a] - sp.inner_angular[a])
+                                            + sp.external_torque[a] + sp.capsule_torque[a] + sp.contact_torque[a];
+            }
+            const V3 wb = qRotateInv(sp.orientation, V3{sp.omega[0], sp.omega[1], sp.omega[2]});
+            const V3 Tb = qRotateInv(sp.orientation, T);
+            // Euler's equations in the body frame: I dw/dt = T - w x (I w)
+            const V3 Lb{mp * Ib[0] * wb[0], mp * Ib[1] * wb[1], mp * Ib[2] * wb[2]};
+            const V3 gyro{wb[1] * Lb[2] - wb[2] * Lb[1], wb[2] * Lb[0] - wb[0] * Lb[2], wb[0] * Lb[1] - wb[1] * Lb[0]};
+            V3 wn;
+            for (int a = 0; a < 3; ++a)
+                wn[static_cast<size_t>(a)] = wb[static_cast<size_t>(a)]
+                                             + (Tb[static_cast<size_t>(a)] - gyro[static_cast<size_t>(a)]) / (mp * Ib[static_cast<size_t>(a)]);
+            const V3 w = qRotate(sp.orientation, wn);
+            sp.omega = {w[0], w[1], w[2]};
+        } else if (!sp.fixed) {
             const Real Vp = 4.0 / 3.0 * PI * sp.radius * sp.radius * sp.radius;
             const Real mp = sp.density * Vp;
             const Real Ip = 0.4 * mp * sp.radius * sp.radius;
@@ -318,6 +454,7 @@ void SphereSuspension<L>::moveSpheres() {
     }
     sphereLubrication();   // implicit squeeze films (no-op when off)
     for (auto& sp : spheres_) {
+        if (isEllipsoid(sp)) sp.orientation = qTurn(sp.orientation, V3{sp.omega[0], sp.omega[1], sp.omega[2]});
         for (int a = 0; a < 3; ++a) {
             sp.center[a] += sp.velocity[a];
             if (periodic_[a]) {
@@ -566,11 +703,25 @@ void SphereSuspension<L>::sphereCapsuleForces(std::vector<std::vector<V3>>& F, b
             const V3 c = nearestImage(cen, V3{sp.center[0], sp.center[1], sp.center[2]});
             const V3 U{sp.velocity[0], sp.velocity[1], sp.velocity[2]}, w{sp.omega[0], sp.omega[1], sp.omega[2]};
             V3 tq, f;
+            Ellipsoid eg;
+            Real aR = 0.0;   // ellipsoid: curvature radius facing the capsule
+            if (isEllipsoid(sp)) {
+                eg = rigidGeometry(sp);
+                eg.c = c;
+                const V3 dc{cen[0] - c[0], cen[1] - c[1], cen[2] - c[2]};
+                const Real dl = std::sqrt(dc[0] * dc[0] + dc[1] * dc[1] + dc[2] * dc[2]);
+                V3 arm;
+                surfaceToward(sp, dl > 1e-12 ? V3{dc[0] / dl, dc[1] / dl, dc[2] / dl} : V3{0, 0, 1}, arm, aR);
+            }
             if (contact) {
                 ContactHistory3D* h = contact_.friction_model == 1
                                           ? &chist_[{static_cast<int>(i), -2 - static_cast<int>(s)}] : nullptr;
-                f = sphereMembraneContact(capsules_[i], c, sp.radius, U, w, contact_, F[i], &cap_vel_[i], h, tq);
+                f = isEllipsoid(sp) ? ellipsoidMembraneContact(capsules_[i], eg, U, w, contact_, F[i], &cap_vel_[i], h, tq)
+                                    : sphereMembraneContact(capsules_[i], c, sp.radius, U, w, contact_, F[i], &cap_vel_[i], h, tq);
                 for (int a = 0; a < 3; ++a) contact_force_[i][static_cast<size_t>(a)] += f[static_cast<size_t>(a)];
+            } else if (isEllipsoid(sp)) {
+                f = ellipsoidMembraneLubrication(capsules_[i], eg, U, w, aR * ac / (aR + ac), mu, lub_, F[i],
+                                                 cap_vel_[i], tq);
             } else {
                 f = sphereMembraneLubrication(capsules_[i], c, sp.radius, U, w, sp.radius * ac / (sp.radius + ac), mu,
                                               lub_, F[i], cap_vel_[i], tq);
@@ -636,7 +787,7 @@ void SphereSuspension<L>::sphereLubrication() {
     const Real mu = fluid_.params().rho0 * (fluid_.params().tau - 0.5) / 3.0;
     const auto& g = fluid_.grid();
     auto invMass = [](const RigidSphere& s) {
-        return s.fixed ? 0.0 : 1.0 / (s.density * 4.0 / 3.0 * PI * s.radius * s.radius * s.radius);
+        return s.fixed ? 0.0 : 1.0 / (s.density * rigidVolume(s));
     };
     auto apply = [&](RigidSphere& s1, RigidSphere* s2, const V3& n, Real xi, const V3& v2) {
         // n points from body 2 to body 1
@@ -669,15 +820,21 @@ void SphereSuspension<L>::sphereLubrication() {
                 }
             }
             const Real r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-            const Real a1 = spheres_[i].radius, a2 = spheres_[j].radius;
-            const Real xi = lubricationCoefficient(a1 * a2 / (a1 + a2), r - a1 - a2, mu, lub_);
+            if (!(r - spheres_[i].radius - spheres_[j].radius < lub_.h_c)) continue;
+            const V3 n{d[0] / r, d[1] / r, d[2] / r};
+            V3 arm1, arm2;
+            Real a1, a2;   // curvature radii at the facing points
+            const Real h1 = surfaceToward(spheres_[i], V3{-n[0], -n[1], -n[2]}, arm1, a1);
+            const Real h2 = surfaceToward(spheres_[j], n, arm2, a2);
+            const Real xi = lubricationCoefficient(a1 * a2 / (a1 + a2), r - h1 - h2, mu, lub_);
             if (xi > 0.0) apply(spheres_[i], &spheres_[j], {d[0] / r, d[1] / r, d[2] / r}, xi, spheres_[j].velocity);
         }
     if (lub_.walls)
         for (auto& sp : spheres_) {
-            V3 n, vw;
-            const Real d = walls().distance(sp.center, n, &vw);
-            const Real xi = lubricationCoefficient(sp.radius, d - sp.radius, mu, lub_);
+            V3 n, vw, arm;
+            Real Rc;
+            const Real gap = wallGap(sp, n, vw, arm, Rc);
+            const Real xi = lubricationCoefficient(Rc, gap, mu, lub_);
             if (xi > 0.0) apply(sp, nullptr, n, xi, vw);
         }
 }
@@ -741,8 +898,8 @@ void SphereSuspension<L>::load(CheckpointReader& r) {
     std::vector<RigidSphere> sp;
     r.vec(sp, static_cast<std::int64_t>(spheres_.size()), "rigid spheres");
     for (size_t i = 0; i < sp.size(); ++i)
-        if (sp[i].radius != spheres_[i].radius)
-            throw std::runtime_error("checkpoint: sphere " + std::to_string(i) + " has another radius in this setup");
+        if (sp[i].radius != spheres_[i].radius || sp[i].semi_axes != spheres_[i].semi_axes)
+            throw std::runtime_error("checkpoint: sphere " + std::to_string(i) + " has another size or shape in this setup");
     spheres_ = sp;
     r.expectSize(static_cast<std::int64_t>(r.pod<std::uint64_t>()), static_cast<std::int64_t>(capsules_.size()), "capsules");
     for (auto& c : capsules_) c.load(r);

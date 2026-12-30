@@ -777,12 +777,17 @@ class Simulation:
         if use_helfrich or kappa_0:
             raise ValueError("use_helfrich and kappa_0 are the 2D bending model; in 3D set k_bend "
                              "(discrete bending of the triangulated membrane)")
-        if is_rigid:
-            name = "_sphere_rho2.0"
-            if name not in self._s3._particle_types:
-                self._s3.particle_type(name, is_rigid=True, density=2.0)
-            return name
         shape = {"circle": "sphere", "ellipse": "ellipsoid"}.get(shape, shape)
+        if is_rigid:
+            if shape == "sphere":
+                name = "_sphere_rho2.0"
+                if name not in self._s3._particle_types:
+                    self._s3.particle_type(name, is_rigid=True, density=2.0)
+                return name
+            name = f"_rigid_{shape}_{aspect_ratio!r}_rho2.0"
+            if name not in self._s3._particle_types:
+                self._s3.particle_type(name, is_rigid=True, density=2.0, shape=shape, aspect_ratio=aspect_ratio)
+            return name
         key = ("2d-style", model, float(k_stretch), None if G_s is None else float(G_s), float(C_skalak),
                float(k_bend), float(k_area), float(k_perimeter), float(viscosity_ratio), shape, repr(aspect_ratio))
         name = self._capsule_types.get(key)

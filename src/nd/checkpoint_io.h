@@ -28,7 +28,7 @@ public:
     explicit CheckpointWriter(const std::string& path) : out_(path, std::ios::binary) {
         if (!out_) throw std::runtime_error("checkpoint: cannot write " + path);
         raw("SF3DCKPT", 8);
-        pod(std::uint32_t{1});   // format version
+        pod(std::uint32_t{2});   // format version (2: rigid ellipsoids)
     }
     void raw(const void* p, size_t n) { out_.write(static_cast<const char*>(p), static_cast<std::streamsize>(n)); }
     template <class T>
@@ -65,7 +65,11 @@ public:
         char m[8];
         raw(m, 8);
         if (std::memcmp(m, "SF3DCKPT", 8) != 0) throw std::runtime_error("checkpoint: " + path + " is not a 3D SoftFlow checkpoint");
-        if (pod<std::uint32_t>() != 1) throw std::runtime_error("checkpoint: unknown format version");
+        const auto v = pod<std::uint32_t>();
+        if (v == 1)
+            throw std::runtime_error("checkpoint: " + path + " is format 1 (before rigid ellipsoids); this "
+                                     "build reads format 2, so restart that run with the build that wrote it");
+        if (v != 2) throw std::runtime_error("checkpoint: unknown format version");
     }
     void raw(void* p, size_t n) {
         in_.read(static_cast<char*>(p), static_cast<std::streamsize>(n));

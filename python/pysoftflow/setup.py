@@ -717,11 +717,17 @@ class SoftFlowSimulation:
             return self
         if mesh is not None:
             raise ValueError("mesh= is for deformable 3D capsules (is_rigid=False)")
-        if shape not in ("circle", "sphere"):
-            raise not_in_3d(f"particle_type(shape={shape!r})", "capsules")
+        if shape not in ("circle", "sphere", "ellipse", "ellipsoid"):
+            raise not_in_3d(f"particle_type(shape={shape!r}, is_rigid=True)", "rigid_shapes")
         if not density >= 0.3:
-            raise ValueError("a free 3D sphere needs density >= 0.3 (fluid density 1)")
-        self._particle_types[name] = {"dim": 3, "rigid": True, "density": float(density)}
+            raise ValueError("a free 3D rigid particle needs density >= 0.3 (fluid density 1)")
+        axes = (1.0, 1.0, 1.0)
+        if shape in ("ellipse", "ellipsoid"):
+            a = np.atleast_1d(np.asarray(aspect_ratio, dtype=float))
+            if a.size not in (1, 2) or not np.all(a > 0):
+                raise ValueError("a rigid 3D ellipsoid needs aspect_ratio a (a:1:1) or (a, b) (a:b:1) > 0")
+            axes = (float(a[0]), float(a[1]) if a.size == 2 else 1.0, 1.0)
+        self._particle_types[name] = {"dim": 3, "rigid": True, "density": float(density), "axes": axes}
         self._particle_type_ids[name] = self._next_type_id
         self._next_type_id += 1
         return self
@@ -1243,7 +1249,6 @@ class SoftFlowSimulation:
                              keep_2d_lubrication=keep_2d_lubrication)
         return self
 
-    @two_d_only("quasi2d")
     def tilted_gravity(self, g: float, tilt_deg: float, direction: str = "-y",
                        target: str = "capsules") -> "SoftFlowSimulation":  # apply_to of gravity()
         """Gravity of a quasi-2D cell tilted by ``tilt_deg`` from horizontal.
@@ -1253,10 +1258,19 @@ class SoftFlowSimulation:
         volume); the normal component g cos(tilt) loads the particle-plate
         Coulomb friction (``particle_type(plate_friction=...)``).
         Call after ``quasi2d()``.
+
+        3D: the same tilted cell with its plates normal to z: gravity is
+        |g| sin(tilt) along ``direction`` in the xy plane and -|g| cos(tilt)
+        along z, so particles rest on the z- plate (walls in z, with contact
+        and friction from ``interaction()``) and slide down the slope.
         """
         import math
+        if direction not in ("-y", "+y", "-x", "+x"):
+            raise ValueError("direction must be '-y', '+y', '-x' or '+x'")
         gp = g * math.sin(math.radians(tilt_deg))
         vec = {"-y": (0.0, -gp), "+y": (0.0, gp), "-x": (-gp, 0.0), "+x": (gp, 0.0)}[direction]
+        if self._dim == 3:
+            return self.gravity(gx=vec[0], gy=vec[1], gz=-g * math.cos(math.radians(tilt_deg)), apply_to=target)
         if self._quasi2d:
             self._quasi2d["gravity_normal"] = g * math.cos(math.radians(tilt_deg))
         return self.gravity(gx=vec[0], gy=vec[1], apply_to=target)
@@ -2142,6 +2156,7 @@ class SoftFlowSimulation:
         velocity: Tuple[float, float] = (0.0, 0.0),
         *,
         fixed: bool = False,
+        orientation=None,
     ) -> "SoftFlowSimulation":
         """Place a single particle at an exact position.
 
@@ -2161,6 +2176,11 @@ class SoftFlowSimulation:
         fixed : bool
             3D: hold the sphere at ``velocity`` (zero: at rest) and only
             measure the force and torque on it, e.g. for drag.
+        orientation : 3-vector or 3x3 matrix, optional
+            3D ellipsoids (rigid or capsule): the direction of the first body
+            axis (the one ``aspect_ratio`` stretches), or a rotation matrix
+            whose columns are the body axes in the lab frame. Default: the
+            body axes along x, y and z.
 
         In 3D, ``center`` and ``velocity`` take three components. The type is
         a rigid sphere (``particle_type(..., is_rigid=True)``) or a deformable
@@ -2176,6 +2196,7 @@ class SoftFlowSimulation:
             c = _dim3.as_vec3(center, "particle center")
             if len(tuple(center)) != 3:
                 raise ValueError("a 3D particle center needs (x, y, z)")
+            rot = None if orientation is None else _dim3.rotation_matrix(orientation).tolist()
             if not self._particle_types[type_name]["rigid"]:
                 if fixed or any(v != 0.0 for v in _dim3.as_vec3(velocity, "particle velocity")):
                     raise ValueError("a 3D capsule starts at the fluid velocity: no velocity= or fixed=")
@@ -2183,13 +2204,16 @@ class SoftFlowSimulation:
                     raise ValueError("particle radius must be > 0")
                 self._particle_specs.append({"mode": "capsule3d", "type_name": type_name, "center": c,
                                              "radius": float(radius),
-                                             "level": _dim3.icosphere_level(radius, num_nodes)})
+                                             "level": _dim3.icosphere_level(radius, num_nodes),
+                                             "rotation": rot})
                 return self
             self._particle_specs.append({"mode": "sphere3d", "type_name": type_name, "center": c,
                                          "radius": float(radius),
                                          "velocity": _dim3.as_vec3(velocity, "particle velocity"),
-                                         "fixed": bool(fixed)})
+                                         "fixed": bool(fixed), "rotation": rot})
             return self
+        if orientation is not None:
+            raise ValueError("particle(orientation=...) is for 3D ellipsoids")
         if fixed:
             raise ValueError("particle(fixed=True) is 3D only so far")
         if type_name not in self._particle_types:
@@ -3392,6 +3416,17 @@ class SoftFlowSimulation:
         """3D: enclosed volume of each capsule divided by its rest volume."""
         c = self._fluid3d.spheres.capsule if self._dim == 3 else None
         return np.array([c(i).volume() / c(i).referenceVolume() for i in self._capsule_indices()])
+
+    def particle_orientations(self) -> np.ndarray:
+        """3D: the direction of each particle's first body axis, shape (N, 3),
+        in the order placed: for a rigid ellipsoid the axis that
+        ``aspect_ratio`` stretches (for a sphere it turns with the sphere's
+        spin), for a capsule the longest principal axis of its vertices
+        (its sign is arbitrary)."""
+        self._ensure_ready()
+        if self._dim != 3:
+            raise ValueError("particle_orientations() is for 3D runs so far")
+        return self._fluid3d.orientations()
 
     def particle_angular_velocities(self) -> np.ndarray:
         """3D: sphere angular velocities, shape (N, 3)."""

@@ -360,10 +360,19 @@ void Scalar3D::applySources(const SphereSuspension<L>& sus, const std::vector<in
         } else {
             const auto& sp = sus.sphere(static_cast<int>(i - nc));
             const auto d = spherePoints(sp.radius);
-            const Real a = 4.0 * PI * sp.radius * sp.radius / static_cast<Real>(d.size());
-            for (const auto& u : d)
-                pts.push_back({sp.center[0] + sp.radius * u[0], sp.center[1] + sp.radius * u[1], sp.center[2] + sp.radius * u[2]});
-            area.assign(d.size(), a);
+            if (isEllipsoid(sp)) {   // the points stretched onto the ellipsoid, each with its own area
+                std::vector<V3> body;
+                ellipsoidSurface(d, sp.semi_axes, body, area);
+                for (const auto& b : body) {
+                    const V3 r = qRotate(sp.orientation, b);
+                    pts.push_back({sp.center[0] + r[0], sp.center[1] + r[1], sp.center[2] + r[2]});
+                }
+            } else {
+                const Real a = 4.0 * PI * sp.radius * sp.radius / static_cast<Real>(d.size());
+                for (const auto& u : d)
+                    pts.push_back({sp.center[0] + sp.radius * u[0], sp.center[1] + sp.radius * u[1], sp.center[2] + sp.radius * u[2]});
+                area.assign(d.size(), a);
+            }
         }
         auto& gam = gamma_[i];
         if (gam.size() != static_cast<size_t>(ns_)) gam.assign(static_cast<size_t>(ns_), std::vector<Real>(pts.size(), 0.0));

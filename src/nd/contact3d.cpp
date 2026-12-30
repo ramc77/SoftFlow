@@ -642,4 +642,54 @@ V3 sphereMembraneContact(const Membrane3D& m, const V3& c, Real R, const V3& U, 
     return total;
 }
 
+namespace {
+Real ellipsoidPointDistance(const Ellipsoid& e, const V3& x, const V3& U, const V3& w, V3& n, V3& vel, V3& arm) {
+    const Real d = ellipsoidDistance(e, x, n, arm);
+    vel = add(U, V3{w[1] * arm[2] - w[2] * arm[1], w[2] * arm[0] - w[0] * arm[2], w[0] * arm[1] - w[1] * arm[0]});
+    return d;
+}
+V3 crossArm(const V3& a, const V3& f) {
+    return {a[1] * f[2] - a[2] * f[1], a[2] * f[0] - a[0] * f[2], a[0] * f[1] - a[1] * f[0]};
+}
+}  // namespace
+
+V3 ellipsoidMembraneLubrication(const Membrane3D& m, const Ellipsoid& e, const V3& U, const V3& omega, Real a_eff,
+                                Real mu, const LubricationParams3D& p, std::vector<V3>& F, const std::vector<V3>& v,
+                                V3& torque_on_body) {
+    torque_on_body = {0, 0, 0};
+    if (!p.enabled) return {0, 0, 0};
+    std::vector<std::pair<size_t, V3>> applied;
+    const V3 total = surfaceLubrication(
+        m, [&](const V3& x, V3& n, V3& vw) { V3 arm; return ellipsoidPointDistance(e, x, U, omega, n, vw, arm); },
+        a_eff, mu, p, F, v, &applied);
+    for (const auto& [i, f] : applied) {
+        V3 n, arm;
+        ellipsoidDistance(e, m.positions()[i], n, arm);
+        addTo(torque_on_body, crossArm(arm, mul(-1.0, f)));
+    }
+    return total;
+}
+
+V3 ellipsoidMembraneContact(const Membrane3D& m, const Ellipsoid& e, const V3& U, const V3& omega,
+                            const ContactParams3D& p, std::vector<V3>& F, const std::vector<V3>* v,
+                            ContactHistory3D* h, V3& torque_on_body) {
+    torque_on_body = {0, 0, 0};
+    V3 total{0, 0, 0};
+    const auto& x = m.positions();
+    std::vector<Real> A;
+    for (size_t i = 0; i < x.size(); ++i) {
+        V3 n, vs, arm;
+        const Real d = ellipsoidPointDistance(e, x[i], U, omega, n, vs, arm);
+        if (!(d < p.r_cut)) continue;
+        if (A.empty()) A = vertexAreas(x, m.faces());
+        const V3 vrel = v ? sub((*v)[i], vs) : V3{0, 0, 0};
+        ContactSpring* spr = (h && p.friction_model == 1) ? &h->s[static_cast<int>(i)] : nullptr;
+        const V3 f = contactForce(d, A[i], n, vrel, p, spr, h ? h->stamp : 0);
+        addTo(F[i], f);
+        addTo(total, f);
+        addTo(torque_on_body, crossArm(arm, mul(-1.0, f)));
+    }
+    return total;
+}
+
 }  // namespace softflow::nd

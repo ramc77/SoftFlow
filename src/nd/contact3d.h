@@ -22,6 +22,7 @@
 
 #include "grid.h"
 #include "membrane3d.h"
+#include "rigid_shape.h"
 
 #include <array>
 #include <functional>
@@ -186,6 +187,14 @@ V3 sphereMembraneLubrication(const Membrane3D& m, const V3& c, Real R, const V3&
 V3 sphereMembraneContact(const Membrane3D& m, const V3& c, Real R, const V3& U, const V3& omega,
                          const ContactParams3D& p, std::vector<V3>& F, const std::vector<V3>* v,
                          ContactHistory3D* h, V3& torque_on_sphere);
+/// The same against a rigid ellipsoid e (its distance estimate and normal,
+/// see rigid_shape.h); the torque arm is the surface point toward each vertex.
+V3 ellipsoidMembraneLubrication(const Membrane3D& m, const Ellipsoid& e, const V3& U, const V3& omega, Real a_eff,
+                                Real mu, const LubricationParams3D& p, std::vector<V3>& F, const std::vector<V3>& v,
+                                V3& torque_on_body);
+V3 ellipsoidMembraneContact(const Membrane3D& m, const Ellipsoid& e, const V3& U, const V3& omega,
+                            const ContactParams3D& p, std::vector<V3>& F, const std::vector<V3>* v,
+                            ContactHistory3D* h, V3& torque_on_body);
 
 /// Wall contact forces on a membrane, added to F. Returns the total.
 V3 wallContact(const Membrane3D& m, const WallDistance& w, const ContactParams3D& p, std::vector<V3>& F,

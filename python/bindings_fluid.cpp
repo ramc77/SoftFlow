@@ -448,7 +448,20 @@ void bind_lbfluid(py::module_& m) {
         .def_readonly("capsule_force", &RigidSphere::capsule_force)
         .def_readonly("capsule_torque", &RigidSphere::capsule_torque)
         .def_readonly("contact_force", &RigidSphere::contact_force)
-        .def_readonly("contact_torque", &RigidSphere::contact_torque);
+        .def_readonly("contact_torque", &RigidSphere::contact_torque)
+        .def_readwrite("semi_axes", &RigidSphere::semi_axes)
+        .def_readwrite("orientation", &RigidSphere::orientation)
+        .def_property_readonly("is_ellipsoid", [](const RigidSphere& s) { return isEllipsoid(s); })
+        .def_property_readonly("volume", [](const RigidSphere& s) { return rigidVolume(s); })
+        .def_property_readonly("axis", [](const RigidSphere& s) {   // body axes in the lab frame (rows)
+            std::array<std::array<Real, 3>, 3> r;
+            for (int i = 0; i < 3; ++i) {
+                V3 e{0, 0, 0};
+                e[static_cast<size_t>(i)] = 1.0;
+                r[static_cast<size_t>(i)] = qRotate(s.orientation, e);
+            }
+            return r;
+        });
     m.def("peskin4", &peskin4, py::arg("r"));
     m.def("default_retraction", &defaultRetraction, py::arg("radius"));
     bindFluid<D2Q9Lattice>(m, "LBFluid_D2Q9");
