@@ -9,6 +9,7 @@
 
 #include "../src/nd/fluid.h"
 #include "../src/nd/spheres.h"
+#include "../src/nd/scalar3d.h"
 
 namespace py = pybind11;
 using namespace softflow;
@@ -258,6 +259,74 @@ void bindMembranes(py::module_& m) {
 
 }  // namespace
 
+template <class L>
+void bindScalarFor(py::class_<Scalar3D>& c) {
+    // one coupled loop in C++ per call: fluid (or suspension), scalar, sources
+    c.def("step", [](Scalar3D& s, const LBFluid<L>& f) { s.step(f); }, py::arg("fluid"),
+          py::call_guard<py::gil_scoped_release>())
+     .def("runFluid", [](Scalar3D& s, LBFluid<L>& f, std::int64_t n) {
+          for (std::int64_t k = 0; k < n; ++k) { f.step(); s.step(f); }
+      }, py::arg("fluid"), py::arg("steps"), py::call_guard<py::gil_scoped_release>())
+     .def("runSuspension", [](Scalar3D& s, SphereSuspension<L>& sus, std::int64_t n, const std::vector<int>& ct,
+                              const std::vector<int>& st, const std::vector<ScalarSource3D>& src) {
+          const bool any = !src.empty();
+          for (std::int64_t k = 0; k < n; ++k) {
+              sus.step();
+              s.step(sus.fluid());
+              if (any) s.applySources(sus, ct, st, src);
+          }
+      }, py::arg("suspension"), py::arg("steps"), py::arg("capsule_types") = std::vector<int>{},
+         py::arg("sphere_types") = std::vector<int>{}, py::arg("sources") = std::vector<ScalarSource3D>{},
+         py::call_guard<py::gil_scoped_release>())
+     .def("sample", [](const Scalar3D& s, const LBFluid<L>& f, std::array<Real, 3> x, int sp) {
+          return s.sample(f, x, sp);
+      }, py::arg("fluid"), py::arg("x"), py::arg("species") = 0)
+     .def("addAt", [](Scalar3D& s, const LBFluid<L>& f, std::array<Real, 3> x, Real a, int sp) {
+          return s.addAt(f, x, a, sp);
+      }, py::arg("fluid"), py::arg("x"), py::arg("amount"), py::arg("species") = 0);
+}
+
+void bindScalar(py::module_& m) {
+    py::class_<ScalarSource3D>(m, "ScalarSource3D")
+        .def(py::init<>())
+        .def_readwrite("release_rate", &ScalarSource3D::release_rate)
+        .def_readwrite("absorption_rate", &ScalarSource3D::absorption_rate)
+        .def_readwrite("k_leach", &ScalarSource3D::k_leach)
+        .def_readwrite("C_eq", &ScalarSource3D::C_eq)
+        .def_readwrite("M_p_initial", &ScalarSource3D::M_p_initial)
+        .def_readwrite("k_adsorb", &ScalarSource3D::k_adsorb)
+        .def_readwrite("k_desorb", &ScalarSource3D::k_desorb)
+        .def_readwrite("Gamma_max", &ScalarSource3D::Gamma_max);
+    py::class_<ScalarParams3D>(m, "ScalarParams3D")
+        .def(py::init<>())
+        .def_readwrite("n_species", &ScalarParams3D::n_species)
+        .def_readwrite("diffusivity", &ScalarParams3D::diffusivity)
+        .def_readwrite("inlet_concentration", &ScalarParams3D::inlet_concentration);
+    py::class_<Scalar3D> c(m, "Scalar3D");
+    c.def(py::init<const LBFluidParams&, const ScalarParams3D&>(), py::arg("fluid_params"), py::arg("params"))
+     .def(py::init([](const LBFluid<D3Q19Lattice>& f, const ScalarParams3D& p) { return Scalar3D(f.params(), p); }),
+          py::arg("fluid"), py::arg("params"))
+     .def(py::init([](const LBFluid<D3Q27Lattice>& f, const ScalarParams3D& p) { return Scalar3D(f.params(), p); }),
+          py::arg("fluid"), py::arg("params"))
+     .def("initialize", &Scalar3D::initialize, py::arg("C0") = 0.0)
+     .def("setRegion", &Scalar3D::setRegion, py::arg("lo"), py::arg("hi"), py::arg("C"), py::arg("species") = 0)
+     .def("concentration", [](const Scalar3D& s, int sp) {
+          if (sp < 0 || sp >= s.numSpecies()) throw py::index_error("species out of range");
+          const auto& g = s.grid();
+          py::array_t<Real> out({g.n[2], g.n[1], g.n[0]});
+          std::copy(s.concentration(sp).begin(), s.concentration(sp).end(), out.mutable_data());
+          return out;
+      }, py::arg("species") = 0)
+     .def("totalMass", &Scalar3D::totalMass, py::arg("species") = 0)
+     .def("numSpecies", &Scalar3D::numSpecies)
+     .def("released", &Scalar3D::released)
+     .def("absorbed", &Scalar3D::absorbed)
+     .def("reservoir", &Scalar3D::reservoir)
+     .def("adsorbed", &Scalar3D::adsorbed);
+    bindScalarFor<D3Q19Lattice>(c);
+    bindScalarFor<D3Q27Lattice>(c);
+}
+
 void bind_lbfluid(py::module_& m) {
     py::enum_<LBCollision>(m, "LBCollision")
         .value("BGK", LBCollision::BGK).value("TRT", LBCollision::TRT)
@@ -317,4 +386,5 @@ void bind_lbfluid(py::module_& m) {
     bindSpheres<D2Q9Lattice>(m, "SphereSuspension_D2Q9");
     bindSpheres<D3Q19Lattice>(m, "SphereSuspension_D3Q19");
     bindSpheres<D3Q27Lattice>(m, "SphereSuspension_D3Q27");
+    bindScalar(m);
 }

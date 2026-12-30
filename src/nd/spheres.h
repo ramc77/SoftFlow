@@ -157,6 +157,7 @@ public:
     void run(std::int64_t steps) { for (std::int64_t s = 0; s < steps; ++s) step(); }
 
     LBFluid<L>& fluid() { return fluid_; }
+    const LBFluid<L>& fluid() const { return fluid_; }
     const SphereParams& params() const { return p_; }
 
     /// Interpolated fluid velocity at a point (immersed-boundary kernel).

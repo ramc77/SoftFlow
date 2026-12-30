@@ -1575,7 +1575,6 @@ class SoftFlowSimulation:
         }
         return self
 
-    @two_d_only("scalar")
     def scalar_transport(
         self,
         enabled: bool = True,
@@ -1605,6 +1604,13 @@ class SoftFlowSimulation:
             Defaults to same as initial_concentration if not set.
         periodic_y : bool
             Use periodic scalar BC in y (default: no-flux walls).
+
+        3D: a D3Q7 lattice on the fluid's grid, with the fluid's boundaries
+        (periodic faces wrap, walls and obstacles are no-flux, the x inlet
+        holds ``inlet_concentration`` and the outlet lets the scalar leave);
+        ``periodic_y`` must then match the fluid's y boundary. Species can
+        take their own ``diffusivity``, ``initial_concentration`` and
+        ``inlet_concentration`` as lists.
         """
         self._scalar_config = {
             "enabled": enabled,
@@ -1616,7 +1622,6 @@ class SoftFlowSimulation:
         }
         return self
 
-    @two_d_only("scalar")
     def scalar_source(
         self,
         type_name: str,
@@ -1666,6 +1671,12 @@ class SoftFlowSimulation:
         Physics-based mode (k_leach / k_adsorb) is activated when those params > 0.
         Constant-rate (release_rate / absorption_rate) is the backward-compatible fallback.
         Both can coexist: constant-rate is used for types without physics params.
+
+        3D: works on capsules and rigid spheres alike. Rates are per unit
+        surface area (in 2D, per membrane node), so they do not change with
+        mesh refinement; ``M_p_initial`` is per particle. A rigid sphere's
+        surface is sampled with about one point per unit area.
+        ``get_scalar_exchange()`` reports each particle's totals.
         """
         src = {
             "type_name":       type_name,
@@ -1686,6 +1697,11 @@ class SoftFlowSimulation:
         else:
             self._scalar_sources.append(src)
 
+        if self._initialized and self._dim == 3:   # takes effect from the next step
+            view = self._fluid3d
+            if view.scalar is not None:
+                _dim3.build_sources(self, view)
+            return self
         # If the C++ core is already running (called between two sim.run() calls),
         # push the params directly so they take effect immediately.
         if self._initialized and self._core is not None:
@@ -3360,7 +3376,6 @@ class SoftFlowSimulation:
         self._ensure_initialized()
         return self._core.lastSegregationResults()
 
-    @two_d_only("scalar")
     def get_concentration(self, species: int = 0) -> np.ndarray:
         """Get scalar concentration field as numpy array.
 
@@ -3368,10 +3383,29 @@ class SoftFlowSimulation:
         ----------
         species : int
             Species index (default 0).
+
+        3D: shape (nz, ny, nx) on the user's grid, zero in wall layers.
         """
         self._ensure_initialized()
+        if self._dim == 3:
+            return self._fluid3d.concentration(species)
         ad = self._core.advectionDiffusion()
         return np.asarray(ad.concentration(species))
+
+    def get_scalar_exchange(self) -> dict:
+        """3D: each particle's scalar totals, in particle() order.
+
+        Returns ``{"released", "absorbed", "reservoir", "adsorbed"}``, lists
+        with one value per particle: the amount it has put into and taken out
+        of the fluid (all species), what is left of its reservoir (-1 for an
+        unlimited one) and what is adsorbed on its surface now. Fluid plus
+        reservoirs plus adsorbed amounts is conserved.
+        """
+        if self._dim != 3:
+            raise RuntimeError("get_scalar_exchange() is for 3D runs; in 2D use "
+                               "get_concentration() and the core's advectionDiffusion()")
+        self._ensure_initialized()
+        return _dim3.scalar_report(self._fluid3d)
 
     def get_adhesion_bonds(self) -> list:
         """Get list of active adhesion bonds.
@@ -3545,7 +3579,6 @@ class SoftFlowSimulation:
             (self._quasi2d, "quasi2d()", "quasi2d"),
             (any(v.get("style", "morse") not in ("morse", "dem") for v in self._interactions.values()),
              "interaction() styles other than 'morse' and 'dem'", "contact"),
-            (self._scalar_config or self._scalar_sources, "scalar_transport()", "scalar"),
             (self._fluid_phases > 1, "fluid_phases()", "multiphase"),
             (self._clog_config, "clog_monitor()", "particles"),
             (self._data_output_config.get("enabled"), "data_output()", "data_output"),

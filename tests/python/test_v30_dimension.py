@@ -166,7 +166,6 @@ def test_write_vtk_round_trip(tmp_path):
 @pytest.mark.parametrize("call", [
     lambda s: s.clog_monitor(),
     lambda s: s.quasi2d(gap=4.0),
-    lambda s: s.scalar_transport(),
     lambda s: s.gravity(0.0, -1e-6),
     lambda s: s.data_output(),
 ])

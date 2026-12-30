@@ -40,11 +40,10 @@ _STAGES = {
                     "'wlc'",
     "contact": "3D contact has the repulsion, a normal dashpot and Coulomb friction, "
                "Cundall-Strack (default) or kinetic, for capsules against capsules, walls, "
-               "obstacles and rigid spheres; rigid spheres do not touch each other or walls yet",
+               "obstacles and rigid spheres, and rigid spheres against each other and walls",
     "adhesion": "3D adhesion has the 2D options except bonds on obstacles given as a "
                 "polygon domain or a solid mask",
     "ibm": "the 3D immersed boundary arrives with rigid spheres in stage 2 of the SoftFlow 3D plan",
-    "scalar": "3D scalar transport (D3Q7) is planned after stage 4 of the SoftFlow 3D plan",
     "multiphase": "Shan-Chen multiphase and free surface are not ported to 3D yet "
                   "(not on the 3D critical path of the plan)",
     "quasi2d": "quasi-2D is a 2D mode by design: it models a thin 3D gap with a 2D lattice",
@@ -225,6 +224,9 @@ class Fluid3DView:
         self.fl, self.shape, self.pad = fl, shape, pad   # shape (nz, ny, nx), pad (pz, py, px)
         self.spheres = None                              # SphereSuspension when there are particles
         self.order = []                                  # ("s" | "c", index) per particle()
+        self.scalar = None                               # Scalar3D when scalar_transport() is on
+        self.scalar_src = ([], [], [])                   # capsule types, sphere types, sources
+        self.type_names = []                             # particle type per entry of order
         nz, ny, nx = shape
         pz, py, px = pad
         self.inner = (slice(pz, nz - pz), slice(py, ny - py), slice(px, nx - px))
@@ -252,16 +254,27 @@ class Fluid3DView:
         return s
 
     def step(self):
-        if self.spheres is not None:
-            self.spheres.step()
-        else:
-            self.fl.step()
+        self.run(1)
 
     def run(self, n: int):
-        if self.spheres is not None:
+        if self.scalar is not None:
+            if self.spheres is not None:
+                ct, st, src = self.scalar_src
+                self.scalar.runSuspension(self.spheres, int(n), ct, st, src)
+            else:
+                self.scalar.runFluid(self.fl.core, int(n))
+        elif self.spheres is not None:
             self.spheres.run(int(n))
         else:
             self.fl.run(int(n))
+
+    def concentration(self, species: int = 0) -> np.ndarray:
+        """Concentration on the user's grid, shape (nz, ny, nx); zero in wall layers."""
+        if self.scalar is None:
+            raise RuntimeError("scalar transport is off; call scalar_transport() before run()")
+        if not 0 <= int(species) < self.scalar.numSpecies():
+            raise IndexError(f"species {species}: this run has {self.scalar.numSpecies()}")
+        return self._full(self.scalar.concentration(int(species)))
 
     def sphere_array(self, what: str) -> np.ndarray:
         """Per-sphere vectors, shape (N, 3); centres on the user's grid."""
@@ -426,6 +439,7 @@ def build(sim):
         off = np.array(pad[::-1], dtype=float)      # user grid -> lattice: subtract wall layers
         for spec in specs:
             t = sim._particle_types[spec["type_name"]]
+            view.type_names.append(spec["type_name"])
             if spec["mode"] == "capsule3d":
                 vc = bool(sim._viscosity_contrast_config.get("enabled"))
                 view.order.append(("c", sus.addCapsule(capsule_mesh(sc, t, spec, off),
@@ -463,7 +477,86 @@ def build(sim):
         if sim._viscosity_contrast_config.get("enabled"):
             sus.setViscosityUpdateInterval(int(sim._viscosity_contrast_config.get("update_interval", 10)))
         view.spheres = sus
+    if sim._scalar_config.get("enabled"):
+        build_scalar(sim, view)
     return view
+
+
+def _per_species(v, n, what):
+    v = list(v) if isinstance(v, (list, tuple, np.ndarray)) else [v] * n
+    if len(v) != n:
+        raise ValueError(f"scalar_transport: {what} needs {n} values (one per species)")
+    return [float(a) for a in v]
+
+
+def build_scalar(sim, view):
+    """D3Q7 scalar transport on the fluid's lattice, and the particle sources."""
+    import softflow_core as sc
+    cfg, b = sim._scalar_config, sim._boundary
+    if cfg.get("periodic_y") and b["y"] != "periodic":
+        raise ValueError("scalar_transport(periodic_y=True): in 3D the scalar uses the fluid's boundaries; "
+                         "make y periodic with boundary(y='periodic')")
+    n = int(cfg.get("n_species", 1))
+    if n < 1:
+        raise ValueError("scalar_transport: n_species must be >= 1")
+    D = _per_species(cfg.get("diffusivity", 0.01), n, "diffusivity")
+    if any(d <= 0.0 for d in D):
+        raise ValueError("scalar_transport: diffusivity must be > 0")
+    c0 = cfg.get("initial_concentration", 0.0)
+    cin = cfg.get("inlet_concentration")
+    p = sc.ScalarParams3D()
+    p.n_species = n
+    p.diffusivity = D
+    p.inlet_concentration = _per_species(c0 if cin is None else cin, n, "inlet_concentration")
+    s = sc.Scalar3D(view.fl.core, p)
+    c0 = _per_species(c0, n, "initial_concentration")
+    s.initialize(0.0)
+    lo, hi = [0, 0, 0], [int(a) - 1 for a in view.fl.core.shape]
+    for k, c in enumerate(c0):
+        if c:
+            s.setRegion(lo, hi, c, k)
+    view.scalar = s
+    build_sources(sim, view)
+
+
+def build_sources(sim, view):
+    """One ScalarSource3D per particle type that has scalar_source(), by particle."""
+    import softflow_core as sc
+    ids, srcs = {}, []
+    for d in sim._scalar_sources:
+        if d["type_name"] not in sim._particle_types:
+            raise ValueError(f"scalar_source: no particle type {d['type_name']!r}")
+        q = sc.ScalarSource3D()
+        for k in ("release_rate", "absorption_rate", "k_leach", "C_eq", "M_p_initial", "k_adsorb",
+                  "k_desorb", "Gamma_max"):
+            setattr(q, k, float(d[k]))
+        if q.Gamma_max <= 0.0:
+            raise ValueError("scalar_source: Gamma_max must be > 0")
+        ids[d["type_name"]] = len(srcs)
+        srcs.append(q)
+    if srcs and view.spheres is not None:
+        ct = [-1] * view.spheres.numCapsules()
+        st = [-1] * view.spheres.numSpheres()
+        for name, (kind, i) in zip(view.type_names, view.order):
+            (ct if kind == "c" else st)[i] = ids.get(name, -1)
+        view.scalar_src = (ct, st, srcs)
+    else:
+        view.scalar_src = ([], [], [])
+
+
+def scalar_report(view) -> dict:
+    """Per particle (in particle() order): released, absorbed, reservoir left, adsorbed now."""
+    s = view.scalar
+    if s is None:
+        raise RuntimeError("scalar transport is off; call scalar_transport() before run()")
+    rel, ab, res, ads = s.released(), s.absorbed(), s.reservoir(), s.adsorbed()
+    nc = view.spheres.numCapsules() if view.spheres is not None else 0
+    out = {"released": [], "absorbed": [], "reservoir": [], "adsorbed": []}
+    for kind, i in view.order:
+        k = i if kind == "c" else nc + i
+        for name, a in (("released", rel), ("absorbed", ab), ("reservoir", res), ("adsorbed", ads)):
+            out[name].append(float(a[k]) if k < len(a) else (-1.0 if name == "reservoir" else 0.0))
+    return out
 
 
 def out_c(view, i):

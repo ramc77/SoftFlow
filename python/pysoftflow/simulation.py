@@ -619,14 +619,17 @@ class Simulation:
         self._ensure_initialized()
         return dict(self._core.dimensionlessGroups())
 
-    @two_d_only("scalar")
     def enable_scalar_transport(
         self,
         diffusivity: float = 0.01,
         n_species: int = 1,
         initial_concentration: float = 0.0,
     ) -> "Simulation":
-        """Enable advection-diffusion scalar transport."""
+        """Enable advection-diffusion scalar transport (3D: D3Q7)."""
+        if self._dim == 3:
+            self._s3.scalar_transport(diffusivity=diffusivity, n_species=n_species,
+                                      initial_concentration=initial_concentration)
+            return self
         sp = self._params.scalar
         sp.enabled = True
         sp.diffusivity = diffusivity
@@ -1028,10 +1031,11 @@ class Simulation:
         self._ensure_initialized()
         return self._core.lastSegregationResults()
 
-    @two_d_only("scalar")
     def get_concentration(self, species: int = 0) -> np.ndarray:
-        """Get scalar concentration field as numpy array."""
+        """Get scalar concentration field as numpy array; 3D: shape (nz, ny, nx)."""
         self._ensure_initialized()
+        if self._dim == 3:
+            return self._s3.get_concentration(species)
         ad = self._core.advectionDiffusion()
         return np.asarray(ad.concentration(species))
 
