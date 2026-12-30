@@ -420,7 +420,7 @@ def build(sim):
     fc = sim._fluid_config
     fl = LBFluid(inner[2], inner[1], inner[0], tau=fc.get("tau", 0.8), lattice=sim._lattice,
                  collision=fc.get("collision", "bgk"), density=fc.get("rho0", 1.0),
-                 backend=sim._backend, threads=sim._threads)
+                 backend=sim._backend, fallback=sim._backend_fallback, threads=sim._threads)
     if "trt_lambda" in fc:
         fl._p.trt_lambda = float(fc["trt_lambda"])
     if fc.get("collision") == "mrt":

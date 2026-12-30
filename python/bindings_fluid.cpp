@@ -64,6 +64,13 @@ void bindFluid(py::module_& m, const char* name) {
         .def("step", &F::step, py::call_guard<py::gil_scoped_release>())
         .def("run", &F::run, py::arg("steps"), py::call_guard<py::gil_scoped_release>())
         .def("currentStep", &F::currentStep)
+        .def("setDevice", [](F& f, int space) {
+            if (space < 0 || space > 2) throw py::value_error("setDevice: 0 classic, 1 Kokkos default space, 2 Kokkos host space");
+            f.setDevice(static_cast<LBDeviceSpace>(space));
+        }, py::arg("space"), "Run the step on the classic code (0), Kokkos' default space (1, the GPU "
+                             "in a GPU build) or Kokkos' host space (2).")
+        .def("device", [](const F& f) { return static_cast<int>(f.device()); })
+        .def("deviceName", &F::deviceName)
         .def("density", [](const F& f) { return field3(f, f.density()); })
         .def("velocity", [](const F& f, int axis) {
             if (axis < 0 || axis > 2) throw py::value_error("axis must be 0, 1 or 2");
@@ -397,6 +404,11 @@ void bindScalar(py::module_& m) {
 }
 
 void bind_lbfluid(py::module_& m) {
+    m.def("kokkos_enabled", &kokkosEnabled, "Built with the Kokkos backend?");
+    m.def("kokkos_has_gpu", &kokkosHasGPU, "Kokkos' default execution space is a GPU?");
+    m.def("kokkos_space_name", &kokkosSpaceName, py::arg("space") = 1,
+          "Kokkos' default (1) or host (2) execution space, e.g. 'Cuda' or 'OpenMP'.");
+    m.def("kokkos_finalize", &kokkosFinalize, "Free the device buffers and finalize Kokkos (at exit).");
     py::enum_<LBCollision>(m, "LBCollision")
         .value("BGK", LBCollision::BGK).value("TRT", LBCollision::TRT)
         .value("REGULARIZED", LBCollision::REGULARIZED).value("MRT", LBCollision::MRT);

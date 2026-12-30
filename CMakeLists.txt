@@ -30,6 +30,38 @@ if(USE_OPENMP)
     endif()
 endif()
 
+# Kokkos backend (stage 5 of the 3D plan): off by default, so the default
+# build and its results are those of the classic OpenMP code. With ON the 3D
+# fluid can also run on a Kokkos execution space: the GPU when Kokkos is
+# built with CUDA or HIP (-DKokkos_ENABLE_CUDA=ON or -DKokkos_ENABLE_HIP=ON),
+# otherwise the host (OpenMP). An installed Kokkos is used when CMake finds
+# one (Kokkos_ROOT); otherwise SOFTFLOW_KOKKOS_VERSION is fetched from GitHub.
+option(SOFTFLOW_ENABLE_KOKKOS "Build the Kokkos backend (GPU or host) for the 3D fluid" OFF)
+set(SOFTFLOW_KOKKOS_VERSION "4.7.04" CACHE STRING "Kokkos release fetched when none is installed")
+if(SOFTFLOW_ENABLE_KOKKOS)
+    # GPU kernels compiled as CMake CUDA or HIP sources (only src/nd/fluid_device.cpp)
+    if(Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE AND Kokkos_ENABLE_CUDA)
+        enable_language(CUDA)
+    elseif(Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE AND Kokkos_ENABLE_HIP)
+        enable_language(HIP)
+    endif()
+    find_package(Kokkos 4.0 CONFIG QUIET)
+    if(NOT Kokkos_FOUND)
+        include(FetchContent)
+        if(USE_OPENMP AND NOT DEFINED Kokkos_ENABLE_OPENMP)
+            set(Kokkos_ENABLE_OPENMP ON CACHE BOOL "")
+        endif()
+        if(NOT DEFINED Kokkos_ENABLE_SERIAL)
+            set(Kokkos_ENABLE_SERIAL ON CACHE BOOL "")
+        endif()
+        FetchContent_Declare(kokkos
+            URL https://github.com/kokkos/kokkos/releases/download/${SOFTFLOW_KOKKOS_VERSION}/kokkos-${SOFTFLOW_KOKKOS_VERSION}.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+        FetchContent_MakeAvailable(kokkos)
+    endif()
+    message(STATUS "  Kokkos:  ON")
+endif()
+
 # Compiler flags
 include(cmake/CompilerFlags.cmake)
 
@@ -113,3 +145,4 @@ message(STATUS "SoftFlow v${PROJECT_VERSION}")
 message(STATUS "  OpenMP:  ${USE_OPENMP}")
 message(STATUS "  Python:  ${BUILD_PYTHON}")
 message(STATUS "  Tests:   ${BUILD_TESTS}")
+message(STATUS "  Kokkos:  ${SOFTFLOW_ENABLE_KOKKOS}")

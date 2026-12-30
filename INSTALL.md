@@ -152,6 +152,18 @@ ctest --test-dir build --output-on-failure
 
 ---
 
+## 4b. Optional: the GPU backend (3D)
+
+The default install runs on the CPU (OpenMP). For the 3D fluid on an NVIDIA
+or AMD GPU, build with Kokkos:
+
+```bash
+pip install -C cmake.define.SOFTFLOW_ENABLE_KOKKOS=ON .          # CPU only: the "kokkos" backend, for checks
+```
+
+and add the Kokkos CUDA or HIP options for a GPU. The options, what runs on
+the GPU and how it was checked are in [docs/3d/backends.md](docs/3d/backends.md).
+
 ## 5. Updating
 
 ```bash

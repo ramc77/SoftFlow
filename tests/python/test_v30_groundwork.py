@@ -33,7 +33,8 @@ def restore_threads():
 
 def test_build_reports_backends_and_dimensions():
     have = sf.available_backends()
-    assert have[-1] == "serial"
+    assert "serial" in have                       # the CPU backends come first,
+    assert have.index("serial") <= 1               # then "kokkos" and "gpu" in Kokkos builds
     info = sf.build_info()
     assert info["openmp"] == ("openmp" in have)
     assert isinstance(info["fast_math"], bool)

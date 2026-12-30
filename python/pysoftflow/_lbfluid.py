@@ -51,7 +51,9 @@ class LBFluid:
         Initial and reference density (default 1).
     backend, fallback, threads :
         Where to run, as in :meth:`SoftFlowSimulation.backend`:
-        ``"openmp"`` (default) or ``"serial"``; ``"gpu"`` is planned.
+        ``"openmp"`` (default), ``"serial"``, ``"gpu"`` (a Kokkos build for
+        CUDA or HIP) or ``"kokkos"`` (the GPU kernels on the CPU). Shan-Chen
+        and the free surface run on the CPU backends only.
     """
 
     def __init__(self, nx: int, ny: int, nz: int, *, tau: Optional[float] = None,
@@ -74,6 +76,7 @@ class LBFluid:
             raise ValueError("give tau or viscosity, not both")
         sc = _core()
         self.backend = resolve_backend(backend, fallback)
+        self._fallback = fallback
         apply_backend(self.backend, threads)
         p = sc.LBFluidParams()
         p.nx, p.ny, p.nz = int(nx), int(ny), int(nz)
@@ -265,6 +268,11 @@ class LBFluid:
                 r = np.full(shape, self._p.rho0) if rho is None else np.asarray(rho, float)
                 v = np.zeros((3,) + shape) if vel is None else np.asarray(vel, float)
                 c.initializeFields(r, v[0], v[1], v[2])
+            from .backends import device_backend, use_device
+            what = ("Shan-Chen" if self._p.sc_G != 0.0 else
+                    "the free surface" if self._p.free_surface else None)
+            self.backend = device_backend(self.backend, self._fallback, what)
+            self.backend = use_device(c, self.backend, self._fallback)
             self._core = c
         return self._core
 

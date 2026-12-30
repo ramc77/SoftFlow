@@ -3,6 +3,7 @@
 // algebra before any 3D solver is built on them.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <algorithm>
 #include <doctest/doctest.h>
 
 #include "nd/vec.h"
@@ -178,7 +179,11 @@ TEST_CASE("Grid uses 64-bit indices and matches the 2D LatticeField index") {
 
 TEST_CASE("Build reports its backends and dimensions") {
     const auto b = compiledBackends();
-    CHECK(b.back() == "serial");
+    // the CPU backends first ("openmp", "serial"), then "kokkos" and "gpu" in Kokkos builds
+    const auto serial = std::find(b.begin(), b.end(), std::string("serial"));
+    REQUIRE(serial != b.end());
+    CHECK((serial == b.end() - 1 || *(serial + 1) == "kokkos"));
+    CHECK(kokkosEnabled() == (std::find(b.begin(), b.end(), std::string("kokkos")) != b.end()));
 #ifdef _OPENMP
     CHECK(b.front() == "openmp");
 #endif

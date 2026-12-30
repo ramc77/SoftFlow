@@ -1,9 +1,11 @@
 #pragma once
 // SoftFlow 3.0: the simulation dimension and the compute backend.
-// 3D runs the fluid (stage 1); particles in 3D and the GPU and MPI backends
-// arrive in later stages.
+// "gpu" is in the list when the Kokkos backend was built for CUDA or HIP
+// (SOFTFLOW_ENABLE_KOKKOS, stage 5); MPI comes with stage 6.
 #include <string>
 #include <vector>
+
+#include "fluid.h"
 
 namespace softflow::nd {
 
@@ -16,6 +18,8 @@ inline std::vector<std::string> compiledBackends() {
     b.push_back("openmp");
 #endif
     b.push_back("serial");
+    if (kokkosEnabled()) b.push_back("kokkos");   // the GPU kernels on the CPU cores
+    if (kokkosHasGPU()) b.push_back("gpu");
     return b;
 }
 

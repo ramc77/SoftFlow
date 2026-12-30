@@ -1,20 +1,28 @@
 """Simulation mode (2D or 3D) and compute backend, chosen from Python.
 
 SoftFlow 3.0 runs in 2D, quasi-2D or 3D, on OpenMP, a GPU or MPI. This
-module is the single place that checks those choices. In the current build
-(stage 1 of the 3D plan) 2D and quasi-2D run everything, 3D runs the fluid,
-and both run on OpenMP or on one core; asking for a GPU gives a clear error,
-or a warning and the fallback you name.
+module is the single place that checks those choices.
 
     import pysoftflow as sf
-    sf.available_backends()        # e.g. ['openmp', 'serial']
+    sf.available_backends()        # e.g. ['openmp', 'serial'] or [..., 'kokkos', 'gpu']
     sf.build_info()                # compiler, flags, OpenMP, fast-math
 
 Backends:
 
 * ``"openmp"``: all cores of one machine (the default, as in v2.x).
 * ``"serial"``: one core. Results are the same bits as ``"openmp"``.
-* ``"gpu"``: planned (stage 5); not in this build.
+* ``"gpu"``: the 3D fluid on one GPU (NVIDIA through CUDA, AMD through HIP),
+  in a SoftFlow built with ``-DSOFTFLOW_ENABLE_KOKKOS=ON`` and Kokkos for
+  CUDA or HIP. Results agree with ``"openmp"`` to rounding.
+* ``"kokkos"``: the same Kokkos kernels as ``"gpu"`` on the CPU cores, in
+  any Kokkos build: the GPU code path on a machine without a GPU, for
+  checks. The same bits as ``"openmp"`` in a strict build, and usually
+  slower than it.
+
+On ``"gpu"`` and ``"kokkos"`` the 3D fluid step runs on Kokkos; the
+particles, Shan-Chen, the free surface and the whole 2D engine stay on the
+CPU. With particles the velocity and force fields are copied between the
+CPU and the GPU every step. See docs/3d/backends.md.
 
 MPI is chosen when a run is started with ``mpirun`` (stage 6), not here.
 """
@@ -23,12 +31,17 @@ from __future__ import annotations
 import warnings
 from typing import Optional, Tuple
 
-KNOWN_BACKENDS = ("openmp", "serial", "gpu")
+KNOWN_BACKENDS = ("openmp", "serial", "gpu", "kokkos")
+# Kokkos execution space of the backends that run the fluid on Kokkos
+# (LBFluid.setDevice: 1 the default space, the GPU; 2 the host space)
+DEVICE_SPACE = {"gpu": 1, "kokkos": 2}
 KNOWN_DIMENSIONS = (2, 3)
 
 _PLANNED = {
-    "gpu": "the GPU backend is planned for SoftFlow 3.0 (stage 5 of the 3D plan) "
-           "and is not in this build",
+    "gpu": "the GPU backend is not in this build: it needs SoftFlow built with "
+           "-DSOFTFLOW_ENABLE_KOKKOS=ON and Kokkos for CUDA or HIP (docs/3d/backends.md)",
+    "kokkos": "the Kokkos backend is not in this build: it needs SoftFlow built with "
+              "-DSOFTFLOW_ENABLE_KOKKOS=ON (docs/3d/backends.md)",
 }
 
 
@@ -124,3 +137,48 @@ def describe(dim: int, backend: str) -> Tuple[str, str]:
     n = core.max_threads() if hasattr(core, "max_threads") else None
     label = backend if backend != "openmp" or n is None else f"openmp, {n} threads"
     return f"{dim}D", label
+
+
+def device_backend(name: str, fallback: Optional[str], what: Optional[str]) -> str:
+    """The backend to use when ``what`` (a feature, or None) does not run on Kokkos.
+
+    For ``"gpu"`` and ``"kokkos"`` with such a feature: the fallback, with a
+    warning, or ``RuntimeError`` without one. Otherwise ``name`` itself.
+    """
+    if name not in DEVICE_SPACE or what is None:
+        return name
+    why = f"{what} runs on the CPU backends only (not on {name!r})"
+    if fallback is None:
+        raise RuntimeError(f"{why}. Use backend('openmp'), or pass fallback='openmp'.")
+    fb = str(fallback).lower()
+    if fb in DEVICE_SPACE:
+        raise RuntimeError(f"{why}, and the fallback {fallback!r} is not a CPU backend")
+    warnings.warn(f"{why}; running on {fb!r} instead", RuntimeWarning, stacklevel=3)
+    return fb
+
+
+_finalize_registered = False
+
+
+def use_device(core_fluid, name: str, fallback: Optional[str] = None) -> str:
+    """Move a C++ LBFluid onto the Kokkos space of a ``"gpu"`` or ``"kokkos"``
+    backend and return the backend that runs. When Kokkos cannot start (a GPU
+    build on a machine without a GPU), use the CPU fallback with a warning,
+    or raise ``RuntimeError`` without one."""
+    global _finalize_registered
+    space = DEVICE_SPACE.get(name)
+    if space is None:
+        return name
+    try:
+        core_fluid.setDevice(space)
+    except RuntimeError as e:
+        fb = None if fallback is None else str(fallback).lower()
+        if fb is None or fb in DEVICE_SPACE:
+            raise
+        warnings.warn(f"{e}; running on {fb!r} instead", RuntimeWarning, stacklevel=3)
+        return fb
+    if not _finalize_registered:
+        import atexit
+        atexit.register(_core().kokkos_finalize)
+        _finalize_registered = True
+    return name

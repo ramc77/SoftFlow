@@ -207,6 +207,7 @@ class SoftFlowSimulation:
         # v3.0 groundwork: mode and compute backend (see pysoftflow.backends)
         self._dim: int = 2
         self._backend: str = "openmp"
+        self._backend_fallback: Optional[str] = None
         self._threads: Optional[int] = None
 
         # v3.0: settings shared by 2D and 3D, and the 3D-only ones
@@ -291,9 +292,13 @@ class SoftFlowSimulation:
         ----------
         name : str
             ``"openmp"`` (default, all cores), ``"serial"`` (one core, the
-            same results bit for bit) or ``"gpu"`` (planned; not in this
-            build). ``pysoftflow.available_backends()`` lists what this
-            build has.
+            same results bit for bit), ``"gpu"`` (3D: the fluid on one GPU,
+            in a SoftFlow built with Kokkos for CUDA or HIP) or ``"kokkos"``
+            (3D: the GPU's kernels on the CPU cores, the same bits as
+            ``"openmp"`` in a strict build). ``pysoftflow.available_backends()``
+            lists what this build has. On ``"gpu"`` and ``"kokkos"`` the
+            particles, Shan-Chen, the free surface and 2D runs stay on the
+            CPU (docs/3d/backends.md).
         fallback : str, optional
             Backend to use, with a warning, when ``name`` is not in this
             build. Without it an unavailable backend raises ``RuntimeError``.
@@ -303,6 +308,7 @@ class SoftFlowSimulation:
         """
         from .backends import resolve_backend
         self._backend = resolve_backend(name, fallback)
+        self._backend_fallback = fallback
         if threads is not None and int(threads) < 1:
             raise ValueError("threads must be at least 1")
         self._threads = None if threads is None else int(threads)
@@ -2701,7 +2707,9 @@ class SoftFlowSimulation:
             return self
 
         self._validate_config()
-        from .backends import apply_backend
+        from .backends import apply_backend, device_backend
+        self._backend = device_backend(self._backend, self._backend_fallback,
+                                       "the 2D engine")
         apply_backend(self._backend, self._threads)
         self._build_params()
         self._build_simulation()

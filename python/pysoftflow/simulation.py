@@ -84,8 +84,9 @@ class Simulation:
             2D only: the gap thickness, or the keyword arguments of
             :meth:`enable_quasi2d`; the same as calling it.
         backend, fallback, threads :
-            Where to run: ``"openmp"`` (default) or ``"serial"``; ``"gpu"``
-            is planned. See ``SoftFlowSimulation.backend``.
+            Where to run: ``"openmp"`` (default), ``"serial"``, and in 3D
+            ``"gpu"`` or ``"kokkos"`` in a Kokkos build. See
+            ``SoftFlowSimulation.backend``.
         """
         from .backends import resolve_dimension, resolve_backend, apply_backend
         if dimension is not None:
@@ -95,6 +96,9 @@ class Simulation:
         self.dim = resolve_dimension(dim, nz)
         self._dim = self.dim
         self.backend = resolve_backend(backend, fallback)
+        if self.dim == 2:
+            from .backends import device_backend
+            self.backend = device_backend(self.backend, fallback, "the 2D engine")
         apply_backend(self.backend, threads)
         self._initialized = False
         if self.dim == 3:
@@ -103,7 +107,7 @@ class Simulation:
             from .setup import SoftFlowSimulation
             self._s3 = SoftFlowSimulation().domain(nx, ny, nz, dim=3, lattice=lattice)
             self._capsule_types = {}
-            self._s3.backend(self.backend, threads=threads)
+            self._s3.backend(self.backend, fallback=fallback, threads=threads)
             self._b3 = {"x": "inlet_outlet", "y": "periodic", "z": "periodic"}
             self._fluid3 = {}
             return

@@ -96,6 +96,7 @@ LBFluid<L>::LBFluid(const LBFluidParams& p)
 
 template <class L>
 void LBFluid<L>::setEmptyMask(const std::vector<std::uint8_t>& mask) {
+    hostWrite();
     if (!p_.free_surface) throw std::invalid_argument("LBFluid: empty nodes need free_surface = true");
     if (static_cast<Index>(mask.size()) != N_) throw std::invalid_argument("LBFluid: empty mask size != nx*ny*nz");
     for (Index n = 0; n < N_; ++n) empty_[n] = (mask[n] && !solid_[n]) ? 1 : 0;
@@ -155,6 +156,7 @@ void LBFluid<L>::shanChenForces() {
 
 template <class L>
 std::vector<Real> LBFluid<L>::pressure() const {
+    syncHost();
     std::vector<Real> p(N_, 0.0);
     for (Index n = 0; n < N_; ++n) {
         if (solid_[n] || emptyAt(n)) continue;
@@ -349,6 +351,7 @@ void LBFluid<L>::freeSurfaceStep() {
 
 template <class L>
 Real LBFluid<L>::liquidMass() const {
+    syncHost();
     Real s = 0.0;
     for (Index n = 0; n < N_; ++n) {
         if (fsState_.empty()) break;
@@ -424,11 +427,13 @@ void LBFluid<L>::buildMRT() {
 
 template <class L>
 void LBFluid<L>::setSolid(Index x, Index y, Index z, bool solid) {
+    hostWrite();
     solid_[grid_.index({{x, y, z}})] = solid ? 1 : 0;
 }
 
 template <class L>
 void LBFluid<L>::setSolidMask(const std::vector<std::uint8_t>& mask) {
+    hostWrite();
     if (static_cast<Index>(mask.size()) != N_) throw std::invalid_argument("LBFluid: mask size != nx*ny*nz");
     solid_ = mask;
 }
@@ -436,6 +441,7 @@ void LBFluid<L>::setSolidMask(const std::vector<std::uint8_t>& mask) {
 template <class L>
 void LBFluid<L>::setInletProfile(const std::vector<Real>& ux, const std::vector<Real>& uy,
                                  const std::vector<Real>& uz) {
+    hostWrite();
     const size_t m = static_cast<size_t>(grid_.n[1] * grid_.n[2]);
     if (ux.empty() && uy.empty() && uz.empty()) {
         for (auto& v : inlet_profile_) v.clear();
@@ -458,6 +464,7 @@ void LBFluid<L>::initializeFields(const std::vector<Real>& rho, const std::vecto
     if (static_cast<Index>(rho.size()) != N_ || static_cast<Index>(ux.size()) != N_ ||
         static_cast<Index>(uy.size()) != N_ || static_cast<Index>(uz.size()) != N_)
         throw std::invalid_argument("LBFluid: field size != nx*ny*nz");
+    hostWrite();
     if (!scF_[0].empty()) {   // the Shan-Chen force of the given densities enters the equilibrium
         for (Index n = 0; n < N_; ++n) rho_[n] = solid_[n] ? 0.0 : rho[n];
         shanChenForces();
@@ -488,11 +495,22 @@ void LBFluid<L>::initializeFields(const std::vector<Real>& rho, const std::vecto
     }
     if (!tau_.empty()) std::fill(tau_.begin(), tau_.end(), p_.tau);
     step_ = 0;
-    macroscopic();
+    macroscopicHost();
 }
 
 template <class L>
 void LBFluid<L>::macroscopic() {
+    if (dev_) {
+        devPrepare();
+        dev_->macroscopic(kernelParams());
+        host_stale_ |= LBDevice::MACRO;
+        return;
+    }
+    macroscopicHost();
+}
+
+template <class L>
+void LBFluid<L>::macroscopicHost() {
     const bool fs_now = !empty_.empty() && fs_ready_ && fs_pending_;
     if (fs_now) fsExchange();
     if (!scF_[0].empty() || !empty_.empty()) {
@@ -563,6 +581,7 @@ Real LBFluid<L>::tauFromShear(Real g) const {
 
 template <class L>
 void LBFluid<L>::setViscosityField(std::vector<Real> m) {
+    hostWrite();
     if (m.size() != static_cast<size_t>(N_)) throw std::invalid_argument("setViscosityField: one value per node");
     for (Real v : m)
         if (!(v > 0.0)) throw std::invalid_argument("setViscosityField: multipliers must be > 0");
@@ -1050,6 +1069,15 @@ void LBFluid<L>::step() {
 
 template <class L>
 void LBFluid<L>::collideAndStream() {
+    if (dev_) {
+        devPrepare();
+        const LBKernelParams kp = kernelParams();
+        dev_->collideStream(kp);
+        dev_->openPlanes(kp);
+        host_stale_ |= LBDevice::POPULATIONS | LBDevice::MACRO;   // and tau, shear rate
+        ++step_;
+        return;
+    }
     if (!empty_.empty()) {
         if (!fs_ready_) fsInit();
         fs_pending_ = true;
@@ -1066,6 +1094,7 @@ void LBFluid<L>::collideAndStream() {
 
 template <class L>
 void LBFluid<L>::useForceField(bool on) {
+    hostWrite();
     for (auto& v : force_) {
         if (on) v.assign(N_, 0.0);
         else v.clear();
@@ -1074,17 +1103,20 @@ void LBFluid<L>::useForceField(bool on) {
 
 template <class L>
 void LBFluid<L>::clearForceField() {
+    dev_ok_ &= ~LBDevice::FORCE;
     for (auto& v : force_) std::fill(v.begin(), v.end(), 0.0);
 }
 
 template <class L>
 std::vector<Real> LBFluid<L>::relaxationTime() const {
+    syncHost(LBDevice::MACRO);
     if (tau_.empty()) return std::vector<Real>(N_, p_.tau);
     return tau_;
 }
 
 template <class L>
 Real LBFluid<L>::massFluxX(Index i) const {
+    syncHost(LBDevice::MACRO);
     Real s = 0.0;
     const Index nx = grid_.n[0], ny = grid_.n[1], nz = grid_.n[2];
     for (Index z = 0; z < nz; ++z)
@@ -1097,6 +1129,7 @@ Real LBFluid<L>::massFluxX(Index i) const {
 
 template <class L>
 Real LBFluid<L>::totalMass() const {
+    syncHost(LBDevice::MACRO);
     Real s = 0.0;
     for (Index n = 0; n < N_; ++n)
         if (!solid_[n]) s += rho_[n];
@@ -1105,6 +1138,7 @@ Real LBFluid<L>::totalMass() const {
 
 template <class L>
 void LBFluid<L>::save(CheckpointWriter& w) const {
+    syncHost();
     w.tag("fluid");
     w.pod(static_cast<std::int32_t>(L::Q));
     for (int a = 0; a < 3; ++a) w.pod(grid_.n[a]);
@@ -1128,6 +1162,7 @@ void LBFluid<L>::save(CheckpointWriter& w) const {
 
 template <class L>
 void LBFluid<L>::load(CheckpointReader& r) {
+    hostWrite();
     r.tag("fluid");
     r.expectSize(r.pod<std::int32_t>(), L::Q, "lattice velocities");
     for (int a = 0; a < 3; ++a) r.expectSize(r.pod<Index>(), grid_.n[a], "lattice size");
@@ -1150,6 +1185,115 @@ void LBFluid<L>::load(CheckpointReader& r) {
     r.vec(fsFill_);
     r.pod(wetted_);
 }
+
+// ── Kokkos device glue ──────────────────────────────────────────────────────
+
+template <class L>
+LBKernelParams LBFluid<L>::kernelParams() const {
+    LBKernelParams k;
+    k.N = N_;
+    for (int a = 0; a < 3; ++a) { k.n[a] = grid_.n[a]; k.per[a] = periodicAxis(p_, a) ? 1 : 0; }
+    for (int f = 0; f < 6; ++f) {
+        k.faces[f] = static_cast<int>(p_.faces[f]);
+        for (int a = 0; a < 3; ++a) k.wall_u[f][a] = p_.wall_velocity[f][a];
+    }
+    k.tau = p_.tau; k.trt_lambda = p_.trt_lambda; k.mrt_lambda = p_.mrt_lambda;
+    k.mrt_s_bulk = p_.mrt_s_bulk; k.mrt_s_ghost = p_.mrt_s_ghost;
+    k.collision = static_cast<int>(p_.collision); k.rheology = static_cast<int>(p_.rheology);
+    k.nn_K = p_.nn_K; k.nn_n = p_.nn_n; k.nn_nu_0 = p_.nn_nu_0; k.nn_nu_inf = p_.nn_nu_inf;
+    k.nn_lambda = p_.nn_lambda; k.nn_tau_min = p_.nn_tau_min; k.nn_tau_max = p_.nn_tau_max;
+    for (int a = 0; a < 3; ++a) {
+        k.body[a] = p_.body_force[a]; k.grav[a] = p_.gravity[a]; k.inlet_u[a] = p_.inlet_velocity[a];
+    }
+    k.has_gravity = has_gravity_ ? 1 : 0;
+    k.has_force = force_[0].empty() ? 0 : 1;
+    k.has_visc = visc_.empty() ? 0 : 1;
+    k.has_profile = inlet_profile_[0].empty() ? 0 : 1;
+    k.inlet_density = p_.inlet_density; k.outlet_density = p_.outlet_density; k.inlet_scale = inlet_scale_;
+    return k;
+}
+
+template <class L>
+LBHostArrays LBFluid<L>::hostArrays() const {
+    auto* self = const_cast<LBFluid<L>*>(this);   // the host copies are this object's own
+    LBHostArrays h;
+    h.N = N_;
+    h.f = self->f_.data();
+    h.rho = self->rho_.data();
+    for (int a = 0; a < 3; ++a) {
+        h.u[a] = self->u_[a].data();
+        h.force[a] = self->force_[a].data();
+        h.prof[a] = self->inlet_profile_[a].data();
+    }
+    h.tau = self->tau_.data(); h.ntau = tau_.size();
+    h.shear = self->shear_.data();
+    h.visc = self->visc_.data(); h.nvisc = visc_.size();
+    h.solid = self->solid_.data();
+    h.nforce = force_[0].size();
+    h.nprof = inlet_profile_[0].size();
+    h.M = self->mrtM_.data(); h.Minv = self->mrtMinv_.data(); h.nM = mrtM_.size();
+    h.mclass = self->mrtClass_.data(); h.nclass = mrtClass_.size();
+    return h;
+}
+
+template <class L>
+void LBFluid<L>::syncHost(int groups) const {
+    if (!dev_) return;
+    const int g = host_stale_ & groups;
+    if (g == 0) return;
+    dev_->download(g, hostArrays());
+    host_stale_ &= ~g;
+}
+
+template <class L>
+void LBFluid<L>::hostWrite() {
+    if (!dev_) return;
+    syncHost();
+    dev_ok_ = 0;   // upload everything before the next device kernel
+}
+
+template <class L>
+void LBFluid<L>::devPrepare() {
+    if (!empty_.empty() || !scF_[0].empty())
+        throw std::logic_error("LBFluid: Shan-Chen and the free surface run on the classic code only");
+    int need = LBDevice::ALL & ~dev_ok_;
+    if (!force_[0].empty()) need |= LBDevice::FORCE;   // a coupled solver rewrites it every step
+    if (need) dev_->upload(need, hostArrays());
+    dev_ok_ = LBDevice::ALL;
+}
+
+template <class L>
+void LBFluid<L>::setDevice(LBDeviceSpace space) {
+    if (space == dev_space_) return;
+    if (space != LBDeviceSpace::NONE) {
+        if (!kokkosEnabled())
+            throw std::runtime_error("this SoftFlow build has no Kokkos backend (build with -DSOFTFLOW_ENABLE_KOKKOS=ON)");
+        if (p_.sc_G != 0.0 || p_.free_surface)
+            throw std::invalid_argument("LBFluid: Shan-Chen and the free surface run on the classic code only");
+    }
+    syncHost();
+    dev_.reset();
+    dev_space_ = LBDeviceSpace::NONE;
+    dev_ok_ = 0;
+    host_stale_ = 0;
+    if (space == LBDeviceSpace::NONE) return;
+    dev_ = makeLBDevice<L>(static_cast<int>(space));
+    dev_space_ = space;
+}
+
+#ifndef SOFTFLOW_HAVE_KOKKOS
+bool kokkosEnabled() { return false; }
+std::string kokkosSpaceName(int) { return ""; }
+bool kokkosHasGPU() { return false; }
+void kokkosFinalize() {}
+template <class L>
+std::unique_ptr<LBDevice> makeLBDevice(int) {
+    throw std::runtime_error("this SoftFlow build has no Kokkos backend (build with -DSOFTFLOW_ENABLE_KOKKOS=ON)");
+}
+template std::unique_ptr<LBDevice> makeLBDevice<D2Q9Lattice>(int);
+template std::unique_ptr<LBDevice> makeLBDevice<D3Q19Lattice>(int);
+template std::unique_ptr<LBDevice> makeLBDevice<D3Q27Lattice>(int);
+#endif
 
 template class LBFluid<D2Q9Lattice>;
 template class LBFluid<D3Q19Lattice>;

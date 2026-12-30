@@ -1,5 +1,30 @@
 # Changelog
 
+## v3.0 stage 5 (unreleased): Kokkos backend, the 3D fluid on a GPU
+
+**No result changes**: the Kokkos backend is a build option, off by default;
+without it, and with `backend("openmp")` or `"serial"`, every 2D, quasi-2D
+and 3D result is the same as before.
+
+### Added
+- **`-DSOFTFLOW_ENABLE_KOKKOS=ON`** builds the 3D fluid step on Kokkos
+  (Kokkos 4.7.04 is downloaded when none is installed): collision, streaming,
+  walls, solids, open planes, non-Newtonian viscosity, viscosity and force
+  fields, on D3Q19, D3Q27 and D2Q9.
+- **`backend("gpu")`** runs it on one NVIDIA or AMD GPU in a Kokkos build for
+  CUDA or HIP; **`backend("kokkos")`** runs the same kernels on the CPU, for
+  checks: the same bits as `"openmp"` in a strict build, with particles,
+  capsules, adhesion, scalars and checkpoints. `fallback=` takes a CPU
+  backend with a warning where the GPU cannot be used.
+- Particles, Shan-Chen, the free surface and the 2D engine stay on the CPU;
+  2D runs refuse `"gpu"` and `"kokkos"` or take the fallback.
+- `LBFluid.setDevice()`, `kokkos_enabled()`, `kokkos_space_name()`;
+  `tools/bench/bench_fluid3d` takes a device argument; a CI job checks the
+  Kokkos kernels against the classic fluid.
+- Checked here: Kokkos on the CPU bit for bit (`tests/v30/test_kokkos.cpp`,
+  `tests/python/test_v30_backends.py`), and a CUDA 12.0 build compiles and
+  links. Not yet run on a GPU. See docs/3d/backends.md.
+
 ## v3.0 (unreleased): free surface keeps its mass; fluid_fill(), coupling() and fluid(type="none") act
 
 **2D result changes, only for runs that use these features** (approved by

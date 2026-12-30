@@ -59,3 +59,22 @@ target_include_directories(softflow
 if(USE_OPENMP AND OpenMP_CXX_FOUND)
     target_link_libraries(softflow PUBLIC OpenMP::OpenMP_CXX)
 endif()
+
+# Kokkos backend: one file of kernels, compiled the Kokkos way (nvcc or hipcc
+# for a GPU build); the rest of the library is unchanged.
+if(SOFTFLOW_ENABLE_KOKKOS)
+    target_sources(softflow PRIVATE nd/fluid_device.cpp)
+    target_link_libraries(softflow PUBLIC Kokkos::kokkos)
+    target_compile_definitions(softflow PUBLIC SOFTFLOW_HAVE_KOKKOS=1)
+    # A GPU build compiles the kernels with the GPU compiler: as a CUDA or HIP
+    # source when Kokkos uses CMake's language support, through Kokkos'
+    # launcher with an installed Kokkos, or with CMAKE_CXX_COMPILER set to
+    # Kokkos' nvcc_wrapper (docs/3d/backends.md).
+    if(Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE AND Kokkos_ENABLE_CUDA)
+        set_source_files_properties(nd/fluid_device.cpp PROPERTIES LANGUAGE CUDA)
+    elseif(Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE AND Kokkos_ENABLE_HIP)
+        set_source_files_properties(nd/fluid_device.cpp PROPERTIES LANGUAGE HIP)
+    elseif(Kokkos_FOUND AND COMMAND kokkos_compilation AND (Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP))
+        kokkos_compilation(SOURCE nd/fluid_device.cpp)
+    endif()
+endif()

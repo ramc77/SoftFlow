@@ -25,6 +25,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -83,6 +84,74 @@ struct LBFluidParams {
 /// to rounding (not bit for bit) between code paths that order sums differently.
 bool builtWithFastMath();
 
+// ── Kokkos backend (stage 5): the fluid step on a device ─────────────────────
+// With SOFTFLOW_ENABLE_KOKKOS the fluid can run its collision, streaming, open
+// planes and macroscopic update on a Kokkos execution space: the GPU (CUDA or
+// HIP builds) or the host (OpenMP or serial), the same kernels and the same
+// arithmetic in the same order as the classic OpenMP code, so the host space
+// gives the same bits in the strict build. The classic code stays the
+// default and is not changed by this. Host copies of the fields are kept up
+// to date only when they are read.
+
+/// Scalar parameters of one step, copied to the device with each kernel.
+struct LBKernelParams {
+    Index N = 0;
+    Index n[3] = {1, 1, 1};
+    int per[3] = {1, 1, 1};
+    int faces[6] = {0, 0, 0, 0, 0, 0};
+    Real wall_u[6][3] = {};
+    Real tau = 0.8, trt_lambda = 0.1875, mrt_lambda = 0.1875, mrt_s_bulk = 1.19, mrt_s_ghost = 1.4;
+    int collision = 0, rheology = 0;
+    Real nn_K = 0.1, nn_n = 0.5, nn_nu_0 = 0.1667, nn_nu_inf = 0.0033, nn_lambda = 3.313,
+         nn_tau_min = 0.505, nn_tau_max = 2.0;
+    Real body[3] = {0, 0, 0}, grav[3] = {0, 0, 0};
+    int has_gravity = 0, has_force = 0, has_visc = 0, has_profile = 0;
+    Real inlet_u[3] = {0, 0, 0};
+    Real inlet_density = 1.0, outlet_density = 1.0, inlet_scale = 1.0;
+};
+
+/// Host arrays of the fluid, for copies to and from the device (sizes in entries).
+struct LBHostArrays {
+    Index N = 0;
+    Real* f = nullptr;                       // Q N
+    Real* rho = nullptr;
+    Real* u[3] = {nullptr, nullptr, nullptr};
+    Real* tau = nullptr;     size_t ntau = 0;
+    Real* shear = nullptr;
+    Real* visc = nullptr;    size_t nvisc = 0;
+    std::uint8_t* solid = nullptr;
+    Real* force[3] = {nullptr, nullptr, nullptr};   size_t nforce = 0;
+    Real* prof[3] = {nullptr, nullptr, nullptr};    size_t nprof = 0;
+    Real* M = nullptr; Real* Minv = nullptr;        size_t nM = 0;
+    int* mclass = nullptr;                          size_t nclass = 0;
+};
+
+class LBDevice {
+public:
+    enum Group : int { POPULATIONS = 1, MACRO = 2, FORCE = 4, SETUP = 8, ALL = 15 };
+    virtual ~LBDevice() = default;
+    virtual void upload(int groups, const LBHostArrays& h) = 0;
+    virtual void download(int groups, const LBHostArrays& h) = 0;
+    virtual void collideStream(const LBKernelParams& p) = 0;
+    virtual void openPlanes(const LBKernelParams& p) = 0;
+    virtual void macroscopic(const LBKernelParams& p) = 0;
+    virtual std::string name() const = 0;
+};
+
+/// Kokkos execution spaces for the fluid: 0 none (classic code), 1 Kokkos'
+/// default space (the GPU in a CUDA or HIP build), 2 Kokkos' host space.
+enum class LBDeviceSpace : int { NONE = 0, DEFAULT = 1, HOST = 2 };
+/// Built with Kokkos (SOFTFLOW_ENABLE_KOKKOS)?
+bool kokkosEnabled();
+/// Name of Kokkos' default (1) or host (2) execution space, e.g. "Cuda", "OpenMP" ("" without Kokkos).
+std::string kokkosSpaceName(int space);
+/// Kokkos' default space is a GPU (CUDA, HIP or SYCL)?
+bool kokkosHasGPU();
+/// Free every device buffer and finalize Kokkos (called at exit from Python).
+void kokkosFinalize();
+template <class L>
+std::unique_ptr<LBDevice> makeLBDevice(int space);
+
 template <class L>
 class LBFluid {
     static_assert(L::D == 2 || L::D == 3, "LBFluid needs a 2D or 3D lattice");
@@ -137,12 +206,12 @@ public:
     /// tau_local = 1/2 + (tau - 1/2) m(n). Empty (the default): no multiplier,
     /// the same bits as before.
     void setViscosityField(std::vector<Real> m);
-    void clearViscosityField() { visc_.clear(); }
+    void clearViscosityField() { hostWrite(); visc_.clear(); }
     const std::vector<Real>& viscosityField() const { return visc_; }
-    std::vector<Real>& forceField(int axis) { return force_[axis]; }
+    std::vector<Real>& forceField(int axis) { dev_ok_ &= ~LBDevice::FORCE; return force_[axis]; }
     const std::vector<Real>& forceField(int axis) const { return force_[axis]; }
     /// Velocity field, writable: an immersed-boundary step corrects it by f / (2 rho).
-    std::vector<Real>& velocityRW(int axis) { return u_[axis]; }
+    std::vector<Real>& velocityRW(int axis) { syncHost(LBDevice::MACRO); dev_ok_ &= ~LBDevice::MACRO; return u_[axis]; }
     bool solidAt(Index n) const { return solid_[n] != 0; }
     /// Free surface: mark empty nodes (size N, x fastest) before the first step.
     void setEmptyMask(const std::vector<std::uint8_t>& mask);
@@ -160,17 +229,23 @@ public:
     std::int64_t currentStep() const { return step_; }
     /// Count a step without moving the fluid (runs with fluid(type="none")).
     void skipStep() { ++step_; }
+    /// Run the step on a Kokkos execution space (stage 5), or on the classic
+    /// code with NONE (the default). Shan-Chen and the free surface run on
+    /// the classic code only.
+    void setDevice(LBDeviceSpace space);
+    LBDeviceSpace device() const { return dev_space_; }
+    std::string deviceName() const { return dev_ ? dev_->name() : std::string("classic"); }
 
     // ── results ──
     const Grid<3>& grid() const { return grid_; }
     const LBFluidParams& params() const { return p_; }
-    const std::vector<Real>& density() const { return rho_; }
-    const std::vector<Real>& velocity(int axis) const { return u_[axis]; }
-    const std::vector<Real>& distributions() const { return f_; }
+    const std::vector<Real>& density() const { syncHost(LBDevice::MACRO); return rho_; }
+    const std::vector<Real>& velocity(int axis) const { syncHost(LBDevice::MACRO); return u_[axis]; }
+    const std::vector<Real>& distributions() const { syncHost(LBDevice::POPULATIONS); return f_; }
     /// Local relaxation time (equals tau everywhere for a Newtonian fluid).
     std::vector<Real> relaxationTime() const;
     /// Shear rate sqrt(2 S:S) from the last collision (0 at solid nodes).
-    const std::vector<Real>& shearRate() const { return shear_; }
+    const std::vector<Real>& shearRate() const { syncHost(LBDevice::MACRO); return shear_; }
     /// Mass flux through the plane x = i: sum over fluid nodes of rho u_x.
     Real massFluxX(Index i) const;
     /// Total mass in fluid nodes.
@@ -178,6 +253,17 @@ public:
     Real viscosity() const { return (p_.tau - 0.5) / 3.0; }
 
 private:
+    // Kokkos device (stage 5): host copies are refreshed when read
+    void syncHost(int groups = LBDevice::ALL) const;   // device -> host, of what the device changed
+    void hostWrite();               // the host is about to change setup or state
+    void devPrepare();              // host -> device for what the host changed
+    LBKernelParams kernelParams() const;
+    LBHostArrays hostArrays() const;
+    void macroscopicHost();
+    std::unique_ptr<LBDevice> dev_;
+    LBDeviceSpace dev_space_ = LBDeviceSpace::NONE;
+    mutable int host_stale_ = 0;    // groups the device changed since the host copy
+    int dev_ok_ = 0;                // groups the device holds up to date
     void collide();
     void collideNode(Index n, Real* out);   // post-collision populations of node n
     static constexpr int kBlock = 8;

@@ -35,6 +35,7 @@ canonical setup order is:
 | Category | Method | Purpose |
 |---|---|---|
 | Geometry | [`domain`](#domain) | Set grid size |
+|  | [`backend`](#backend) | Where to run: OpenMP, serial, GPU |
 |  | [`boundary`](#boundary) | x / y boundary conditions |
 |  | [`obstacle`](#obstacle) | Solid obstacle (circle, rect, polygon) |
 |  | [`polygon_domain`](#polygon_domain) | Confine flow to a polygon interior |
@@ -95,6 +96,28 @@ call after creating the simulation.
 ```python
 sim.domain(nx=400, ny=80)        # narrow channel
 sim.domain(nx=200, ny=200)       # square box
+```
+
+---
+
+### `backend`
+
+```python
+sim.backend(name: str = "openmp", fallback: str | None = None,
+            threads: int | None = None) -> SoftFlowSimulation
+```
+
+Where the simulation runs. `"openmp"` (default, all cores) and `"serial"`
+(one core, the same bits) run everything. In a SoftFlow built with
+`-DSOFTFLOW_ENABLE_KOKKOS=ON`, 3D runs also take `"gpu"` (the fluid on one
+NVIDIA or AMD GPU, in a Kokkos build for CUDA or HIP) and `"kokkos"` (the
+GPU's kernels on the CPU, for checks). Particles, Shan-Chen, the free surface
+and 2D runs stay on the CPU. `fallback` names a CPU backend to use, with a
+warning, where the chosen one cannot run. `pysoftflow.available_backends()`
+lists what this build has. See docs/3d/backends.md.
+
+```python
+sim.backend("gpu", fallback="openmp")
 ```
 
 ---
