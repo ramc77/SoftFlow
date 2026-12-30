@@ -485,9 +485,8 @@ class Simulation:
         type (v1.1 silently formed no capsule-capsule bonds here).
         ``max_bonds_per_node`` is ignored since v1.2.
 
-        3D (stage 4): receptors on each capsule and ligands on the wall faces
-        of the box, Bell kinetics; ``obstacles``, ``adhesion_matrix`` and more
-        than one bond per receptor are 2D only so far.
+        3D (stage 4): receptors on each capsule, ligands on the wall faces of
+        the box and on obstacle surfaces, the same options as 2D.
         """
         if self.dim == 3:
             self._s3.adhesion(enabled=True, k_on=k_on, k_off=k_off, k_bond=k_bond, d_bond=d_bond,
@@ -535,14 +534,18 @@ class Simulation:
         tangential spring with contact history; ``"kinetic"`` is the v1.1
         sliding-only law.
 
-        3D (stage 4): ``model="kinetic"`` only, per unit membrane area, for
-        capsule pairs and capsule-wall contact (see docs/3d/stage4.md).
+        3D (stage 4): the same laws per unit membrane area, for capsules
+        against capsules, walls, obstacles and rigid spheres (see
+        docs/3d/stage4.md).
         """
         if self.dim == 3:
-            if model != "kinetic" or static_friction is not None or tangential_stiffness is not None:
-                raise not_in_3d("set_contact(model='cundall_strack' / static_friction / "
-                                "tangential_stiffness)", "contact")
-            kw = dict(damping_normal=damping_normal, friction_coeff=friction)
+            if model not in ("cundall_strack", "kinetic"):
+                raise ValueError("model must be 'cundall_strack' or 'kinetic'")
+            kw = dict(damping_normal=damping_normal, friction_coeff=friction, friction_model=model)
+            if static_friction is not None:
+                kw["static_friction_coeff"] = static_friction
+            if tangential_stiffness is not None:
+                kw["tangential_stiffness"] = tangential_stiffness
             if epsilon is not None:
                 kw["epsilon"] = epsilon
             if r_cut is not None:

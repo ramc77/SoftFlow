@@ -46,6 +46,7 @@
 #include "contact3d.h"
 #include "adhesion3d.h"
 
+#include <map>
 #include <memory>
 
 #include <array>
@@ -77,6 +78,10 @@ struct RigidSphere {
     std::array<Real, 3> torque_prev{0.0, 0.0, 0.0};
     // Lubrication force at the last step (stage 4; zero when lubrication is off).
     std::array<Real, 3> lubrication_force{0.0, 0.0, 0.0};
+    // Force and torque from capsules at the last step: contact and squeeze film
+    // against membranes (stage 4; applied explicitly in the next velocity update).
+    std::array<Real, 3> capsule_force{0.0, 0.0, 0.0};
+    std::array<Real, 3> capsule_torque{0.0, 0.0, 0.0};
 };
 
 struct SphereParams {
@@ -121,11 +126,17 @@ public:
     /// Adhesion bonds (Bell model) to wall ligands and between capsules.
     /// Receptors are placed on each capsule's shape when it is added (or now,
     /// for capsules already added). Replaces any earlier adhesion state.
-    void setAdhesion(const AdhesionParams3D& a);
+    /// types[i]: the type of capsule i, for the pair and wall rules (empty: all 0).
+    void setAdhesion(const AdhesionParams3D& a, const std::vector<int>& types = {});
+    /// Ligands on obstacle surfaces (lattice coordinates), after setAdhesion.
+    void addAdhesionLigands(const std::vector<V3>& x) {
+        if (!adh_) throw std::logic_error("addAdhesionLigands: call setAdhesion first");
+        adh_->addLigands(x);
+    }
     const Adhesion3D* adhesion() const { return adh_.get(); }
     const LubricationParams3D& lubrication() const { return lub_; }
     /// Contact between capsules and with walls (stage 4); off by default.
-    void setContact(const ContactParams3D& c) { contact_ = c; walls_.reset(); }
+    void setContact(const ContactParams3D& c) { contact_ = c; walls_.reset(); chist_.clear(); }
     const ContactParams3D& contact() const { return contact_; }
     /// Total contact force on capsule i at the last step (from other capsules and walls).
     std::array<Real, 3> contactForce(int i) const {
@@ -174,9 +185,12 @@ private:
     std::unique_ptr<Adhesion3D> adh_;
     void sphereLubrication();
     void capsuleLubrication(std::vector<std::vector<V3>>& F);
+    void sphereCapsuleForces(std::vector<std::vector<V3>>& F, bool contact);
+    V3 nearestImage(const V3& from, const V3& x) const;
     WallDistance& walls();
     std::unique_ptr<WallDistance> walls_;
     std::vector<V3> contact_force_;
+    std::map<std::pair<int, int>, ContactHistory3D> chist_;   // (capsule, partner or -1 = walls)
     int visc_every_ = 1;
     std::int64_t steps_ = 0;
     void capsuleForces(std::vector<std::vector<V3>>& F);

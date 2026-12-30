@@ -110,16 +110,17 @@ void bindSpheres(py::module_& m, const char* name) {
         .def("setViscosityUpdateInterval", &S::setViscosityUpdateInterval, py::arg("k"))
         .def("insideNodes", &S::insideNodes, py::arg("i"))
         .def("setLubrication", &S::setLubrication, py::arg("params"))
-        .def("setAdhesion", &S::setAdhesion, py::arg("params"))
+        .def("setAdhesion", &S::setAdhesion, py::arg("params"), py::arg("types") = std::vector<int>{})
+        .def("addAdhesionLigands", &S::addAdhesionLigands, py::arg("points"))
         .def("numBonds", [](const S& s, int i) { return s.adhesion() ? s.adhesion()->numBonds(i) : 0; }, py::arg("i"))
         .def("bonds", [](const S& s) {
-            // (capsule, partner capsule or -1 for a wall ligand, rest length, tension)
-            std::vector<std::tuple<int, int, Real, Real>> out;
+            // (capsule, partner capsule or -1, kind 0 cell / 1 wall / 2 obstacle, rest length, tension)
+            std::vector<std::tuple<int, int, int, Real, Real>> out;
             if (const auto* ad = s.adhesion())
                 for (const auto& b : ad->bonds()) {
                     const int c = ad->receptors()[static_cast<size_t>(b.receptor)].capsule;
                     const int d = b.partner_receptor >= 0 ? ad->receptors()[static_cast<size_t>(b.partner_receptor)].capsule : -1;
-                    out.emplace_back(c, d, b.rest_length, b.force);
+                    out.emplace_back(c, d, ad->bondKind(b), b.rest_length, b.force);
                 }
             return out;
         });
@@ -154,7 +155,11 @@ void bindMembranes(py::module_& m) {
         .def_readwrite("walls", &ContactParams3D::walls)
         .def_readwrite("damping_normal", &ContactParams3D::damping_normal)
         .def_readwrite("friction_coeff", &ContactParams3D::friction_coeff)
-        .def_readwrite("tangential_damping", &ContactParams3D::tangential_damping);
+        .def_readwrite("tangential_damping", &ContactParams3D::tangential_damping)
+        .def_readwrite("friction_model", &ContactParams3D::friction_model)
+        .def_readwrite("static_friction_coeff", &ContactParams3D::static_friction_coeff)
+        .def_readwrite("tangential_stiffness", &ContactParams3D::tangential_stiffness)
+        .def_readwrite("slip_regularization", &ContactParams3D::slip_regularization);
     py::class_<LubricationParams3D>(m, "LubricationParams3D")
         .def(py::init<>())
         .def_readwrite("enabled", &LubricationParams3D::enabled)
@@ -185,7 +190,17 @@ void bindMembranes(py::module_& m) {
         .def_readwrite("wall_k_off", &AdhesionParams3D::wall_k_off)
         .def_readwrite("wall_k_bond", &AdhesionParams3D::wall_k_bond)
         .def_readwrite("wall_ligand_spacing", &AdhesionParams3D::wall_ligand_spacing)
-        .def_readwrite("seed", &AdhesionParams3D::seed);
+        .def_readwrite("seed", &AdhesionParams3D::seed)
+        .def_readwrite("wall_k_off_catch", &AdhesionParams3D::wall_k_off_catch)
+        .def_readwrite("wall_k_off_slip", &AdhesionParams3D::wall_k_off_slip)
+        .def_readwrite("obstacle_adhesion", &AdhesionParams3D::obstacle_adhesion)
+        .def_readwrite("obstacle_k_on", &AdhesionParams3D::obstacle_k_on)
+        .def_readwrite("obstacle_k_off", &AdhesionParams3D::obstacle_k_off)
+        .def_readwrite("obstacle_k_bond", &AdhesionParams3D::obstacle_k_bond)
+        .def_readwrite("max_bonds_per_receptor", &AdhesionParams3D::max_bonds_per_receptor)
+        .def_readwrite("max_bonds_per_ligand", &AdhesionParams3D::max_bonds_per_ligand)
+        .def_readwrite("pair_allowed", &AdhesionParams3D::pair_allowed)
+        .def_readwrite("wall_types", &AdhesionParams3D::wall_types);
     m.def("contact_pressure", &contactPressure, py::arg("d"), py::arg("params"));
     py::class_<TriMesh>(m, "TriMesh")
         .def(py::init<>())
@@ -284,7 +299,9 @@ void bind_lbfluid(py::module_& m) {
         .def_readwrite("external_torque", &RigidSphere::external_torque)
         .def_readonly("force", &RigidSphere::force)
         .def_readonly("torque", &RigidSphere::torque)
-        .def_readonly("lubrication_force", &RigidSphere::lubrication_force);
+        .def_readonly("lubrication_force", &RigidSphere::lubrication_force)
+        .def_readonly("capsule_force", &RigidSphere::capsule_force)
+        .def_readonly("capsule_torque", &RigidSphere::capsule_torque);
     m.def("peskin4", &peskin4, py::arg("r"));
     m.def("default_retraction", &defaultRetraction, py::arg("radius"));
     bindFluid<D2Q9Lattice>(m, "LBFluid_D2Q9");

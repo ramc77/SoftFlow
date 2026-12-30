@@ -41,14 +41,11 @@ _STAGES = {
                     "spring network: use model='neo_hookean', 'skalak', 'yeoh' or 'wlc' (linear "
                     "Hookean springs are 2D only; a 3D red cell is shape='rbc' with model='skalak', "
                     "'yeoh' or 'wlc')",
-    "contact": "3D contact has the repulsion, a normal dashpot and kinetic Coulomb friction "
-               "(interaction(style='dem', damping_normal=..., friction_coeff=...)); static "
-               "friction with contact history (friction_model='cundall_strack', "
-               "static_friction_coeff) is 2D only so far",
-    "adhesion": "3D adhesion bonds go between capsules and to ligands on the wall faces of the "
-                "box, one bond per receptor, with Bell or catch-slip kinetics; per-type rules "
-                "(adhesion_matrix, pairs, wall_types), ligands on obstacles, several bonds per "
-                "receptor and the separate wall catch-slip rates are 2D only so far",
+    "contact": "3D contact has the repulsion, a normal dashpot and Coulomb friction, "
+               "Cundall-Strack (default) or kinetic, for capsules against capsules, walls, "
+               "obstacles and rigid spheres; rigid spheres do not touch each other or walls yet",
+    "adhesion": "3D adhesion has the 2D options except bonds on obstacles given as a "
+                "polygon domain or a solid mask",
     "ibm": "the 3D immersed boundary arrives with rigid spheres in stage 2 of the SoftFlow 3D plan",
     "scalar": "3D scalar transport (D3Q7) is planned after stage 4 of the SoftFlow 3D plan",
     "multiphase": "Shan-Chen multiphase and free surface are not ported to 3D yet "
@@ -446,7 +443,26 @@ def build(sim):
             view.order.append(("s", sus.addSphere(s)))
         sus.setContact(contact_params(sc, sim._interactions))
         sus.setLubrication(lubrication_params(sc, sim._lubrication_config))
-        sus.setAdhesion(adhesion_params(sc, sim._adhesion_config, getattr(sim, "_seed", None)))
+        acfg = sim._adhesion_config
+        if acfg.get("enabled"):
+            types = [sim._particle_type_ids[spec["type_name"]] for spec in specs if spec["mode"] == "capsule3d"]
+            sus.setAdhesion(adhesion_params(sc, acfg, getattr(sim, "_seed", None), sim._particle_type_ids), types)
+            if acfg.get("obstacle_adhesion") and sim._obstacles:
+                which = acfg.get("adhesive_obstacles")
+                idx = range(len(sim._obstacles)) if which is None else which
+                solid = mask[view.inner] if mask is not None else None
+                pts = []
+                for k in idx:
+                    if not 0 <= int(k) < len(sim._obstacles):
+                        raise ValueError(f"adhesive_obstacles: no obstacle {k}")
+                    ob = sim._obstacles[int(k)]
+                    own = solid_mask(nx, ny, nz, [ob], [])[view.inner]
+                    seed = (getattr(sim, "_seed", None) or 12345) + 7919 * int(k)
+                    p = obstacle_ligands(own, solid, float(acfg.get("obstacle_ligand_spacing", 2.0)), seed=seed,
+                                         normal=shape_normal(ob, off))
+                    pts.extend(p.tolist())
+                if pts:
+                    sus.addAdhesionLigands(pts)
         if sim._viscosity_contrast_config.get("enabled"):
             sus.setViscosityUpdateInterval(int(sim._viscosity_contrast_config.get("update_interval", 10)))
         view.spheres = sus
@@ -503,10 +519,20 @@ def contact_params(sc, interactions):
     c.r_cut = float(pp.get("r_cut", 1.5))
     c.power = int(pp.get("power", 4))
     if pp.get("style", "morse") == "dem":
-        # per unit membrane area in 3D (the 2D values are per node)
+        # per unit membrane area in 3D (the 2D values are per node); the
+        # friction law defaults to Cundall-Strack, as in 2D
         c.damping_normal = float(pp.get("damping_normal", 0.0))
         c.friction_coeff = float(pp.get("friction_coeff", 0.0))
-        c.tangential_damping = float(pp.get("tangential_damping", 1.0))
+        fm = pp.get("friction_model", "cundall_strack")
+        if fm not in ("cundall_strack", "kinetic"):
+            raise ValueError("friction_model must be 'cundall_strack' or 'kinetic'")
+        c.friction_model = 1 if fm == "cundall_strack" else 0
+        if pp.get("static_friction_coeff") is not None:
+            c.static_friction_coeff = float(pp["static_friction_coeff"])
+        if pp.get("tangential_stiffness") is not None:
+            c.tangential_stiffness = float(pp["tangential_stiffness"])
+        c.tangential_damping = float(pp.get("tangential_damping", 0.0))
+        c.slip_regularization = float(pp.get("slip_regularization", 1.0))
     return c
 
 
@@ -525,7 +551,7 @@ def lubrication_params(sc, cfg):
     return lp
 
 
-def adhesion_params(sc, cfg, seed):
+def adhesion_params(sc, cfg, seed, type_ids=None):
     a = sc.AdhesionParams3D()
     if not cfg.get("enabled"):
         return a
@@ -541,12 +567,154 @@ def adhesion_params(sc, cfg, seed):
     if bm not in ("bell", "catch_slip"):
         raise ValueError("bond_model must be 'bell' or 'catch_slip'")
     a.use_catch_slip = bm == "catch_slip"
+    for k in ("wall_k_off_catch", "wall_k_off_slip", "obstacle_k_on", "obstacle_k_off", "obstacle_k_bond"):
+        if cfg.get(k) is not None:
+            setattr(a, k, float(cfg[k]))
+    a.obstacle_adhesion = bool(cfg.get("obstacle_adhesion", False))
+    a.max_bonds_per_receptor = int(cfg.get("max_bonds_per_receptor", 1))
+    a.max_bonds_per_ligand = int(cfg.get("max_bonds_per_ligand", 1))
+    if a.max_bonds_per_receptor < 1 or a.max_bonds_per_ligand < 1:
+        raise ValueError("max_bonds_per_receptor and max_bonds_per_ligand must be >= 1")
+    ids = type_ids or {}
+    pairs, mat = cfg.get("pairs"), cfg.get("adhesion_matrix")
+    if pairs is not None:                 # the listed type pairs only, as in 2D
+        nt = max(ids.values()) + 1 if ids else 0
+        m = [[0] * nt for _ in range(nt)]
+        for an, bn in pairs:
+            if an not in ids or bn not in ids:
+                raise ValueError(f"adhesion pairs: unknown particle type in {(an, bn)!r}")
+            m[ids[an]][ids[bn]] = m[ids[bn]][ids[an]] = 1
+        a.pair_allowed = m
+    elif mat is not None:                 # by type id, as in 2D
+        a.pair_allowed = [[int(bool(v)) for v in row] for row in mat]
+    wt = cfg.get("wall_types")
+    if wt is not None:
+        for t in wt:
+            if t not in ids:
+                raise ValueError(f"adhesion wall_types: unknown particle type {t!r}")
+        a.wall_types = [ids[t] for t in wt]
     if seed is not None:
         a.seed = int(seed)
     for k in ("receptor_spacing", "wall_ligand_spacing", "d_bond", "F_crit"):
         if not getattr(a, k) > 0.0:
             raise ValueError(f"adhesion {k} must be > 0")
     return a
+
+
+def obstacle_ligands(own, solid, spacing, seed=12345, smooth=0, normal=None):
+    """Ligand sites on the surface of one obstacle, in lattice coordinates.
+
+    ``own`` is the obstacle's solid mask and ``solid`` all solid nodes, both
+    (nz, ny, nx) over the fluid nodes. Candidates are the midpoints of the
+    faces between the obstacle's nodes and fluid nodes (the surface the
+    walls' distance uses). A staircase face stands for 1 / (|n_x| + |n_y| +
+    |n_z|) of the true surface, n the local surface normal (from the gradient
+    of the smoothed mask), so each face is kept with probability
+    1 / (spacing^2 (|n_x| + |n_y| + |n_z|)): about one ligand per spacing^2 of
+    surface whatever the shape's orientation (within 2.5% on spheres and
+    cylinders of radius 5 to 9, exact on boxes). ``normal(points)`` gives the
+    shape's own unit normals where it is known (``shape_normal``); otherwise
+    they come from the mask. Seeded, so repeatable."""
+    own = np.asarray(own, dtype=bool)
+    solid = np.asarray(solid, dtype=bool)
+    sm = own.astype(float)
+    for _ in range(int(smooth)):   # box smoothing (edge values repeated)
+        for ax in range(3):
+            pad = np.pad(sm, [(1, 1) if a == ax else (0, 0) for a in range(3)], mode="edge")
+            sl = [slice(None)] * 3
+            acc = 0.0
+            for k in range(3):
+                sl[ax] = slice(k, k + sm.shape[ax])
+                acc = acc + pad[tuple(sl)]
+            sm = acc / 3.0
+    gz, gy, gx = np.gradient(sm)
+    rng = np.random.default_rng(seed)
+    pts = []
+    nz, ny, nx = own.shape
+    for dz, dy, dx in ((0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0)):
+        nb = np.zeros_like(own)
+        # neighbour index = node + (dz, dy, dx); faces to fluid inside the box only
+        zs = slice(max(0, -dz), nz - max(0, dz)); ys = slice(max(0, -dy), ny - max(0, dy))
+        xs = slice(max(0, -dx), nx - max(0, dx))
+        zt = slice(max(0, dz), nz - max(0, -dz)); yt = slice(max(0, dy), ny - max(0, -dy))
+        xt = slice(max(0, dx), nx - max(0, -dx))
+        nb[zs, ys, xs] = ~solid[zt, yt, xt]
+        face = own & nb
+        k, j, i = np.nonzero(face)
+        if k.size == 0:
+            continue
+        mid0 = np.stack([i + 0.5 * dx, j + 0.5 * dy, k + 0.5 * dz], axis=1).astype(float)
+        if normal is not None:     # the shape's own normal at the face (lattice coordinates)
+            g = np.asarray(normal(mid0), dtype=float)
+        else:                      # from the gradient of the mask, averaged over the face's two nodes
+            g = -np.stack([0.5 * (gx[k, j, i] + gx[k + dz, j + dy, i + dx]),
+                           0.5 * (gy[k, j, i] + gy[k + dz, j + dy, i + dx]),
+                           0.5 * (gz[k, j, i] + gz[k + dz, j + dy, i + dx])], axis=1)
+        gn = np.linalg.norm(g, axis=1)
+        nrm = np.where(gn[:, None] > 1e-12, g / np.maximum(gn, 1e-12)[:, None], 0.0)
+        l1 = np.abs(nrm).sum(axis=1)
+        l1 = np.where(l1 > 0.0, l1, 1.0)
+        # expected ligands on this face; several per face when spacing < 1,
+        # spread at random over the face
+        lam = 1.0 / (spacing * spacing * l1)
+        cnt = np.floor(lam).astype(int) + (rng.random(k.size) < lam - np.floor(lam))
+        rep = np.repeat(np.arange(k.size), cnt)
+        if rep.size == 0:
+            continue
+        mid = np.stack([i[rep] + 0.5 * dx, j[rep] + 0.5 * dy, k[rep] + 0.5 * dz], axis=1).astype(float)
+        jit = rng.random((rep.size, 3)) - 0.5
+        jit[:, 0 if dx else (1 if dy else 2)] = 0.0   # stay on the face
+        pts.append(mid + jit)
+    return np.concatenate(pts) if pts else np.zeros((0, 3))
+
+
+def shape_normal(ob, off):
+    """The outward normal of an obstacle at points given in lattice
+    coordinates (user coordinates minus ``off``, (x, y, z)), or None."""
+    sh = ob["shape"]
+    o = np.asarray(off, dtype=float)
+    if sh == "sphere":
+        c = np.asarray(ob["center"], dtype=float) - o
+        return lambda p: p - c
+    if sh == "cylinder":
+        ax = "xyz".index(ob["axis"])
+        u, v = [a for a in range(3) if a != ax]
+        a, b = ob["center"]
+        def f(p):
+            n = np.zeros_like(p)
+            n[:, u] = p[:, u] - (a - o[u])
+            n[:, v] = p[:, v] - (b - o[v])
+            return n
+        return f
+    if sh == "box":
+        lo = np.minimum(ob["p1"], ob["p2"]) - o - 0.5
+        hi = np.maximum(ob["p1"], ob["p2"]) - o + 0.5
+        def f(p):   # the face of the node box the point lies on
+            d = np.stack([np.abs(p - lo), np.abs(p - hi)], axis=0)   # (2, N, 3)
+            n = np.zeros_like(p)
+            dd = d.min(axis=0)
+            ax = np.argmin(dd, axis=1)
+            sgn = np.where(d[1, np.arange(len(p)), ax] < d[0, np.arange(len(p)), ax], 1.0, -1.0)
+            n[np.arange(len(p)), ax] = sgn
+            return n
+        return f
+    if sh == "prism":
+        V = np.asarray(ob["vertices"], dtype=float) - o[:2]
+        def f(p):   # normal of the nearest polygon edge, in the xy plane
+            n = np.zeros_like(p)
+            best = np.full(len(p), np.inf)
+            for q0, q1 in zip(V, np.roll(V, -1, axis=0)):
+                e = q1 - q0
+                t = np.clip(((p[:, :2] - q0) @ e) / max(e @ e, 1e-12), 0.0, 1.0)
+                c = q0 + t[:, None] * e
+                dist = np.linalg.norm(p[:, :2] - c, axis=1)
+                upd = dist < best
+                best = np.where(upd, dist, best)
+                en = np.array([e[1], -e[0]])
+                n[upd, 0], n[upd, 1] = en[0], en[1]
+            return n   # orientation does not matter: only |n| components are used
+        return f
+    return None
 
 
 def adhesion_bonds(view):
@@ -559,8 +727,9 @@ def adhesion_bonds(view):
         if kind == "c":
             cap_index[i] = k
             k += 1
-    return [{"capsule": cap_index.get(c, c), "partner": -1 if d < 0 else cap_index.get(d, d),
-             "rest_length": L0, "force": T} for c, d, L0, T in sus.bonds()]
+    kinds = ("cell", "wall", "obstacle")
+    return [{"capsule": cap_index.get(c, c), "partner": -1 if d < 0 else cap_index.get(d, d), "kind": kinds[k],
+             "rest_length": L0, "force": T} for c, d, k, L0, T in sus.bonds()]
 
 
 def write_outputs(sim, step: int) -> None:

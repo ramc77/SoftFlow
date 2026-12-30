@@ -22,8 +22,8 @@ strict build); stage 1 to 3 3D results unchanged too.
   Fedosov et al. 2010 on the mesh edges, calibrated edge by edge to the
   requested `G_s` (`wlc_L_max_ratio` sets the maximum extension).
 - **3D dissipative contact**: `interaction(style="dem", damping_normal,
-  friction_coeff, tangential_damping)`, a normal dashpot and kinetic Coulomb
-  friction per membrane area, with moving walls.
+  friction_coeff)`, a normal dashpot and Coulomb friction per membrane area,
+  with moving walls.
 - **3D lubrication**: `lubrication()`, the squeeze-film force below
   `h_threshold` (default 1 in 3D) for spheres (implicit) and capsules, against
   each other and walls; within 5% of Brenner's exact drag for a sphere
@@ -31,6 +31,15 @@ strict build); stage 1 to 3 3D results unchanged too.
 - **3D adhesion bonds**: `adhesion()`, receptors at a set surface density on
   each capsule, ligands on the wall faces, Bell or catch-slip kinetics,
   capsule-capsule and capsule-wall bonds; `get_adhesion_bonds()` in 3D.
+- **3D static friction**: `friction_model="cundall_strack"` (the default, as
+  in 2D) with `static_friction_coeff`, `tangential_stiffness`,
+  `tangential_damping`; contact history per vertex and partner.
+- **3D adhesion options as in 2D**: `pairs`, `adhesion_matrix`, `wall_types`,
+  `obstacle_adhesion` (ligands on obstacle surfaces, `adhesive_obstacles`),
+  `max_bonds_per_receptor`, `max_bonds_per_ligand`, `wall_k_off_catch`,
+  `wall_k_off_slip`; competing bond channels as in 2D.
+- **Rigid spheres against capsules in 3D**: contact (with friction and its
+  torque on the sphere) and lubrication.
 - C++ `TriMesh::redCell`, `relaxStatic` (FIRE), `nd::contact3d`, `nd::adhesion3d`,
   `MembraneLaw3D::SPRING_NETWORK`, `LubricationParams3D`, `brennerFactor`,
   `LBFluid::setViscosityField`, `SphereSuspension::setContact`,

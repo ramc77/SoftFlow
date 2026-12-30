@@ -25,6 +25,7 @@
 
 #include <array>
 #include <functional>
+#include <unordered_map>
 #include <vector>
 
 namespace softflow::nd {
@@ -40,19 +41,52 @@ struct ContactParams3D {
     // Dissipative contact (DEM-style, as the 2D "dem" style), per unit area of
     // membrane like the repulsion: a normal dashpot -damping_normal v_n inside
     // r_cut (the total normal pressure is kept >= 0, so no attraction), and
-    // kinetic Coulomb friction opposing the tangential slip, of magnitude
-    // min(friction_coeff p_n, tangential_damping |v_t|) (regularised at
-    // small slip so it stays smooth). Velocities are the vertices' velocities
-    // over the last step; walls move with their wall velocity.
+    // Coulomb friction against the tangential slip. Velocities are the
+    // vertices' velocities over the last step; walls move with their wall
+    // velocity.
+    //   friction_model 0 (KINETIC): sliding friction of magnitude
+    //     min(friction_coeff p_n, slip_regularization |v_t|) (smooth at small slip);
+    //   friction_model 1 (CUNDALL_STRACK, as the 2D default): each contact
+    //     (a vertex against one membrane or the walls) carries a tangential
+    //     spring xi, integrated from v_t and rotated into the current tangent
+    //     plane; F_t / A = -k_t xi - tangential_damping v_t while
+    //     |F_t| <= mu_s p_n A (sticks: static friction), else |F_t| = mu p_n A
+    //     with xi reset to the slip surface (Cundall & Strack 1979; Luding,
+    //     Granular Matter 10, 235, 2008). k_t defaults to (2/7) k_n with
+    //     k_n = power epsilon / sigma (the slope of the repulsion at sigma),
+    //     mu_s to friction_coeff, as in 2D.
     Real damping_normal = 0.0;
     Real friction_coeff = 0.0;
-    Real tangential_damping = 1.0;
+    int friction_model = 0;
+    Real static_friction_coeff = -1.0;    // < 0: = friction_coeff
+    Real tangential_stiffness = -1.0;     // < 0: (2/7) power epsilon / sigma
+    Real tangential_damping = 0.0;        // Cundall-Strack tangential dashpot
+    Real slip_regularization = 1.0;       // kinetic model only
+};
+
+/// One contact's tangential spring (Cundall-Strack).
+struct ContactSpring {
+    V3 xi{0, 0, 0};
+    unsigned stamp = 0;
+};
+/// Springs of one membrane's vertices against one partner (a membrane or the
+/// walls), keyed by vertex. Contacts not touched in a step are dropped by expire().
+struct ContactHistory3D {
+    std::unordered_map<int, ContactSpring> s;
+    unsigned stamp = 0;
+    void expire() {
+        for (auto it = s.begin(); it != s.end();) {
+            if (it->second.stamp != stamp) it = s.erase(it); else ++it;
+        }
+        ++stamp;
+    }
 };
 
 /// Normal and tangential contact force on a vertex of area A at gap d with
 /// relative velocity v (vertex minus surface) and unit normal n from the
 /// surface to the vertex.
-V3 contactForce(Real d, Real A, const V3& n, const V3& v, const ContactParams3D& p);
+V3 contactForce(Real d, Real A, const V3& n, const V3& v, const ContactParams3D& p,
+                ContactSpring* spring = nullptr, unsigned stamp = 0);
 
 // Lubrication: the squeeze-film force the lattice cannot resolve at gaps below
 // h_c, after Nguyen & Ladd (PRE 66, 046708, 2002):
@@ -96,7 +130,8 @@ std::vector<Real> vertexAreas(const std::vector<V3>& x, const std::vector<std::a
 /// image), added to FA and FB. Returns the force on A.
 V3 membraneContact(const Membrane3D& A, const Membrane3D& B, const V3& shift, const ContactParams3D& p,
                    std::vector<V3>& FA, std::vector<V3>& FB, const std::vector<V3>* vA = nullptr,
-                   const std::vector<V3>* vB = nullptr);
+                   const std::vector<V3>* vB = nullptr, ContactHistory3D* hA = nullptr,
+                   ContactHistory3D* hB = nullptr);
 
 /// Distance to the nearest wall: box faces that are walls and solid nodes.
 class WallDistance {
@@ -129,8 +164,19 @@ class WallDistance;
 V3 wallLubrication(const Membrane3D& m, const WallDistance& w, Real a, Real mu, const LubricationParams3D& p,
                    std::vector<V3>& F, const std::vector<V3>& v);
 
+/// A rigid sphere (centre c, radius R, velocity U, spin omega) against a
+/// membrane: squeeze film and contact, added to F (forces on the vertices).
+/// Each returns the force on the membrane; the sphere takes minus that and
+/// the torque given back.
+V3 sphereMembraneLubrication(const Membrane3D& m, const V3& c, Real R, const V3& U, const V3& omega, Real a_eff,
+                             Real mu, const LubricationParams3D& p, std::vector<V3>& F, const std::vector<V3>& v,
+                             V3& torque_on_sphere);
+V3 sphereMembraneContact(const Membrane3D& m, const V3& c, Real R, const V3& U, const V3& omega,
+                         const ContactParams3D& p, std::vector<V3>& F, const std::vector<V3>* v,
+                         ContactHistory3D* h, V3& torque_on_sphere);
+
 /// Wall contact forces on a membrane, added to F. Returns the total.
 V3 wallContact(const Membrane3D& m, const WallDistance& w, const ContactParams3D& p, std::vector<V3>& F,
-               const std::vector<V3>* v = nullptr);
+               const std::vector<V3>* v = nullptr, ContactHistory3D* h = nullptr);
 
 }  // namespace softflow::nd

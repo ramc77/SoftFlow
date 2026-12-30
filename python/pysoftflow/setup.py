@@ -1152,9 +1152,11 @@ class SoftFlowSimulation:
             the v1.1 law), ``static_friction_coeff`` (mu_s, default = mu),
             ``tangential_stiffness`` (k_t, default 2/7 of the normal
             stiffness) and ``tangential_damping``.
-            In 3D (stage 4) ``"dem"`` takes ``damping_normal``,
-            ``friction_coeff`` and ``tangential_damping`` per unit membrane
-            area (kinetic friction only); static friction is 2D only so far.
+            In 3D (stage 4) ``"dem"`` takes the same settings per unit
+            membrane area (``tangential_stiffness`` default (2/7) power
+            epsilon / sigma), for capsules against capsules, walls, obstacles
+            and rigid spheres; ``friction_model="kinetic"`` there is smoothed
+            at small slip by ``slip_regularization`` (default 1).
         """
         valid_pairs = ("particle-particle", "particle-wall", "particle-obstacle")
         if pair not in valid_pairs:
@@ -1381,8 +1383,8 @@ class SoftFlowSimulation:
         ``h_threshold=1`` a sphere approaching a wall keeps within 5% of
         Brenner's exact drag (1961) at gaps from 0.03 to 0.75 radii. Spheres
         get it implicitly (stable at any gap); capsules explicitly, capped at
-        ``xi_max``. Walls include solid obstacles. Sphere-capsule gaps are
-        not corrected yet. See docs/3d/stage4.md.
+        ``xi_max``, against capsules, walls, solid obstacles and rigid
+        spheres. See docs/3d/stage4.md.
         """
         self._lubrication_config = {
             "enabled": enabled,
@@ -1456,9 +1458,9 @@ class SoftFlowSimulation:
 
         In 3D (stage 4): receptors on each capsule (``receptor_spacing``),
         ligands on the wall faces of the box (``wall_adhesion``,
-        ``wall_receptor_spacing``), one bond per receptor and ligand, Bell or
-        catch-slip kinetics; per-type rules, obstacles and several bonds per
-        site are 2D only so far (docs/3d/stage4.md).
+        ``wall_receptor_spacing``) and on obstacle surfaces
+        (``obstacle_adhesion``, ``obstacle_ligand_spacing``), with the same
+        type rules, rates and limits as 2D (docs/3d/stage4.md).
 
         **v1.2: surface densities.** Receptors sit every ``receptor_spacing``
         (arc length) on the rest membrane, ligands every
@@ -3470,23 +3472,8 @@ class SoftFlowSimulation:
              "particle() or generate() set before domain(..., dim=3)", "particles"),
             (self._gravity != (0.0, 0.0), "gravity()", "gravity"),
             (self._quasi2d, "quasi2d()", "quasi2d"),
-            (any(v.get("style", "morse") not in ("morse", "dem")
-                 or v.get("friction_model", "kinetic") not in ("kinetic", None)
-                 or v.get("static_friction_coeff") is not None
-                 for v in self._interactions.values()),
-             "interaction() with static friction", "contact"),
-            (self._adhesion_config.get("enabled") and any(
-                self._adhesion_config.get(k) for k in
-                ("adhesion_matrix", "pairs", "wall_types", "obstacle_adhesion", "adhesive_obstacles")),
-             "adhesion(adhesion_matrix / pairs / wall_types / obstacle_adhesion)", "adhesion"),
-            (self._adhesion_config.get("enabled") and (
-                self._adhesion_config.get("max_bonds_per_receptor", 1) != 1
-                or self._adhesion_config.get("max_bonds_per_ligand", 1) != 1),
-             "adhesion(max_bonds_per_receptor / max_bonds_per_ligand != 1)", "adhesion"),
-            (self._adhesion_config.get("enabled") and (
-                self._adhesion_config.get("wall_k_off_catch", -1.0) >= 0
-                or self._adhesion_config.get("wall_k_off_slip", -1.0) >= 0),
-             "adhesion(wall_k_off_catch / wall_k_off_slip)", "adhesion"),
+            (any(v.get("style", "morse") not in ("morse", "dem") for v in self._interactions.values()),
+             "interaction() styles other than 'morse' and 'dem'", "contact"),
             (self._scalar_config or self._scalar_sources, "scalar_transport()", "scalar"),
             (self._fluid_phases > 1, "fluid_phases()", "multiphase"),
             (self._clog_config, "clog_monitor()", "particles"),
@@ -3496,6 +3483,9 @@ class SoftFlowSimulation:
         for bad, name, feature in checks:
             if bad:
                 raise not_in_3d(name, feature)
+        for v in self._interactions.values():
+            if v.get("friction_model", "cundall_strack") not in ("cundall_strack", "kinetic"):
+                raise ValueError("friction_model must be 'cundall_strack' or 'kinetic'")
         if self._fluid_config.get("collision") == "mrt" or self._fluid_config.get("type") == "none" \
                 or "inlet_density" in self._fluid_config:
             raise RuntimeError("fluid() was set for 2D; call it again after domain(..., dim=3)")

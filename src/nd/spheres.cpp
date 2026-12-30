@@ -239,8 +239,10 @@ void SphereSuspension<L>::moveSpheres() {
                 const Real F = 0.5 * (sp.force[a] + sp.force_prev[a]);
                 const Real T = 0.5 * (sp.torque[a] + sp.torque_prev[a]);
                 sp.velocity[a] += (F + rhof * (I[a] - sp.inner_momentum[a])
-                                   + (sp.density - rhof) * Vp * p_.gravity[a] + sp.external_force[a]) / mp;
-                sp.omega[a] += (T + rhof * (J[a] - sp.inner_angular[a]) + sp.external_torque[a]) / Ip;
+                                   + (sp.density - rhof) * Vp * p_.gravity[a] + sp.external_force[a]
+                                   + sp.capsule_force[a]) / mp;
+                sp.omega[a] += (T + rhof * (J[a] - sp.inner_angular[a]) + sp.external_torque[a]
+                                + sp.capsule_torque[a]) / Ip;
             }
             if (L::D == 2) { sp.velocity[2] = 0.0; sp.omega[0] = sp.omega[1] = 0.0; }
         }
@@ -283,11 +285,14 @@ int SphereSuspension<L>::addCapsule(const TriMesh& mesh, const MembraneParams3D&
 }
 
 template <class L>
-void SphereSuspension<L>::setAdhesion(const AdhesionParams3D& a) {
+void SphereSuspension<L>::setAdhesion(const AdhesionParams3D& a, const std::vector<int>& types) {
     adh_.reset();
     if (!a.enabled) return;
+    if (!types.empty() && types.size() != capsules_.size())
+        throw std::invalid_argument("setAdhesion: one type per capsule");
     adh_ = std::make_unique<Adhesion3D>(a);
-    for (size_t i = 0; i < capsules_.size(); ++i) adh_->addMembrane(static_cast<int>(i), capsules_[i]);
+    for (size_t i = 0; i < capsules_.size(); ++i)
+        adh_->addMembrane(static_cast<int>(i), capsules_[i], types.empty() ? 0 : types[i]);
     const auto& g = fluid_.grid();
     std::array<bool, 6> w{};
     std::array<V3, 6> wv{};
@@ -422,7 +427,13 @@ void SphereSuspension<L>::capsuleForces(std::vector<std::vector<V3>>& F) {
         }
     contact_force_.assign(nc, V3{0, 0, 0});
     capsuleLubrication(F);
+    sphereCapsuleForces(F, false);   // squeeze films between spheres and capsules
     if (!contact_.enabled) return;
+    // Cundall-Strack springs: drop contacts not touched last step, open a new step
+    for (auto it = chist_.begin(); it != chist_.end();) {
+        it->second.expire();
+        if (it->second.s.empty()) it = chist_.erase(it); else ++it;
+    }
     const auto& g = fluid_.grid();
     std::vector<V3> cen(nc);
     for (size_t i = 0; i < nc; ++i) cen[i] = capsules_[i].centroid();
@@ -434,8 +445,14 @@ void SphereSuspension<L>::capsuleForces(std::vector<std::vector<V3>>& F) {
                     const Real Lx = static_cast<Real>(g.n[a]);
                     shift[static_cast<size_t>(a)] = Lx * std::round((cen[i][static_cast<size_t>(a)] - cen[j][static_cast<size_t>(a)]) / Lx);
                 }
+            ContactHistory3D* hij = nullptr;
+            ContactHistory3D* hji = nullptr;
+            if (contact_.friction_model == 1) {
+                hij = &chist_[{static_cast<int>(i), static_cast<int>(j)}];
+                hji = &chist_[{static_cast<int>(j), static_cast<int>(i)}];
+            }
             const V3 f = membraneContact(capsules_[i], capsules_[j], shift, contact_, F[i], F[j], &cap_vel_[i],
-                                         &cap_vel_[j]);
+                                         &cap_vel_[j], hij, hji);
             for (int a = 0; a < 3; ++a) {
                 contact_force_[i][static_cast<size_t>(a)] += f[static_cast<size_t>(a)];
                 contact_force_[j][static_cast<size_t>(a)] -= f[static_cast<size_t>(a)];
@@ -443,8 +460,57 @@ void SphereSuspension<L>::capsuleForces(std::vector<std::vector<V3>>& F) {
         }
     if (contact_.walls) {
         for (size_t i = 0; i < nc; ++i) {
-            const V3 f = wallContact(capsules_[i], walls(), contact_, F[i], &cap_vel_[i]);
+            ContactHistory3D* hw = contact_.friction_model == 1 ? &chist_[{static_cast<int>(i), -1}] : nullptr;
+            const V3 f = wallContact(capsules_[i], walls(), contact_, F[i], &cap_vel_[i], hw);
             for (int a = 0; a < 3; ++a) contact_force_[i][static_cast<size_t>(a)] += f[static_cast<size_t>(a)];
+        }
+    }
+    sphereCapsuleForces(F, true);   // contact between spheres and capsules
+}
+
+template <class L>
+V3 SphereSuspension<L>::nearestImage(const V3& from, const V3& x) const {
+    V3 y = x;
+    const auto& g = fluid_.grid();
+    for (int k = 0; k < 3; ++k)
+        if (periodic_[k] && g.n[k] > 1) {
+            const Real Lx = static_cast<Real>(g.n[k]);
+            y[static_cast<size_t>(k)] -= Lx * std::round((x[static_cast<size_t>(k)] - from[static_cast<size_t>(k)]) / Lx);
+        }
+    return y;
+}
+
+template <class L>
+void SphereSuspension<L>::sphereCapsuleForces(std::vector<std::vector<V3>>& F, bool contact) {
+    // contact (and Cundall-Strack history) or lubrication between each sphere
+    // and each capsule; the sphere takes the reaction and its torque
+    if (!contact)
+        for (auto& sp : spheres_) { sp.capsule_force = {0, 0, 0}; sp.capsule_torque = {0, 0, 0}; }
+    if (spheres_.empty() || capsules_.empty()) return;
+    if (!contact && !lub_.enabled) return;
+    if (contact && !(contact_.enabled && contact_.pairs)) return;
+    const Real mu = fluid_.params().rho0 * (fluid_.params().tau - 0.5) / 3.0;
+    for (size_t i = 0; i < capsules_.size(); ++i) {
+        const V3 cen = capsules_[i].centroid();
+        const Real ac = std::sqrt(capsules_[i].area() / (4.0 * PI));
+        for (size_t s = 0; s < spheres_.size(); ++s) {
+            auto& sp = spheres_[s];
+            const V3 c = nearestImage(cen, V3{sp.center[0], sp.center[1], sp.center[2]});
+            const V3 U{sp.velocity[0], sp.velocity[1], sp.velocity[2]}, w{sp.omega[0], sp.omega[1], sp.omega[2]};
+            V3 tq, f;
+            if (contact) {
+                ContactHistory3D* h = contact_.friction_model == 1
+                                          ? &chist_[{static_cast<int>(i), -2 - static_cast<int>(s)}] : nullptr;
+                f = sphereMembraneContact(capsules_[i], c, sp.radius, U, w, contact_, F[i], &cap_vel_[i], h, tq);
+                for (int a = 0; a < 3; ++a) contact_force_[i][static_cast<size_t>(a)] += f[static_cast<size_t>(a)];
+            } else {
+                f = sphereMembraneLubrication(capsules_[i], c, sp.radius, U, w, sp.radius * ac / (sp.radius + ac), mu,
+                                              lub_, F[i], cap_vel_[i], tq);
+            }
+            for (int a = 0; a < 3; ++a) {
+                sp.capsule_force[static_cast<size_t>(a)] -= f[static_cast<size_t>(a)];
+                sp.capsule_torque[static_cast<size_t>(a)] += tq[static_cast<size_t>(a)];
+            }
         }
     }
 }

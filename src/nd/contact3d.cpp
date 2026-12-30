@@ -87,17 +87,41 @@ Real contactPressure(Real d, const ContactParams3D& p) {
     return p.epsilon * (std::pow(p.sigma / dd, p.power) - std::pow(p.sigma / p.r_cut, p.power));
 }
 
-V3 contactForce(Real d, Real A, const V3& n, const V3& v, const ContactParams3D& p) {
+V3 contactForce(Real d, Real A, const V3& n, const V3& v, const ContactParams3D& p, ContactSpring* spring,
+                unsigned stamp) {
     if (!(d < p.r_cut)) return {0, 0, 0};
     const Real vn = dot(v, n);
     Real pn = contactPressure(d, p) - p.damping_normal * vn;
     if (pn < 0.0) pn = 0.0;                   // no attraction
     V3 f = mul(pn * A, n);
+    const V3 vt = sub(v, mul(vn, n));
+    if (p.friction_model == 1 && spring) {
+        // Cundall-Strack spring, per unit area (Luding 2008, Sec. 2.3)
+        spring->stamp = stamp;
+        const Real mag = norm(spring->xi);
+        V3 xi = sub(spring->xi, mul(dot(spring->xi, n), n));    // rotate into the tangent plane
+        const Real xt = norm(xi);
+        if (xt > 1e-15) xi = mul(mag / xt, xi);
+        addTo(xi, vt);                                           // dt = 1
+        const Real kt = p.tangential_stiffness >= 0.0
+                            ? p.tangential_stiffness
+                            : (2.0 / 7.0) * static_cast<Real>(p.power) * p.epsilon / std::max(p.sigma, Real(1e-12));
+        const Real gt = p.tangential_damping;
+        V3 ft = add(mul(-kt, xi), mul(-gt, vt));
+        const Real fm = norm(ft);
+        const Real mus = p.static_friction_coeff >= 0.0 ? p.static_friction_coeff : p.friction_coeff;
+        if (fm > mus * pn) {     // slides: |f_t| = mu p_n, spring set to the slip surface
+            ft = fm > 1e-15 ? mul(p.friction_coeff * pn / fm, ft) : V3{0, 0, 0};
+            xi = kt > 0.0 ? mul(-1.0 / kt, add(ft, mul(gt, vt))) : V3{0, 0, 0};
+        }
+        spring->xi = xi;
+        addTo(f, ft, A);
+        return f;
+    }
     if (p.friction_coeff > 0.0) {
-        const V3 vt = sub(v, mul(vn, n));
         const Real s = norm(vt);
         if (s > 0.0) {
-            const Real ft = std::min(p.friction_coeff * pn, p.tangential_damping * s) * A;
+            const Real ft = std::min(p.friction_coeff * pn, p.slip_regularization * s) * A;
             addTo(f, vt, -ft / s);
         }
     }
@@ -153,7 +177,8 @@ namespace {
 // vertices of P pressed by the triangles of T (T shifted by sT); half weight
 V3 oneWay(const std::vector<V3>& xP, const std::vector<Real>& aP, const std::vector<V3>& xT,
           const std::vector<std::array<int, 3>>& fT, const V3& sT, const ContactParams3D& p,
-          std::vector<V3>& FP, std::vector<V3>& FT, const std::vector<V3>* vP, const std::vector<V3>* vT) {
+          std::vector<V3>& FP, std::vector<V3>& FT, const std::vector<V3>* vP, const std::vector<V3>* vT,
+          ContactHistory3D* hist) {
     V3 total{0, 0, 0};
     // bucket T's triangles by centroid
     Real emax = 0.0;
@@ -229,7 +254,8 @@ V3 oneWay(const std::vector<V3>& xP, const std::vector<Real>& aP, const std::vec
             for (int k = 0; k < 3; ++k)
                 addTo(vrel, (*vT)[static_cast<size_t>(fT[static_cast<size_t>(bt)][k])], -bw[k]);
         }
-        const V3 f = contactForce(dc, 0.5 * aP[i], n, vrel, p);
+        ContactSpring* spr = (hist && p.friction_model == 1) ? &hist->s[static_cast<int>(i)] : nullptr;
+        const V3 f = contactForce(dc, 0.5 * aP[i], n, vrel, p, spr, hist ? hist->stamp : 0);
         if (f[0] == 0.0 && f[1] == 0.0 && f[2] == 0.0) continue;
         addTo(FP[i], f);
         addTo(total, f);
@@ -242,7 +268,7 @@ V3 oneWay(const std::vector<V3>& xP, const std::vector<Real>& aP, const std::vec
 
 V3 membraneContact(const Membrane3D& A, const Membrane3D& B, const V3& shift, const ContactParams3D& p,
                    std::vector<V3>& FA, std::vector<V3>& FB, const std::vector<V3>* vA,
-                   const std::vector<V3>* vB) {
+                   const std::vector<V3>* vB, ContactHistory3D* hA, ContactHistory3D* hB) {
     const auto& xa = A.positions();
     const auto& xb = B.positions();
     // bounding boxes, expanded by r_cut
@@ -254,8 +280,8 @@ V3 membraneContact(const Membrane3D& A, const Membrane3D& B, const V3& shift, co
     const auto aA = vertexAreas(xa, A.faces()), aB = vertexAreas(xb, B.faces());
     std::vector<V3> xbs(xb.size());
     for (size_t i = 0; i < xb.size(); ++i) xbs[i] = add(xb[i], shift);
-    V3 onA = oneWay(xa, aA, xb, B.faces(), shift, p, FA, FB, vA, vB);
-    const V3 onB = oneWay(xbs, aB, xa, A.faces(), {0, 0, 0}, p, FB, FA, vB, vA);
+    V3 onA = oneWay(xa, aA, xb, B.faces(), shift, p, FA, FB, vA, vB, hA);
+    const V3 onB = oneWay(xbs, aB, xa, A.faces(), {0, 0, 0}, p, FB, FA, vB, vA, hB);
     addTo(onA, onB, -1.0);
     return onA;
 }
@@ -361,7 +387,7 @@ Real WallDistance::distance(const V3& x, V3& away, V3* vel) const {
 }
 
 V3 wallContact(const Membrane3D& m, const WallDistance& w, const ContactParams3D& p, std::vector<V3>& F,
-               const std::vector<V3>* v) {
+               const std::vector<V3>* v, ContactHistory3D* h) {
     V3 total{0, 0, 0};
     const auto& x = m.positions();
     std::vector<Real> A;
@@ -371,7 +397,8 @@ V3 wallContact(const Membrane3D& m, const WallDistance& w, const ContactParams3D
         if (!(d < p.r_cut)) continue;
         if (A.empty()) A = vertexAreas(x, m.faces());
         const V3 vrel = v ? sub((*v)[i], vw) : V3{0, 0, 0};
-        const V3 f = contactForce(d, A[i], away, vrel, p);
+        ContactSpring* spr = (h && p.friction_model == 1) ? &h->s[static_cast<int>(i)] : nullptr;
+        const V3 f = contactForce(d, A[i], away, vrel, p, spr, h ? h->stamp : 0);
         addTo(F[i], f);
         addTo(total, f);
     }
@@ -448,15 +475,20 @@ V3 membraneLubrication(const Membrane3D& A, const Membrane3D& B, const V3& shift
     return total;
 }
 
-V3 wallLubrication(const Membrane3D& m, const WallDistance& w, Real a, Real mu, const LubricationParams3D& p,
-                   std::vector<V3>& F, const std::vector<V3>& v) {
-    if (!p.enabled || !p.walls) return {0, 0, 0};
+namespace {
+// Squeeze film of a membrane against a surface given by dist(x, n, vel): the
+// vertices within h_c share one coefficient at the closest gap, weighted by
+// A_v / h^2 (the film's pressure scales as 1/h^2), acting on the mean normal
+// approach speed.
+template <class Dist>
+V3 surfaceLubrication(const Membrane3D& m, const Dist& dist, Real a, Real mu, const LubricationParams3D& p,
+                      std::vector<V3>& F, const std::vector<V3>& v, std::vector<std::pair<size_t, V3>>* applied) {
     const auto& x = m.positions();
     struct Hit { size_t i; Real h; V3 n, vw; };
     std::vector<Hit> hits;
     for (size_t i = 0; i < x.size(); ++i) {
         V3 n, vw;
-        const Real d = w.distance(x[i], n, &vw);
+        const Real d = dist(x[i], n, vw);
         if (d < p.h_c) hits.push_back({i, d, n, vw});
     }
     if (hits.empty()) return {0, 0, 0};
@@ -475,6 +507,69 @@ V3 wallLubrication(const Membrane3D& m, const WallDistance& w, Real a, Real mu, 
         const V3 f = mul(-xi * vn * A[h.i] / std::pow(std::max(h.h, p.h_min), 2) / wsum, h.n);
         addTo(F[h.i], f);
         addTo(total, f);
+        if (applied) applied->push_back({h.i, f});
+    }
+    return total;
+}
+}  // namespace
+
+V3 wallLubrication(const Membrane3D& m, const WallDistance& w, Real a, Real mu, const LubricationParams3D& p,
+                   std::vector<V3>& F, const std::vector<V3>& v) {
+    if (!p.enabled || !p.walls) return {0, 0, 0};
+    return surfaceLubrication(m, [&](const V3& x, V3& n, V3& vw) { return w.distance(x, n, &vw); }, a, mu, p, F, v,
+                              nullptr);
+}
+
+namespace {
+// distance from x to a sphere's surface, the outward normal and the sphere's
+// surface velocity there
+Real sphereDistance(const V3& x, const V3& c, Real R, const V3& U, const V3& w, V3& n, V3& vel) {
+    const V3 d = sub(x, c);
+    const Real r = norm(d);
+    n = r > 1e-12 ? mul(1.0 / r, d) : V3{0, 0, 1};
+    const V3 arm = mul(R, n);
+    vel = add(U, V3{w[1] * arm[2] - w[2] * arm[1], w[2] * arm[0] - w[0] * arm[2], w[0] * arm[1] - w[1] * arm[0]});
+    return r - R;
+}
+V3 armCross(const V3& c, Real R, const V3& x, const V3& f) {   // (q - c) x f, q on the sphere toward x
+    V3 d = sub(x, c);
+    const Real r = norm(d);
+    d = r > 1e-12 ? mul(R / r, d) : V3{0, 0, 0};
+    return {d[1] * f[2] - d[2] * f[1], d[2] * f[0] - d[0] * f[2], d[0] * f[1] - d[1] * f[0]};
+}
+}  // namespace
+
+V3 sphereMembraneLubrication(const Membrane3D& m, const V3& c, Real R, const V3& U, const V3& omega, Real a_eff,
+                             Real mu, const LubricationParams3D& p, std::vector<V3>& F, const std::vector<V3>& v,
+                             V3& torque_on_sphere) {
+    torque_on_sphere = {0, 0, 0};
+    if (!p.enabled) return {0, 0, 0};
+    std::vector<std::pair<size_t, V3>> applied;
+    const V3 total = surfaceLubrication(
+        m, [&](const V3& x, V3& n, V3& vw) { return sphereDistance(x, c, R, U, omega, n, vw); }, a_eff, mu, p, F, v,
+        &applied);
+    for (const auto& [i, f] : applied) addTo(torque_on_sphere, armCross(c, R, m.positions()[i], mul(-1.0, f)));
+    return total;
+}
+
+V3 sphereMembraneContact(const Membrane3D& m, const V3& c, Real R, const V3& U, const V3& omega,
+                         const ContactParams3D& p, std::vector<V3>& F, const std::vector<V3>* v,
+                         ContactHistory3D* h, V3& torque_on_sphere) {
+    torque_on_sphere = {0, 0, 0};
+    V3 total{0, 0, 0};
+    const auto& x = m.positions();
+    std::vector<Real> A;
+    for (size_t i = 0; i < x.size(); ++i) {
+        V3 n, vs;
+        const Real d = sphereDistance(x[i], c, R, U, omega, n, vs);
+        if (!(d < p.r_cut)) continue;
+        if (A.empty()) A = vertexAreas(x, m.faces());
+        const V3 vrel = v ? sub((*v)[i], vs) : V3{0, 0, 0};
+        ContactSpring* spr = (h && p.friction_model == 1) ? &h->s[static_cast<int>(i)] : nullptr;
+        const V3 f = contactForce(d, A[i], n, vrel, p, spr, h ? h->stamp : 0);
+        addTo(F[i], f);
+        addTo(total, f);
+        addTo(torque_on_sphere, armCross(c, R, x[i], mul(-1.0, f)));
     }
     return total;
 }

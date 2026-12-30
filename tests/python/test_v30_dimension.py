@@ -424,18 +424,15 @@ def test_3d_contact_options():
     s.interaction("particle-particle", style="dem", damping_normal=0.1, friction_coeff=0.3)
     s.lubrication().adhesion(wall_adhesion=True)
     s.initialize()
-    # what stays 2D only says so
+    # static friction, type rules, obstacle bonds and several bonds per site too
     s = SoftFlowSimulation().domain(16, 16, 16, dim=3).fluid(tau=1.0)
-    s.interaction("particle-particle", style="dem", friction_coeff=0.3, friction_model="cundall_strack")
-    with pytest.raises(NotAvailableIn3D, match="static friction"):
-        s.initialize()
+    s.interaction("particle-particle", style="dem", friction_coeff=0.3, friction_model="cundall_strack",
+                  static_friction_coeff=0.5)
+    s.adhesion(obstacle_adhesion=True, max_bonds_per_receptor=2, wall_k_off_catch=0.1, bond_model="catch_slip")
+    s.initialize()
     s = SoftFlowSimulation().domain(16, 16, 16, dim=3).fluid(tau=1.0)
-    s.adhesion(obstacle_adhesion=True)
-    with pytest.raises(NotAvailableIn3D, match="obstacle"):
-        s.initialize()
-    s = SoftFlowSimulation().domain(16, 16, 16, dim=3).fluid(tau=1.0)
-    s.adhesion(max_bonds_per_receptor=2)
-    with pytest.raises(NotAvailableIn3D, match="max_bonds"):
+    s.interaction("particle-particle", style="dem", friction_model="spring")
+    with pytest.raises(ValueError, match="friction_model"):
         s.initialize()
     with pytest.raises(ValueError, match="calibrated"):
         SoftFlowSimulation().domain(16, 16, 16, dim=3).particle_type("c", model="wlc", wlc_kBT_p=0.1)
@@ -508,3 +505,85 @@ def test_capsule_adheres_to_a_wall_in_3d():
         vx[adh] = s.particle_velocities()[0, 0]
     assert vx[False] > 0.0
     assert vx[True] < 0.35 * vx[False]
+
+
+def _settled_cell(gx, friction_model, steps=3000):
+    s = SoftFlowSimulation().domain(24, 20, 20, dim=3)
+    s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s.particle_type("cell", model="neo_hookean", G_s=0.02, density=2.0)
+    s.particle("cell", center=(11.5, 5.6, 9.5), radius=4)
+    s.gravity(gx, -2e-5, apply_to="particles")
+    s.interaction("particle-wall", style="dem", epsilon=1e-3, r_cut=1.5, friction_coeff=1.0,
+                  friction_model=friction_model, tangential_stiffness=0.02)
+    s.run(steps)
+    return s
+
+
+def test_static_friction_holds_a_cell_on_a_slope_in_3d():
+    # a slope of 1 in 2 (friction coefficient 1): with Cundall-Strack friction
+    # the membrane touching the wall sticks (the soft cell rolls down slowly,
+    # as a deformable body may); with kinetic friction it slides along the wall
+    slip, roll = {}, {}
+    for fm in ("cundall_strack", "kinetic"):
+        s = _settled_cell(1e-5, fm, 1500)
+        x0 = s.capsule_vertices(0)
+        s.run(100)
+        x1 = s.capsule_vertices(0)
+        near = (x0[:, 1] < 1.7) & (x1[:, 1] < 1.7)
+        assert near.sum() >= 3
+        slip[fm] = np.abs(x1[near, 0] - x0[near, 0]).mean() / 100
+        roll[fm] = (x1[:, 0].mean() - x0[:, 0].mean()) / 100
+    assert slip["kinetic"] > 1e-5
+    assert slip["cundall_strack"] < 0.05 * slip["kinetic"]
+    assert 0.0 < roll["cundall_strack"] < roll["kinetic"]
+
+
+def test_adhesion_type_rules_and_obstacle_bonds_in_3d():
+    def two_cells(pairs):
+        s = SoftFlowSimulation().domain(30, 20, 20, dim=3)
+        s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+        s.particle_type("a", model="neo_hookean", G_s=0.02)
+        s.particle_type("b", model="neo_hookean", G_s=0.02)
+        s.particle("a", center=(9.5, 9.5, 9.5), radius=4)
+        s.particle("b", center=(18.6, 9.5, 9.5), radius=4)
+        s.adhesion(k_on=0.5, k_off=1e-4, d_bond=1.5, receptor_spacing=0.7, pairs=pairs)
+        s.run(20)
+        return s.get_adhesion_bonds()
+    assert len(two_cells([("a", "b")])) > 5
+    assert len(two_cells([("a", "a")])) == 0
+    # a heavy cell settles onto a box obstacle coated with ligands
+    s = SoftFlowSimulation().domain(24, 24, 20, dim=3)
+    s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s.obstacle("box", p1=(0, 0, 0), p2=(23, 4, 19))
+    s.particle_type("cell", model="neo_hookean", G_s=0.02, density=2.0)
+    s.particle("cell", center=(11.5, 9.7, 9.5), radius=4)
+    s.gravity(0.0, -2e-5, apply_to="particles")
+    s.interaction("particle-wall", epsilon=1e-3, r_cut=1.5)
+    s.adhesion(k_on=0.0, obstacle_adhesion=True, obstacle_ligand_spacing=0.7, obstacle_k_on=0.05,
+               obstacle_k_off=1e-4, obstacle_k_bond=0.2, d_bond=2.0, receptor_spacing=0.7)
+    s.run(2500)
+    bonds = s.get_adhesion_bonds()
+    assert len(bonds) > 10 and all(b["kind"] == "obstacle" for b in bonds)
+
+
+def test_sphere_pushes_a_capsule_with_contact_and_lubrication_in_3d():
+    s = SoftFlowSimulation().domain(40, 24, 24, dim=3)
+    s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+    s.particle_type("ball", is_rigid=True)
+    s.particle_type("cell", model="neo_hookean", G_s=0.05)
+    s.particle("ball", center=(8.5, 11.5, 11.5), radius=4, velocity=(2e-3, 0.0, 0.0), fixed=True)
+    s.particle("cell", center=(19.5, 11.5, 11.5), radius=4)
+    s.interaction("particle-particle", epsilon=1e-3, r_cut=1.5)
+    s.lubrication()
+    gaps = []
+    for _ in range(20):
+        s.run(150)
+        x = s.capsule_vertices(0)
+        c = s._fluid3d.spheres.sphere(0).center
+        off = np.array(s._fluid3d.pad[::-1], dtype=float)
+        d = np.linalg.norm(x - (np.array(c) + off), axis=1) - 4.0
+        gaps.append(d.min())
+    sp = s._fluid3d.spheres.sphere(0)
+    assert min(gaps) > 0.1                               # contact keeps the membrane off the sphere
+    assert s.particle_velocities()[1, 0] > 5e-4          # the capsule is pushed along
+    assert sp.capsule_force[0] < 0.0                     # and pushes back on the sphere
