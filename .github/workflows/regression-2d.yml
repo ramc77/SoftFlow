@@ -45,8 +45,8 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON=OFF -DSOFTFLOW_STRICT_FP=ON \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5   # doctest 2.4.11 asks for CMake < 3.5; CMake 4 refuses that without this
-          cmake --build build -j4 --target test_lattice test_nd_templates test_v20_quasi2d test_v30_fluid test_v30_spheres test_v30_membrane3d test_v30_capsules test_v30_redcells test_v30_interactions test_v30_scalar3d test_v30_fluid_options test_v30_multiphase3d test_v30_ellipsoids
+          cmake --build build -j4 --target test_lattice test_nd_templates test_v20_quasi2d test_v30_fluid test_v30_spheres test_v30_membrane3d test_v30_capsules test_v30_redcells test_v30_interactions test_v30_scalar3d test_v30_fluid_options test_v30_multiphase3d test_v30_ellipsoids test_v30_fused
       - name: Unit tests for the dimension templates, the 2D lattice and the 3D fluid
         env:
           OMP_NUM_THREADS: "4"
-        run: ctest --test-dir build -R "test_lattice|test_nd_templates|test_v20_quasi2d|test_v30_fluid|test_v30_spheres|test_v30_membrane3d|test_v30_capsules|test_v30_redcells|test_v30_interactions|test_v30_scalar3d|test_v30_fluid_options|test_v30_multiphase3d|test_v30_ellipsoids" --output-on-failure
+        run: ctest --test-dir build -R "test_lattice|test_nd_templates|test_v20_quasi2d|test_v30_fluid|test_v30_spheres|test_v30_membrane3d|test_v30_capsules|test_v30_redcells|test_v30_interactions|test_v30_scalar3d|test_v30_fluid_options|test_v30_multiphase3d|test_v30_ellipsoids|test_v30_fused" --output-on-failure

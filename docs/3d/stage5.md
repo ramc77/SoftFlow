@@ -109,3 +109,5 @@ long time: in a 60-node channel at tau = 0.8 and inlet speed 0.05 the
 density along the axis still swings by 7 to 9% after 600 steps. A 600-step
 `warmup(steps=0, ramp_steps=600)` cuts the swing to 0.5 to 2.3% over the
 next 300 steps.
+
+Speed: the 3D fluid kernel was made faster after stage 5, with the same results; see [performance.md](performance.md).

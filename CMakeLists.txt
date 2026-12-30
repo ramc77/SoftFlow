@@ -95,6 +95,7 @@ if(BUILD_TESTS)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt)
         enable_testing()
         add_subdirectory(tests)
+        add_subdirectory(tools/bench)   # bench_fluid3d, built on request
     else()
         message(WARNING "BUILD_TESTS=ON but tests/CMakeLists.txt is missing; skipping.")
     endif()

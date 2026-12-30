@@ -1,5 +1,19 @@
 # Changelog
 
+## v3.0 performance (unreleased): one-pass 3D fluid kernel
+
+**No result changes**: the same bits in the strict build (2D, quasi-2D and
+3D), the same to rounding with `-ffast-math`.
+
+- The 3D fluid collides and streams in one pass (push), with the collision
+  vectorised over 8 nodes: D3Q19 BGK about 2.2x, TRT 1.7x to 2.3x, MRT and
+  D3Q27 1.3x to 1.7x faster on 4 cores; `LBFluid::setFusedStreaming(false)`
+  keeps the two passes for checks.
+- `tools/bench/bench_fluid3d` (MLUPS per lattice and collision) and
+  `nd::builtWithFastMath()`.
+
+See docs/3d/performance.md.
+
 ## v3.0 stage 5 (unreleased): 3D scalars, fluid options, data files, checkpoints, monitoring, two phases, rigid ellipsoids
 
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the

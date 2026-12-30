@@ -78,6 +78,10 @@ struct LBFluidParams {
     Real nn_tau_min = 0.505, nn_tau_max = 2.0;
 };
 
+/// True when the library was compiled with -ffast-math: results then agree
+/// to rounding (not bit for bit) between code paths that order sums differently.
+bool builtWithFastMath();
+
 template <class L>
 class LBFluid {
     static_assert(L::D == 2 || L::D == 3, "LBFluid needs a 2D or 3D lattice");
@@ -106,6 +110,10 @@ public:
     /// updateMacroscopic() and then sets the new field (see spheres.h).
     void collideAndStream();
     void updateMacroscopic() { macroscopic(); }
+    /// One-pass collision and streaming (default; the same bits as the two
+    /// passes, which stay for checks and benchmarks).
+    void setFusedStreaming(bool on) { fused_ = on; }
+    bool fusedStreaming() const { return fused_; }
     /// Driving forces during a run (warm-up ramps, declogging pulses). The
     /// inlet scale multiplies the inlet velocity or profile (1: as set).
     void setBodyForce(const std::array<Real, 3>& F) { p_.body_force = F; }
@@ -163,7 +171,12 @@ public:
 
 private:
     void collide();
+    void collideNode(Index n, Real* out);   // post-collision populations of node n
+    static constexpr int kBlock = 8;
+    void collideBlock(Index n0, Real (*out)[kBlock]);   // collideNode() for 8 consecutive nodes
     void stream();
+    void collideStream();                   // collide() then stream() in one pass
+    bool fused_ = true;
     void openPlanes();
     void macroscopic();
     void shanChenForces();

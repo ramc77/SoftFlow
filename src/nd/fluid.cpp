@@ -8,8 +8,11 @@
 #include "checkpoint_io.h"
 #include "fluid.h"
 
+#include <softflow/build_info.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <stdexcept>
 
@@ -26,6 +29,15 @@ inline bool periodicAxis(const LBFluidParams& p, int a) {
 }
 
 }  // namespace
+
+bool builtWithFastMath() {
+#if defined(__FAST_MATH__) || defined(__ASSOCIATIVE_MATH__) || defined(__RECIPROCAL_MATH__)
+    return true;
+#else
+    const char* f = build_info::cxx_flags;   // the flags CMake compiled the library with
+    return std::strstr(f, "fast-math") != nullptr || std::strstr(f, "fp:fast") != nullptr;
+#endif
+}
 
 template <class L>
 LBFluid<L>::LBFluid(const LBFluidParams& p)
@@ -433,115 +445,381 @@ void LBFluid<L>::setViscosityField(std::vector<Real> m) {
 }
 
 template <class L>
-void LBFluid<L>::collide() {
+void LBFluid<L>::collideNode(Index n, Real* out) {
     const bool newtonian = p_.rheology == LBRheology::NEWTONIAN;
     const bool need_pi = !newtonian || p_.collision == LBCollision::REGULARIZED;
+    Real F[3];
+    nodeForce(n, F);
+    const Real r = rho_[n];
+    const Real u[3] = {u_[0][n], u_[1][n], u_[2][n]};
+    Real tau = newtonian ? p_.tau : tau_[n];
+    if (!visc_.empty()) tau = 0.5 + (tau - 0.5) * visc_[n];
+    const Real om = 1.0 / tau;
+    Real f[L::Q], fe[L::Q], S[L::Q];
+    const Real uF = u[0] * F[0] + u[1] * F[1] + u[2] * F[2];
+    for (int q = 0; q < L::Q; ++q) {
+        f[q] = f_[q * N_ + n];
+        fe[q] = feq<L>(q, r, u);
+        const Real cu = L::c[q][0] * u[0] + L::c[q][1] * u[1] + L::c[q][2] * u[2];
+        const Real cF = L::c[q][0] * F[0] + L::c[q][1] * F[1] + L::c[q][2] * F[2];
+        S[q] = L::w[q] * ((cF - uF) / cs2 + cu * cF / cs4);
+    }
+    Real Pi[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    if (need_pi) {
+        for (int q = 0; q < L::Q; ++q) {
+            const Real d = f[q] - fe[q];
+            for (int a = 0; a < 3; ++a)
+                for (int b = a; b < 3; ++b) Pi[a][b] += L::c[q][a] * L::c[q][b] * d;
+        }
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < a; ++b) Pi[a][b] = Pi[b][a];
+    }
+    // Shear rate from the forcing-corrected non-equilibrium stress:
+    //   S_ab = -(Pi_ab + (F_a u_b + u_a F_b)/2) / (2 rho cs2 tau)
+    if (need_pi) {
+        Real ss = 0.0;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) {
+                const Real s = -(Pi[a][b] + 0.5 * (F[a] * u[b] + u[a] * F[b])) / (2.0 * r * cs2 * tau);
+                ss += s * s;
+            }
+        const Real g = std::sqrt(2.0 * ss);
+        shear_[n] = g;
+        if (!newtonian) tau_[n] = tauFromShear(g);   // used from the next step on
+    }
+    switch (p_.collision) {
+    case LBCollision::BGK:
+        for (int q = 0; q < L::Q; ++q)
+            out[q] = f[q] - om * (f[q] - fe[q]) + (1.0 - 0.5 * om) * S[q];
+        break;
+    case LBCollision::TRT: {
+        const Real omm = 1.0 / (p_.trt_lambda / (tau - 0.5) + 0.5);
+        for (int q = 0; q < L::Q; ++q) {
+            const int o = L::opp[q];
+            const Real fp = 0.5 * (f[q] + f[o]), fm = 0.5 * (f[q] - f[o]);
+            const Real ep = 0.5 * (fe[q] + fe[o]), em = 0.5 * (fe[q] - fe[o]);
+            const Real sp = 0.5 * (S[q] + S[o]), sm = 0.5 * (S[q] - S[o]);
+            out[q] = f[q] - om * (fp - ep) - omm * (fm - em)
+                             + (1.0 - 0.5 * om) * sp + (1.0 - 0.5 * omm) * sm;
+        }
+        break;
+    }
+    case LBCollision::MRT: {
+        constexpr int Q = L::Q;
+        const Real sq = 1.0 / (p_.mrt_lambda / (tau - 0.5) + 0.5);
+        Real dm[Q];
+        for (int k = 0; k < Q; ++k) {
+            const Real* Mk = &mrtM_[static_cast<size_t>(k * Q)];
+            Real mk = 0.0, sk = 0.0;
+            for (int q = 0; q < Q; ++q) { mk += Mk[q] * (f[q] - fe[q]); sk += Mk[q] * S[q]; }
+            Real rate;
+            switch (mrtClass_[static_cast<size_t>(k)]) {
+            case 2: rate = p_.mrt_s_bulk; break;
+            case 3: rate = sq; break;
+            case 4: rate = p_.mrt_s_ghost; break;
+            default: rate = om; break;   // conserved (any rate gives the same) and shear
+            }
+            dm[k] = -rate * mk + (1.0 - 0.5 * rate) * sk;
+        }
+        for (int q = 0; q < Q; ++q) {
+            const Real* Mi = &mrtMinv_[static_cast<size_t>(q * Q)];
+            Real d = 0.0;
+            for (int k = 0; k < Q; ++k) d += Mi[k] * dm[k];
+            out[q] = f[q] + d;
+        }
+        break;
+    }
+    case LBCollision::REGULARIZED: {
+        // With Guo forcing the physical non-equilibrium part is
+        // g = f - feq + S/2 (its second moment Pi + (F u + u F)/2), and
+        // BGK reads f* = feq + (1 - om) g + S/2. Regularising projects g
+        // onto its second-order Hermite part.
+        Real G[3][3];
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) G[a][b] = Pi[a][b] + 0.5 * (F[a] * u[b] + u[a] * F[b]);
+        for (int q = 0; q < L::Q; ++q) {
+            Real QG = 0.0;
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b)
+                    QG += (L::c[q][a] * L::c[q][b] - (a == b ? cs2 : 0.0)) * G[a][b];
+            const Real g1 = L::w[q] / (2.0 * cs4) * QG;
+            out[q] = fe[q] + (1.0 - om) * g1 + 0.5 * S[q];
+        }
+        break;
+    }
+    }
+}
+
+template <class L>
+void LBFluid<L>::collideBlock(Index n0, Real (*out)[kBlock]) {
+    // collideNode() for kBlock consecutive fluid nodes at once, the node
+    // index innermost so the compiler can use SIMD lanes. Every lane does
+    // exactly the operations of collideNode(), in the same order, so the
+    // results are the same bits (tests/v30/test_fused.cpp).
+    constexpr int W = kBlock;
+    constexpr int Q = L::Q;
+    const bool newtonian = p_.rheology == LBRheology::NEWTONIAN;
+    const bool need_pi = !newtonian || p_.collision == LBCollision::REGULARIZED;
+    Real F[3][W], r[W], u[3][W], tau[W], om[W], uF[W];
+    for (int l = 0; l < W; ++l) {
+        const Index n = n0 + l;
+        Real Fl[3];
+        nodeForce(n, Fl);
+        for (int a = 0; a < 3; ++a) { F[a][l] = Fl[a]; u[a][l] = u_[a][n]; }
+        r[l] = rho_[n];
+        Real t = newtonian ? p_.tau : tau_[n];
+        if (!visc_.empty()) t = 0.5 + (t - 0.5) * visc_[n];
+        tau[l] = t;
+        om[l] = 1.0 / t;
+        uF[l] = u[0][l] * F[0][l] + u[1][l] * F[1][l] + u[2][l] * F[2][l];
+    }
+    Real f[Q][W], fe[Q][W], S[Q][W];
+    for (int q = 0; q < Q; ++q) {
+        const Real* src = &f_[static_cast<size_t>(q * N_ + n0)];
+        const Real cq0 = L::c[q][0], cq1 = L::c[q][1], cq2 = L::c[q][2];
+#pragma omp simd
+        for (int l = 0; l < W; ++l) {
+            f[q][l] = src[l];
+            // feq<L>(q, r, u)
+            Real eu = 0.0, uu = 0.0;
+            for (int d = 0; d < L::D; ++d) {
+                eu += static_cast<Real>(L::c[q][d]) * u[d][l];
+                uu += u[d][l] * u[d][l];
+            }
+            fe[q][l] = L::w[q] * r[l] * (1.0 + eu / cs2 + (eu * eu) / (2.0 * cs4) - uu / (2.0 * cs2));
+            const Real cu = cq0 * u[0][l] + cq1 * u[1][l] + cq2 * u[2][l];
+            const Real cF = cq0 * F[0][l] + cq1 * F[1][l] + cq2 * F[2][l];
+            S[q][l] = L::w[q] * ((cF - uF[l]) / cs2 + cu * cF / cs4);
+        }
+    }
+    Real Pi[3][3][W];
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b)
+            for (int l = 0; l < W; ++l) Pi[a][b][l] = 0.0;
+    if (need_pi) {
+        for (int q = 0; q < Q; ++q)
+            for (int a = 0; a < 3; ++a)
+                for (int b = a; b < 3; ++b) {
+                    const Real cc = L::c[q][a] * L::c[q][b];
+#pragma omp simd
+                    for (int l = 0; l < W; ++l) Pi[a][b][l] += cc * (f[q][l] - fe[q][l]);
+                }
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < a; ++b)
+                for (int l = 0; l < W; ++l) Pi[a][b][l] = Pi[b][a][l];
+        Real ss[W];
+        for (int l = 0; l < W; ++l) ss[l] = 0.0;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b)
+#pragma omp simd
+                for (int l = 0; l < W; ++l) {
+                    const Real sab = -(Pi[a][b][l] + 0.5 * (F[a][l] * u[b][l] + u[a][l] * F[b][l])) / (2.0 * r[l] * cs2 * tau[l]);
+                    ss[l] += sab * sab;
+                }
+        for (int l = 0; l < W; ++l) {
+            const Real g = std::sqrt(2.0 * ss[l]);
+            shear_[n0 + l] = g;
+            if (!newtonian) tau_[n0 + l] = tauFromShear(g);
+        }
+    }
+    switch (p_.collision) {
+    case LBCollision::BGK:
+        for (int q = 0; q < Q; ++q)
+#pragma omp simd
+            for (int l = 0; l < W; ++l)
+                out[q][l] = f[q][l] - om[l] * (f[q][l] - fe[q][l]) + (1.0 - 0.5 * om[l]) * S[q][l];
+        break;
+    case LBCollision::TRT: {
+        Real omm[W];
+        for (int l = 0; l < W; ++l) omm[l] = 1.0 / (p_.trt_lambda / (tau[l] - 0.5) + 0.5);
+        for (int q = 0; q < Q; ++q) {
+            const int o = L::opp[q];
+#pragma omp simd
+            for (int l = 0; l < W; ++l) {
+                const Real fp = 0.5 * (f[q][l] + f[o][l]), fm = 0.5 * (f[q][l] - f[o][l]);
+                const Real ep = 0.5 * (fe[q][l] + fe[o][l]), em = 0.5 * (fe[q][l] - fe[o][l]);
+                const Real sp = 0.5 * (S[q][l] + S[o][l]), sm = 0.5 * (S[q][l] - S[o][l]);
+                out[q][l] = f[q][l] - om[l] * (fp - ep) - omm[l] * (fm - em) + (1.0 - 0.5 * om[l]) * sp
+                            + (1.0 - 0.5 * omm[l]) * sm;
+            }
+        }
+        break;
+    }
+    case LBCollision::MRT: {
+        Real sq[W], dm[Q][W];
+        for (int l = 0; l < W; ++l) sq[l] = 1.0 / (p_.mrt_lambda / (tau[l] - 0.5) + 0.5);
+        for (int k = 0; k < Q; ++k) {
+            const Real* Mk = &mrtM_[static_cast<size_t>(k * Q)];
+            Real mk[W], sk[W];
+            for (int l = 0; l < W; ++l) { mk[l] = 0.0; sk[l] = 0.0; }
+            for (int q = 0; q < Q; ++q) {
+                const Real m = Mk[q];
+#pragma omp simd
+                for (int l = 0; l < W; ++l) { mk[l] += m * (f[q][l] - fe[q][l]); sk[l] += m * S[q][l]; }
+            }
+            const int cls = mrtClass_[static_cast<size_t>(k)];
+#pragma omp simd
+            for (int l = 0; l < W; ++l) {
+                const Real rate = cls == 2 ? p_.mrt_s_bulk : cls == 3 ? sq[l] : cls == 4 ? p_.mrt_s_ghost : om[l];
+                dm[k][l] = -rate * mk[l] + (1.0 - 0.5 * rate) * sk[l];
+            }
+        }
+        for (int q = 0; q < Q; ++q) {
+            const Real* Mi = &mrtMinv_[static_cast<size_t>(q * Q)];
+            Real d[W];
+            for (int l = 0; l < W; ++l) d[l] = 0.0;
+            for (int k = 0; k < Q; ++k) {
+                const Real m = Mi[k];
+#pragma omp simd
+                for (int l = 0; l < W; ++l) d[l] += m * dm[k][l];
+            }
+            for (int l = 0; l < W; ++l) out[q][l] = f[q][l] + d[l];
+        }
+        break;
+    }
+    case LBCollision::REGULARIZED: {
+        Real G[3][3][W];
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b)
+                for (int l = 0; l < W; ++l) G[a][b][l] = Pi[a][b][l] + 0.5 * (F[a][l] * u[b][l] + u[a][l] * F[b][l]);
+        for (int q = 0; q < Q; ++q) {
+            Real QG[W];
+            for (int l = 0; l < W; ++l) QG[l] = 0.0;
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) {
+                    const Real h = L::c[q][a] * L::c[q][b] - (a == b ? cs2 : 0.0);
+#pragma omp simd
+                    for (int l = 0; l < W; ++l) QG[l] += h * G[a][b][l];
+                }
+#pragma omp simd
+            for (int l = 0; l < W; ++l) {
+                const Real g1 = L::w[q] / (2.0 * cs4) * QG[l];
+                out[q][l] = fe[q][l] + (1.0 - om[l]) * g1 + 0.5 * S[q][l];
+            }
+        }
+        break;
+    }
+    }
+}
+
+template <class L>
+void LBFluid<L>::collide() {
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
     for (Index n = 0; n < N_; ++n) {
         if (solid_[n] || emptyAt(n)) continue;
-        Real F[3];
-        nodeForce(n, F);
-        const Real r = rho_[n];
-        const Real u[3] = {u_[0][n], u_[1][n], u_[2][n]};
-        Real tau = newtonian ? p_.tau : tau_[n];
-        if (!visc_.empty()) tau = 0.5 + (tau - 0.5) * visc_[n];
-        const Real om = 1.0 / tau;
-        Real f[L::Q], fe[L::Q], S[L::Q];
-        const Real uF = u[0] * F[0] + u[1] * F[1] + u[2] * F[2];
-        for (int q = 0; q < L::Q; ++q) {
-            f[q] = f_[q * N_ + n];
-            fe[q] = feq<L>(q, r, u);
-            const Real cu = L::c[q][0] * u[0] + L::c[q][1] * u[1] + L::c[q][2] * u[2];
-            const Real cF = L::c[q][0] * F[0] + L::c[q][1] * F[1] + L::c[q][2] * F[2];
-            S[q] = L::w[q] * ((cF - uF) / cs2 + cu * cF / cs4);
-        }
-        Real Pi[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
-        if (need_pi) {
-            for (int q = 0; q < L::Q; ++q) {
-                const Real d = f[q] - fe[q];
-                for (int a = 0; a < 3; ++a)
-                    for (int b = a; b < 3; ++b) Pi[a][b] += L::c[q][a] * L::c[q][b] * d;
-            }
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < a; ++b) Pi[a][b] = Pi[b][a];
-        }
-        // Shear rate from the forcing-corrected non-equilibrium stress:
-        //   S_ab = -(Pi_ab + (F_a u_b + u_a F_b)/2) / (2 rho cs2 tau)
-        if (need_pi) {
-            Real ss = 0.0;
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b) {
-                    const Real s = -(Pi[a][b] + 0.5 * (F[a] * u[b] + u[a] * F[b])) / (2.0 * r * cs2 * tau);
-                    ss += s * s;
-                }
-            const Real g = std::sqrt(2.0 * ss);
-            shear_[n] = g;
-            if (!newtonian) tau_[n] = tauFromShear(g);   // used from the next step on
-        }
-        switch (p_.collision) {
-        case LBCollision::BGK:
-            for (int q = 0; q < L::Q; ++q)
-                f_[q * N_ + n] = f[q] - om * (f[q] - fe[q]) + (1.0 - 0.5 * om) * S[q];
-            break;
-        case LBCollision::TRT: {
-            const Real omm = 1.0 / (p_.trt_lambda / (tau - 0.5) + 0.5);
-            for (int q = 0; q < L::Q; ++q) {
-                const int o = L::opp[q];
-                const Real fp = 0.5 * (f[q] + f[o]), fm = 0.5 * (f[q] - f[o]);
-                const Real ep = 0.5 * (fe[q] + fe[o]), em = 0.5 * (fe[q] - fe[o]);
-                const Real sp = 0.5 * (S[q] + S[o]), sm = 0.5 * (S[q] - S[o]);
-                f_[q * N_ + n] = f[q] - om * (fp - ep) - omm * (fm - em)
-                                 + (1.0 - 0.5 * om) * sp + (1.0 - 0.5 * omm) * sm;
-            }
-            break;
-        }
-        case LBCollision::MRT: {
-            constexpr int Q = L::Q;
-            const Real sq = 1.0 / (p_.mrt_lambda / (tau - 0.5) + 0.5);
-            Real dm[Q];
-            for (int k = 0; k < Q; ++k) {
-                const Real* Mk = &mrtM_[static_cast<size_t>(k * Q)];
-                Real mk = 0.0, sk = 0.0;
-                for (int q = 0; q < Q; ++q) { mk += Mk[q] * (f[q] - fe[q]); sk += Mk[q] * S[q]; }
-                Real rate;
-                switch (mrtClass_[static_cast<size_t>(k)]) {
-                case 2: rate = p_.mrt_s_bulk; break;
-                case 3: rate = sq; break;
-                case 4: rate = p_.mrt_s_ghost; break;
-                default: rate = om; break;   // conserved (any rate gives the same) and shear
-                }
-                dm[k] = -rate * mk + (1.0 - 0.5 * rate) * sk;
-            }
-            for (int q = 0; q < Q; ++q) {
-                const Real* Mi = &mrtMinv_[static_cast<size_t>(q * Q)];
-                Real d = 0.0;
-                for (int k = 0; k < Q; ++k) d += Mi[k] * dm[k];
-                f_[q * N_ + n] = f[q] + d;
-            }
-            break;
-        }
-        case LBCollision::REGULARIZED: {
-            // With Guo forcing the physical non-equilibrium part is
-            // g = f - feq + S/2 (its second moment Pi + (F u + u F)/2), and
-            // BGK reads f* = feq + (1 - om) g + S/2. Regularising projects g
-            // onto its second-order Hermite part.
-            Real G[3][3];
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b) G[a][b] = Pi[a][b] + 0.5 * (F[a] * u[b] + u[a] * F[b]);
-            for (int q = 0; q < L::Q; ++q) {
-                Real QG = 0.0;
-                for (int a = 0; a < 3; ++a)
-                    for (int b = 0; b < 3; ++b)
-                        QG += (L::c[q][a] * L::c[q][b] - (a == b ? cs2 : 0.0)) * G[a][b];
-                const Real g1 = L::w[q] / (2.0 * cs4) * QG;
-                f_[q * N_ + n] = fe[q] + (1.0 - om) * g1 + 0.5 * S[q];
-            }
-            break;
-        }
-        }
+        Real out[L::Q];
+        collideNode(n, out);
+        for (int q = 0; q < L::Q; ++q) f_[q * N_ + n] = out[q];
     }
+}
+
+template <class L>
+void LBFluid<L>::collideStream() {
+    // Collision and streaming in one pass (push): each fluid node collides in
+    // registers and sends its post-collision populations to the neighbours'
+    // slots in ftmp_. Every slot (q, n) of a fluid node has exactly one
+    // writer, so the result is bit for bit that of collide() then stream():
+    //   neighbour t = m + c_q fluid      -> ftmp_q(t)   = f*_q(m)
+    //   t solid                          -> ftmp_o(m)   = f*_q(m)            (o = opp q)
+    //   t past a wall face               -> ftmp_o(m)   = f*_q(m) + 2 w_o rho (c_o . u_w) / cs2
+    //   t past an open face (no wall)    -> ftmp_o(m)   = f*_o(m)            (openPlanes() replaces it)
+    // Interior nodes, whose 26 neighbours are all in the box, skip the face tests.
+    const Index n3[3] = {grid_.n[0], grid_.n[1], grid_.n[2]};
+    bool per[3];
+    for (int a = 0; a < 3; ++a) per[a] = periodicAxis(p_, a);
+    Index off[L::Q];
+    for (int q = 0; q < L::Q; ++q) off[q] = L::c[q][0] + n3[0] * (L::c[q][1] + n3[1] * L::c[q][2]);
+    const bool flat = L::D == 2;   // a 2D lattice: no z neighbours
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) schedule(static)
+#endif
+    for (Index z = 0; z < n3[2]; ++z)
+        for (Index y = 0; y < n3[1]; ++y) {
+            const bool row_inner = y > 0 && y < n3[1] - 1 && (flat || (z > 0 && z < n3[2] - 1));
+            for (Index x = 0; x < n3[0]; ++x) {
+                const Index m = x + n3[0] * (y + n3[1] * z);
+                if (row_inner && x > 0 && x + kBlock < n3[0]) {   // kBlock interior nodes at once
+                    bool plain = true;
+                    for (int l = 0; l < kBlock; ++l) plain = plain && !solid_[m + l] && !emptyAt(m + l);
+                    if (plain) {
+                        Real fb[L::Q][kBlock];
+                        collideBlock(m, fb);
+                        int near_solid = 0;   // any solid neighbour: per-lane bounce-back
+                        for (int q = 0; q < L::Q; ++q)
+                            for (int l = 0; l < kBlock; ++l) near_solid |= solid_[m + l + off[q]];
+                        if (!near_solid) {
+                            for (int q = 0; q < L::Q; ++q) {
+                                Real* dst = &ftmp_[static_cast<size_t>(q * N_ + m + off[q])];
+#pragma omp simd
+                                for (int l = 0; l < kBlock; ++l) dst[l] = fb[q][l];
+                            }
+                        } else {
+                            for (int q = 0; q < L::Q; ++q) {
+                                const int o = L::opp[q];
+                                for (int l = 0; l < kBlock; ++l) {
+                                    const Index t = m + l + off[q];
+                                    if (solid_[t]) ftmp_[o * N_ + m + l] = fb[q][l];
+                                    else ftmp_[q * N_ + t] = fb[q][l];
+                                }
+                            }
+                        }
+                        x += kBlock - 1;
+                        continue;
+                    }
+                }
+                if (solid_[m]) {
+                    for (int q = 0; q < L::Q; ++q) ftmp_[q * N_ + m] = 0.0;
+                    continue;
+                }
+                Real fp[L::Q];
+                if (emptyAt(m)) {
+                    for (int q = 0; q < L::Q; ++q) fp[q] = f_[q * N_ + m];
+                } else {
+                    collideNode(m, fp);
+                }
+                if (row_inner && x > 0 && x < n3[0] - 1) {
+                    for (int q = 0; q < L::Q; ++q) {
+                        const Index t = m + off[q];
+                        if (solid_[t]) ftmp_[L::opp[q] * N_ + m] = fp[q];
+                        else ftmp_[q * N_ + t] = fp[q];
+                    }
+                    continue;
+                }
+                const Index pm[3] = {x, y, z};
+                for (int q = 0; q < L::Q; ++q) {
+                    Index t3[3];
+                    int wall_face = -1;
+                    bool open = false;
+                    for (int a = 0; a < 3; ++a) {
+                        t3[a] = pm[a] + L::c[q][a];
+                        if (t3[a] < 0 || t3[a] >= n3[a]) {
+                            if (per[a]) {
+                                t3[a] = (t3[a] + n3[a]) % n3[a];
+                            } else {
+                                const int face = 2 * a + (t3[a] < 0 ? 0 : 1);
+                                if (p_.faces[face] == LBFace::WALL) { if (wall_face < 0) wall_face = face; }
+                                else open = true;
+                            }
+                        }
+                    }
+                    const int o = L::opp[q];
+                    if (wall_face >= 0) {
+                        const auto& uw = p_.wall_velocity[wall_face];
+                        const Real cu = L::c[o][0] * uw[0] + L::c[o][1] * uw[1] + L::c[o][2] * uw[2];
+                        ftmp_[o * N_ + m] = fp[q] + 2.0 * L::w[o] * rho_[m] * cu / cs2;
+                    } else if (open) {
+                        ftmp_[o * N_ + m] = fp[o];
+                    } else {
+                        const Index t = t3[0] + n3[0] * (t3[1] + n3[1] * t3[2]);
+                        if (solid_[t]) ftmp_[o * N_ + m] = fp[q];
+                        else ftmp_[q * N_ + t] = fp[q];
+                    }
+                }
+            }
+        }
+    f_.swap(ftmp_);
 }
 
 template <class L>
@@ -641,17 +919,18 @@ void LBFluid<L>::openPlanes() {
 
 template <class L>
 void LBFluid<L>::step() {
-    collide();
-    stream();
-    openPlanes();
+    collideAndStream();
     macroscopic();
-    ++step_;
 }
 
 template <class L>
 void LBFluid<L>::collideAndStream() {
-    collide();
-    stream();
+    if (fused_) {
+        collideStream();
+    } else {
+        collide();
+        stream();
+    }
     openPlanes();
     ++step_;
 }
