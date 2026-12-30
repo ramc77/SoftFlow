@@ -164,6 +164,18 @@ pip install -C cmake.define.SOFTFLOW_ENABLE_KOKKOS=ON .          # CPU only: the
 and add the Kokkos CUDA or HIP options for a GPU. The options, what runs on
 the GPU and how it was checked are in [docs/3d/backends.md](docs/3d/backends.md).
 
+## 4c. Optional: MPI (3D, several processes or cluster nodes)
+
+With an MPI library installed (`sudo apt install libopenmpi-dev openmpi-bin`,
+or `brew install open-mpi`):
+
+```bash
+pip install -C cmake.define.SOFTFLOW_ENABLE_MPI=ON .
+mpirun -n 4 python run.py      # with sim.backend("openmp", mpi=True) in run.py
+```
+
+What runs under MPI and how it was checked is in [docs/3d/mpi.md](docs/3d/mpi.md).
+
 ## 5. Updating
 
 ```bash

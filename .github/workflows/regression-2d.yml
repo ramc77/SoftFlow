@@ -68,3 +68,29 @@ jobs:
           cmake --build build -j4 --target test_v30_kokkos
       - name: Kokkos kernels against the classic fluid
         run: ctest --test-dir build -R "test_v30_kokkos" --output-on-failure
+
+  mpi:
+    # The 3D fluid and particles split over 1 to 4 MPI processes must give
+    # one process's bits (docs/3d/mpi.md).
+    name: MPI slabs, 1 to 4 processes, strict floating point
+    runs-on: ubuntu-latest
+    env:
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Open MPI
+        run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON=OFF -DSOFTFLOW_STRICT_FP=ON \
+            -DSOFTFLOW_ENABLE_MPI=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build -j4 --target test_v30_mpi
+      - name: MPI slabs against one process
+        run: ctest --test-dir build -R "test_v30_mpi" --output-on-failure
+      - name: Python under mpirun against one process
+        run: |
+          python -m pip install -C cmake.define.SOFTFLOW_STRICT_FP=ON -C cmake.define.SOFTFLOW_ENABLE_MPI=ON . pytest
+          cd tests/python && python -m pytest -q test_v30_mpi.py

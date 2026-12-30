@@ -208,6 +208,7 @@ class SoftFlowSimulation:
         self._dim: int = 2
         self._backend: str = "openmp"
         self._backend_fallback: Optional[str] = None
+        self._mpi: bool = False
         self._threads: Optional[int] = None
 
         # v3.0: settings shared by 2D and 3D, and the 3D-only ones
@@ -285,7 +286,7 @@ class SoftFlowSimulation:
         return self
 
     def backend(self, name: str = "openmp", fallback: Optional[str] = None,
-                threads: Optional[int] = None) -> "SoftFlowSimulation":
+                threads: Optional[int] = None, mpi: bool = False) -> "SoftFlowSimulation":
         """Choose where the simulation runs.
 
         Parameters
@@ -305,10 +306,18 @@ class SoftFlowSimulation:
         threads : int, optional
             OpenMP threads for ``"openmp"`` (default: ``OMP_NUM_THREADS`` or
             all cores).
+        mpi : bool
+            3D: split the fluid into z slabs over MPI processes, in a
+            SoftFlow built with ``-DSOFTFLOW_ENABLE_MPI=ON``; start the script
+            with ``mpirun -n 4 python run.py``. Each process runs the whole
+            script, the results are the same bits as one process, and only
+            rank 0 writes files and prints (docs/3d/mpi.md). Particles and
+            scalars under MPI come later.
         """
-        from .backends import resolve_backend
+        from .backends import resolve_backend, check_mpi
         self._backend = resolve_backend(name, fallback)
         self._backend_fallback = fallback
+        self._mpi = check_mpi(bool(mpi), self._backend)
         if threads is not None and int(threads) < 1:
             raise ValueError("threads must be at least 1")
         self._threads = None if threads is None else int(threads)
@@ -2707,6 +2716,8 @@ class SoftFlowSimulation:
             return self
 
         self._validate_config()
+        if self._mpi:
+            raise NotImplementedError("MPI splits the 3D fluid; the 2D engine runs on one process")
         from .backends import apply_backend, device_backend
         self._backend = device_backend(self._backend, self._backend_fallback,
                                        "the 2D engine")

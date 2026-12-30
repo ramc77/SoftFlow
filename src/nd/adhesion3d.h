@@ -74,6 +74,7 @@ public:
         int receptor;                 // index into receptors()
         int partner_receptor = -1;    // other membrane's receptor, or -1
         int ligand = -1;              // wall or obstacle ligand, or -1
+        int pad_ = 0;                 // checkpoints write the struct whole: no stray bytes
         Real rest_length = 0.0;
         Real force = 0.0;             // tension at the last step
     };

@@ -62,6 +62,15 @@ if(SOFTFLOW_ENABLE_KOKKOS)
     message(STATUS "  Kokkos:  ON")
 endif()
 
+# MPI (stage 6 of the 3D plan): off by default. With ON the 3D fluid can be
+# split into z slabs over MPI ranks (mpirun -n 4 python run.py with
+# backend(..., mpi=True)); results are the same bits for any rank count.
+option(SOFTFLOW_ENABLE_MPI "Build the MPI domain decomposition of the 3D fluid" OFF)
+if(SOFTFLOW_ENABLE_MPI)
+    find_package(MPI REQUIRED COMPONENTS CXX)
+    message(STATUS "  MPI:     ON (MPI ${MPI_CXX_VERSION})")
+endif()
+
 # Compiler flags
 include(cmake/CompilerFlags.cmake)
 
@@ -146,3 +155,4 @@ message(STATUS "  OpenMP:  ${USE_OPENMP}")
 message(STATUS "  Python:  ${BUILD_PYTHON}")
 message(STATUS "  Tests:   ${BUILD_TESTS}")
 message(STATUS "  Kokkos:  ${SOFTFLOW_ENABLE_KOKKOS}")
+message(STATUS "  MPI:     ${SOFTFLOW_ENABLE_MPI}")

@@ -62,6 +62,7 @@ struct RigidSphere {
     Real radius = 4.0;
     Real density = 2.0;                              // rho_p (the fluid has rho0)
     bool fixed = false;                              // keep velocity and omega as given
+    std::uint8_t pad_fixed_[7]{};                    // checkpoints write the struct whole: no stray bytes
     std::array<Real, 3> external_force{0.0, 0.0, 0.0};
     std::array<Real, 3> external_torque{0.0, 0.0, 0.0};
 
@@ -74,6 +75,7 @@ struct RigidSphere {
     std::array<Real, 3> inner_momentum{0.0, 0.0, 0.0};
     std::array<Real, 3> inner_angular{0.0, 0.0, 0.0};
     bool inner_known = false;
+    std::uint8_t pad_inner_[7]{};
     // Marker force and torque of the previous step (see moveSpheres).
     std::array<Real, 3> force_prev{0.0, 0.0, 0.0};
     std::array<Real, 3> torque_prev{0.0, 0.0, 0.0};
@@ -174,6 +176,12 @@ public:
     /// One coupled step: fluid, immersed boundary, capsules, spheres.
     void step();
     void run(std::int64_t steps) { for (std::int64_t s = 0; s < steps; ++s) step(); }
+    /// step() in parts, for a fluid stepped elsewhere (MPI, stage 6): beginStep()
+    /// before the fluid's collision (true when it set a new viscosity field),
+    /// then the fluid's collision, streaming, cleared force field and
+    /// macroscopic update, then endStep() for the particles.
+    bool beginStep();
+    void endStep();
 
     LBFluid<L>& fluid() { return fluid_; }
     /// Checkpoint of the fluid, spheres, capsules, contact springs and bonds.

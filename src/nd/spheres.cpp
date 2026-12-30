@@ -457,14 +457,28 @@ void SphereSuspension<L>::moveSpheres() {
 
 template <class L>
 void SphereSuspension<L>::step() {
+    beginStep();
     if (fluid_on_) {
-        if (steps_ % visc_every_ == 0 && needViscosity()) updateViscosityField();   // inner fluid (stage 4)
         fluid_.collideAndStream();     // with last step's force field
         fluid_.clearForceField();
         fluid_.updateMacroscopic();    // velocity without the immersed-boundary force
     } else {
         fluid_.skipStep();             // no fluid: the clock still runs
     }
+    endStep();
+}
+
+template <class L>
+bool SphereSuspension<L>::beginStep() {
+    if (fluid_on_ && steps_ % visc_every_ == 0 && needViscosity()) {
+        updateViscosityField();        // inner fluid (stage 4)
+        return true;
+    }
+    return false;
+}
+
+template <class L>
+void SphereSuspension<L>::endStep() {
     ++steps_;
     if (fluid_on_ && coupling_ == 0) {
         spreadCapsuleForces();         // membrane forces into the field; velocity corrected

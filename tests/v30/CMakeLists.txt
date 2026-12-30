@@ -12,3 +12,17 @@ softflow_add_test(test_v30_fused test_fused.cpp)
 if(SOFTFLOW_ENABLE_KOKKOS)
     softflow_add_test(test_v30_kokkos test_kokkos.cpp)
 endif()
+if(SOFTFLOW_ENABLE_MPI)
+    add_executable(test_v30_mpi test_mpi.cpp)
+    target_link_libraries(test_v30_mpi PRIVATE softflow doctest::doctest)
+    set(softflow_mpi_extra "")
+    if(MPI_CXX_LIBRARY_VERSION_STRING MATCHES "Open MPI" OR MPI_CXX_LIBRARIES MATCHES "openmpi")
+        set(softflow_mpi_extra --oversubscribe)   # more ranks than cores on small CI machines
+    endif()
+    foreach(np 1 2 3 4)
+        add_test(NAME test_v30_mpi_${np} COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                 ${MPIEXEC_PREFLAGS} ${softflow_mpi_extra} $<TARGET_FILE:test_v30_mpi> ${MPIEXEC_POSTFLAGS})
+        set_tests_properties(test_v30_mpi_${np} PROPERTIES
+            ENVIRONMENT "OMP_NUM_THREADS=1;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    endforeach()
+endif()

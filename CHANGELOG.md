@@ -1,5 +1,35 @@
 # Changelog
 
+## v3.0 stage 6 (unreleased): MPI, one 3D domain over many processes
+
+**No result changes**: MPI is a build option, off by default; without it, and
+without `mpi=True`, every 2D, quasi-2D and 3D result is the same as before.
+With it, a 3D run on any number of processes gives the same bits as on one.
+
+### Added
+- **`-DSOFTFLOW_ENABLE_MPI=ON`** and **`backend("openmp", mpi=True)`**, run
+  with `mpirun -n N python run.py`: the 3D fluid is cut into z slabs with
+  ghost layers (every collision, walls, solids, open planes, non-Newtonian
+  fluids, gravity; D3Q19 and D3Q27).
+- Particles under MPI (rigid spheres and ellipsoids, capsules, red cells,
+  contact, friction, lubrication, adhesion, viscosity contrast): every process
+  keeps them all against the gathered fluid, so none is handed over at slab
+  borders.
+- Checkpoints in the one-process format, written by process 0, restart on any
+  process count; VTK output written by process 0.
+- `MPIFluid`, `MPISuspension` (C++ and Python), `mpi_enabled()`,
+  `mpi_rank()`, `mpi_size()`; `tests/v30/test_mpi.cpp` on 1 to 4 processes,
+  `tests/python/test_v30_mpi.py`, and a CI job with Open MPI.
+- Not yet under MPI: scalars, Shan-Chen, the free surface, fluid-free runs,
+  GPU backends, 2D; data files, clogging and metrics output. See
+  docs/3d/mpi.md.
+
+### Fixed
+- 3D checkpoints wrote the unused padding bytes of three structures (rigid
+  particles, friction springs, adhesion bonds), so two identical runs could
+  give files that differ in those bytes. They are now zero. The file layout
+  and the results are unchanged; older files still load.
+
 ## v3.0 stage 5 (unreleased): Kokkos backend, the 3D fluid on a GPU
 
 **No result changes**: the Kokkos backend is a build option, off by default;

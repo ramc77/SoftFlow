@@ -24,7 +24,11 @@ particles, Shan-Chen, the free surface and the whole 2D engine stay on the
 CPU. With particles the velocity and force fields are copied between the
 CPU and the GPU every step. See docs/3d/backends.md.
 
-MPI is chosen when a run is started with ``mpirun`` (stage 6), not here.
+MPI (stage 6) splits the 3D fluid into z slabs over processes: build with
+``-DSOFTFLOW_ENABLE_MPI=ON``, call ``backend("openmp", mpi=True)`` and start
+the script with ``mpirun -n 4 python run.py``. Each process runs the whole
+script; the results are the same bits as one process, and only rank 0
+writes files and prints. Particles and scalars under MPI come later.
 """
 from __future__ import annotations
 
@@ -182,3 +186,38 @@ def use_device(core_fluid, name: str, fallback: Optional[str] = None) -> str:
         atexit.register(_core().kokkos_finalize)
         _finalize_registered = True
     return name
+
+
+def mpi_available() -> bool:
+    """Built with MPI (``-DSOFTFLOW_ENABLE_MPI=ON``)?"""
+    return bool(getattr(_core(), "mpi_enabled", lambda: False)())
+
+
+def check_mpi(mpi: bool, backend: str) -> bool:
+    """Check an ``mpi=True`` request and return it."""
+    if not mpi:
+        return False
+    if not mpi_available():
+        raise RuntimeError("MPI is not in this build: it needs SoftFlow built with -DSOFTFLOW_ENABLE_MPI=ON "
+                           "(docs/3d/mpi.md)")
+    if backend in DEVICE_SPACE:
+        raise RuntimeError(f"MPI runs with the CPU backends so far, not with {backend!r}")
+    return True
+
+
+_mpi_finalize_registered = False
+
+
+def mpi_started() -> None:
+    """Finalize MPI at exit, once (after the fluid objects are gone)."""
+    global _mpi_finalize_registered
+    if not _mpi_finalize_registered:
+        import atexit
+        atexit.register(_core().mpi_finalize)
+        _mpi_finalize_registered = True
+
+
+def mpi_rank() -> int:
+    """This process's MPI rank (0 without MPI)."""
+    core = _core()
+    return int(core.mpi_rank()) if getattr(core, "mpi_enabled", lambda: False)() else 0

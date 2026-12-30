@@ -12,6 +12,9 @@
 #include "../src/nd/spheres.h"
 #include "../src/nd/scalar3d.h"
 #include "../src/nd/checkpoint_io.h"
+#ifdef SOFTFLOW_HAVE_MPI
+#include "../src/nd/fluid_mpi.h"
+#endif
 
 namespace py = pybind11;
 using namespace softflow;
@@ -403,7 +406,93 @@ void bindScalar(py::module_& m) {
     bindScalarFor<D3Q27Lattice>(c);
 }
 
+#ifdef SOFTFLOW_HAVE_MPI
+template <class L>
+void bindMPIFluid(py::module_& m, const char* name) {
+    using F = MPIFluid<L>;
+    auto grid3 = [](const F& f, std::vector<Real> v) {
+        const auto& p = f.params();
+        py::array_t<Real> out({p.nz, p.ny, p.nx});
+        std::copy(v.begin(), v.end(), out.mutable_data());
+        return out;
+    };
+    py::class_<F>(m, name, "The 3D fluid split into z slabs over MPI ranks (stage 6); same bits as one process.")
+        .def(py::init<const LBFluidParams&>(), py::arg("params"))
+        .def("rank", &F::rank).def("size", &F::size)
+        .def("zBegin", &F::zBegin).def("zCount", &F::zCount)
+        .def("setSolidMask", [](F& f, py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> m) {
+            std::vector<std::uint8_t> v(m.data(), m.data() + m.size());
+            f.setSolidMask(v);
+        }, py::arg("mask"))
+        .def("setInletProfile", [](F& f, py::array_t<Real, py::array::c_style | py::array::forcecast> ux,
+                                   py::array_t<Real, py::array::c_style | py::array::forcecast> uy,
+                                   py::array_t<Real, py::array::c_style | py::array::forcecast> uz) {
+            auto v = [](const py::array_t<Real, py::array::c_style | py::array::forcecast>& a) {
+                return std::vector<Real>(a.data(), a.data() + a.size());
+            };
+            f.setInletProfile(v(ux), v(uy), v(uz));
+        }, py::arg("ux"), py::arg("uy"), py::arg("uz"))
+        .def("initialize", [](F& f, std::array<Real, 3> u) { f.initialize(u); },
+             py::arg("u") = std::array<Real, 3>{0.0, 0.0, 0.0})
+        .def("initializeFields", [](F& f, py::array_t<Real, py::array::c_style | py::array::forcecast> rho,
+                                    py::array_t<Real, py::array::c_style | py::array::forcecast> ux,
+                                    py::array_t<Real, py::array::c_style | py::array::forcecast> uy,
+                                    py::array_t<Real, py::array::c_style | py::array::forcecast> uz) {
+            auto v = [](const py::array_t<Real, py::array::c_style | py::array::forcecast>& a) {
+                return std::vector<Real>(a.data(), a.data() + a.size());
+            };
+            f.initializeFields(v(rho), v(ux), v(uy), v(uz));
+        }, py::arg("rho"), py::arg("ux"), py::arg("uy"), py::arg("uz"))
+        .def("step", &F::step, py::call_guard<py::gil_scoped_release>())
+        .def("run", &F::run, py::arg("steps"), py::call_guard<py::gil_scoped_release>())
+        .def("currentStep", &F::currentStep)
+        .def("density", [grid3](const F& f) { return grid3(f, f.density()); })
+        .def("velocity", [grid3](const F& f, int axis) {
+            if (axis < 0 || axis > 2) throw py::value_error("axis must be 0, 1 or 2");
+            return grid3(f, f.velocity(axis));
+        }, py::arg("axis"))
+        .def("shearRate", [grid3](const F& f) { return grid3(f, f.shearRate()); })
+        .def("relaxationTime", [grid3](const F& f) { return grid3(f, f.relaxationTime()); })
+        .def("massFluxX", &F::massFluxX, py::arg("i"))
+        .def("totalMass", &F::totalMass)
+        .def("setBodyForce", &F::setBodyForce, py::arg("F"))
+        .def("setGravity", &F::setGravity, py::arg("g"))
+        .def("setInletScale", &F::setInletScale, py::arg("s"))
+        .def("saveCheckpoint", &F::saveCheckpoint, py::arg("path"))
+        .def("loadCheckpoint", [](F& f, const std::string& path) {
+            f.loadCheckpoint(path);
+            return f.currentStep();
+        }, py::arg("path"))
+        .def("deviceName", [](const F& f) { return std::string("mpi, ") + std::to_string(f.size()) + " ranks"; });
+}
+
+template <class L>
+void bindMPISuspension(py::module_& m, const char* name) {
+    using S = MPISuspension<L>;
+    py::class_<S>(m, name, "Particles in an MPI run: all on every rank, against a gathered fluid (stage 6).")
+        .def(py::init<MPIFluid<L>&, const SphereParams&>(), py::arg("fluid"), py::arg("params"),
+             py::keep_alive<1, 2>())
+        .def("suspension", &S::suspension, py::return_value_policy::reference_internal)
+        .def("step", &S::step, py::call_guard<py::gil_scoped_release>())
+        .def("run", &S::run, py::arg("steps"), py::call_guard<py::gil_scoped_release>())
+        .def("saveCheckpoint", &S::saveCheckpoint, py::arg("path"))
+        .def("loadCheckpoint", &S::loadCheckpoint, py::arg("path"));
+}
+#endif
+
 void bind_lbfluid(py::module_& m) {
+#ifdef SOFTFLOW_HAVE_MPI
+    m.def("mpi_enabled", []() { return true; }, "Built with MPI (SOFTFLOW_ENABLE_MPI)?");
+    m.def("mpi_rank", &mpiWorldRank, "This process's rank in MPI_COMM_WORLD (starts MPI if needed).");
+    m.def("mpi_size", &mpiWorldSize, "Number of MPI ranks (starts MPI if needed).");
+    m.def("mpi_finalize", &mpiFinalizeIfOurs, "Finalize MPI if SoftFlow started it (at exit).");
+    bindMPIFluid<D3Q19Lattice>(m, "MPIFluid_D3Q19");
+    bindMPIFluid<D3Q27Lattice>(m, "MPIFluid_D3Q27");
+    bindMPISuspension<D3Q19Lattice>(m, "MPISuspension_D3Q19");
+    bindMPISuspension<D3Q27Lattice>(m, "MPISuspension_D3Q27");
+#else
+    m.def("mpi_enabled", []() { return false; }, "Built with MPI (SOFTFLOW_ENABLE_MPI)?");
+#endif
     m.def("kokkos_enabled", &kokkosEnabled, "Built with the Kokkos backend?");
     m.def("kokkos_has_gpu", &kokkosHasGPU, "Kokkos' default execution space is a GPU?");
     m.def("kokkos_space_name", &kokkosSpaceName, py::arg("space") = 1,

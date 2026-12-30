@@ -219,6 +219,7 @@ class Fluid3DView:
     def __init__(self, fl, shape, pad):
         self.fl, self.shape, self.pad = fl, shape, pad   # shape (nz, ny, nx), pad (pz, py, px)
         self.spheres = None                              # SphereSuspension when there are particles
+        self.driver = None                               # MPISuspension under MPI (steps the particles)
         self.order = []                                  # ("s" | "c", index) per particle()
         self.scalar = None                               # Scalar3D when scalar_transport() is on
         self.scalar_src = ([], [], [])                   # capsule types, sphere types, sources
@@ -259,6 +260,8 @@ class Fluid3DView:
                 self.scalar.runSuspension(self.spheres, int(n), ct, st, src)
             else:
                 self.scalar.runFluid(self.fl.core, int(n))
+        elif self.driver is not None:
+            self.driver.run(int(n))
         elif self.spheres is not None:
             self.spheres.run(int(n))
         else:
@@ -403,8 +406,11 @@ class Fluid3DView:
 
     def write_vti(self, path):
         from ._lbfluid import write_vti
-        return write_vti(path, [("density", 1, self.density()), ("velocity", 3, self.velocity()),
-                                ("shear_rate", 1, self.shear_rate()), ("solid", 1, self.solid())])
+        arrays = [("density", 1, self.density()), ("velocity", 3, self.velocity()),
+                  ("shear_rate", 1, self.shear_rate()), ("solid", 1, self.solid())]
+        if not self.fl.is_root:   # under MPI every rank gathers; rank 0 writes
+            return path
+        return write_vti(path, arrays)
 
 
 def build(sim):
@@ -420,7 +426,8 @@ def build(sim):
     fc = sim._fluid_config
     fl = LBFluid(inner[2], inner[1], inner[0], tau=fc.get("tau", 0.8), lattice=sim._lattice,
                  collision=fc.get("collision", "bgk"), density=fc.get("rho0", 1.0),
-                 backend=sim._backend, fallback=sim._backend_fallback, threads=sim._threads)
+                 backend=sim._backend, fallback=sim._backend_fallback, threads=sim._threads,
+                 mpi=getattr(sim, "_mpi", False))
     if "trt_lambda" in fc:
         fl._p.trt_lambda = float(fc["trt_lambda"])
     if fc.get("collision") == "mrt":
@@ -501,13 +508,20 @@ def build(sim):
     core = fl.core   # build the C++ object and set the initial state now
     specs = expand_specs(sim, mask, pad)
     fluid_on = sim._fluid_config.get("type") != "none"
+    mpi = getattr(sim, "_mpi", False)
+    if mpi and (not fluid_on or sim._scalar_config.get("enabled")):
+        raise NotImplementedError("under MPI, scalars and runs without a fluid run on one process so far")
     if specs or not fluid_on:   # without a fluid the suspension steps (and skips the fluid)
         import softflow_core as sc
         sp = sc.SphereParams()
         if sim._ibm_config:
             sp.iterations = sim._ibm_config["iterations"]
         sp.gravity = list(sim._gravity3)
-        sus = getattr(sc, "SphereSuspension_" + fl.lattice)(core, sp)
+        if mpi:   # every rank keeps all particles; the fluid is split (docs/3d/mpi.md)
+            view.driver = getattr(sc, "MPISuspension_" + fl.lattice)(core, sp)
+            sus = view.driver.suspension()
+        else:
+            sus = getattr(sc, "SphereSuspension_" + fl.lattice)(core, sp)
         off = np.array(pad[::-1], dtype=float)      # user grid -> lattice: subtract wall layers
         for spec in specs:
             t = sim._particle_types[spec["type_name"]]
@@ -1101,7 +1115,7 @@ def write_outputs(sim, step: int) -> None:
         if out["interval"] > 0 and step % out["interval"] == 0:
             os.makedirs(out["directory"], exist_ok=True)
             sim._fluid3d.write_vti(os.path.join(out["directory"], f"fluid_{step:08d}.vti"))
-            if sim._fluid3d.spheres is not None:
+            if sim._fluid3d.spheres is not None and sim._fluid3d.fl.is_root:
                 if sim._fluid3d.spheres.numSpheres():
                     sim._fluid3d.write_spheres_vtp(os.path.join(out["directory"], f"spheres_{step:08d}.vtp"))
                 if sim._fluid3d.spheres.numCapsules():
@@ -1129,6 +1143,9 @@ def save_checkpoint(sim, filename=None) -> str:
         out_dir = sim._outputs[0]["directory"] if sim._outputs else "."
         filename = os.path.join(out_dir, f"checkpoint_{view.fl.current_step:08d}.sfck")
     os.makedirs(os.path.dirname(os.path.abspath(filename)), exist_ok=True)
+    if view.fl._mpi:   # one file in the one-process format, written by rank 0
+        (view.driver or view.fl.core).saveCheckpoint(filename)
+        return filename
     sc.save_checkpoint_3d(filename, view.fl.core, view.spheres, view.scalar)
     mon = getattr(sim, "_clog3d", None)
     if mon is not None:
@@ -1143,6 +1160,11 @@ def load_checkpoint(sim, filename) -> int:
     view = sim._fluid3d
     if not os.path.exists(filename):
         raise FileNotFoundError(filename)
+    if view.fl._mpi:
+        if view.driver is not None:
+            view.driver.loadCheckpoint(filename)
+            return view.fl.current_step
+        return view.fl.core.loadCheckpoint(filename)
     step = sc.load_checkpoint_3d(filename, view.fl.core, view.spheres, view.scalar)
     side = filename + ".clog.json"
     if sim._clog_config and os.path.exists(side):
@@ -1166,6 +1188,9 @@ def load_checkpoint(sim, filename) -> int:
 def run(sim, num_steps: int) -> None:
     view = sim._fluid3d
     fl = view.fl
+    if fl._mpi and (sim._data_output_config.get("enabled") or sim._clog_config or sim._metrics_config):
+        raise NotImplementedError("under MPI, data files, the clog monitor and metrics come with the "
+                                  "particles in the next part of stage 6; VTK output and checkpoints work")
     dconf = sim._data_output_config
     every_c = int(sim._checkpoint_config.get("interval", 0) or 0)
     from . import _monitor3d
@@ -1191,9 +1216,12 @@ def run(sim, num_steps: int) -> None:
                        + ([every_d] if data is not None else []) + ([every_c] if every_c > 0 else [])
                        + ([mon.p["interval"]] if mon is not None else []) + ([every_m] if every_m > 0 else [])
                        + ([every_s] if every_s > 0 else [])))
+    root = fl.is_root
     if sim._thermo_interval > 0 and fl.current_step == 0:
-        print(thermo_header())
-        print(thermo_line(view))
+        line = thermo_line(view)   # collective under MPI
+        if root:
+            print(thermo_header())
+            print(line)
     if fl.current_step == 0:
         write_outputs(sim, 0)
     end = fl.current_step + int(num_steps)
@@ -1206,7 +1234,9 @@ def run(sim, num_steps: int) -> None:
             view.run(nxt - now)
             s = fl.current_step
             if sim._thermo_interval > 0 and s % sim._thermo_interval == 0:
-                print(thermo_line(view))
+                line = thermo_line(view)
+                if root:
+                    print(line)
             write_outputs(sim, s)
             if data is not None and s % every_d == 0:
                 data.write(s)

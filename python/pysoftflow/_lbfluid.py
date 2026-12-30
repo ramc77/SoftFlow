@@ -60,8 +60,8 @@ class LBFluid:
                  viscosity: Optional[float] = None, lattice: str = "D3Q19",
                  collision: str = "bgk", density: float = 1.0,
                  backend: str = "openmp", fallback: Optional[str] = None,
-                 threads: Optional[int] = None):
-        from .backends import resolve_backend, apply_backend
+                 threads: Optional[int] = None, mpi: bool = False):
+        from .backends import resolve_backend, apply_backend, check_mpi
         for name, v in (("nx", nx), ("ny", ny), ("nz", nz)):
             if int(v) < 1:
                 raise ValueError(f"{name} must be at least 1")
@@ -77,6 +77,9 @@ class LBFluid:
         sc = _core()
         self.backend = resolve_backend(backend, fallback)
         self._fallback = fallback
+        self._mpi = check_mpi(bool(mpi), self.backend)
+        if self._mpi and lattice == "D2Q9":
+            raise ValueError("MPI cuts the domain into z slabs, so it needs a 3D lattice")
         apply_backend(self.backend, threads)
         p = sc.LBFluidParams()
         p.nx, p.ny, p.nz = int(nx), int(ny), int(nz)
@@ -252,6 +255,26 @@ class LBFluid:
     def core(self):
         if self._core is None:
             sc = _core()
+            if self._mpi:
+                if self._p.sc_G != 0.0 or self._p.free_surface:
+                    raise RuntimeError("Shan-Chen and the free surface run on one process only so far")
+                from .backends import mpi_started
+                c = getattr(sc, "MPIFluid_" + self.lattice)(self._p)
+                mpi_started()
+                if self._solid is not None:
+                    c.setSolidMask(self._solid)
+                if self._inlet_profile is not None:
+                    c.setInletProfile(*self._inlet_profile)
+                rho, vel = self._initial if self._initial is not None else (None, None)
+                if rho is None and vel is None:
+                    c.initialize()
+                else:
+                    shape = (self._p.nz, self._p.ny, self._p.nx)
+                    r = np.full(shape, self._p.rho0) if rho is None else np.asarray(rho, float)
+                    v = np.zeros((3,) + shape) if vel is None else np.asarray(vel, float)
+                    c.initializeFields(r, v[0], v[1], v[2])
+                self._core = c
+                return c
             cls = getattr(sc, "LBFluid_" + self.lattice)
             c = cls(self._p)
             if self._solid is not None:
@@ -310,6 +333,11 @@ class LBFluid:
         return self.core.totalMass()
 
     @property
+    def is_root(self) -> bool:
+        """True on the process that writes files: always without MPI, rank 0 with it."""
+        return not self._mpi or self.core.rank() == 0
+
+    @property
     def viscosity(self) -> float:
         return (self._p.tau - 0.5) / 3.0
 
@@ -322,6 +350,8 @@ class LBFluid:
                   ("shear_rate", 1, c.shearRate())]
         if self._solid is not None:
             arrays.append(("solid", 1, self._solid.astype(np.float64)))
+        if not self.is_root:   # every rank gathers the fields; rank 0 writes
+            return path
         return write_vti(path, arrays)
 
 

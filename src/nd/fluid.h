@@ -84,6 +84,9 @@ struct LBFluidParams {
 /// to rounding (not bit for bit) between code paths that order sums differently.
 bool builtWithFastMath();
 
+template <class L> class MPIFluid;        // fluid_mpi.h, builds with SOFTFLOW_ENABLE_MPI
+template <class L> class MPISuspension;
+
 // ── Kokkos backend (stage 5): the fluid step on a device ─────────────────────
 // With SOFTFLOW_ENABLE_KOKKOS the fluid can run its collision, streaming, open
 // planes and macroscopic update on a Kokkos execution space: the GPU (CUDA or
@@ -253,6 +256,8 @@ public:
     Real viscosity() const { return (p_.tau - 0.5) / 3.0; }
 
 private:
+    template <class> friend class MPIFluid;        // stage 6: slabs and their ghost layers
+    template <class> friend class MPISuspension;   // stage 6: the whole-domain mirror
     // Kokkos device (stage 5): host copies are refreshed when read
     void syncHost(int groups = LBDevice::ALL) const;   // device -> host, of what the device changed
     void hostWrite();               // the host is about to change setup or state

@@ -69,6 +69,7 @@ struct ContactParams3D {
 struct ContactSpring {
     V3 xi{0, 0, 0};
     unsigned stamp = 0;
+    unsigned pad_ = 0;   // checkpoints write the struct whole: no stray bytes
 };
 /// Springs of one membrane's vertices against one partner (a membrane or the
 /// walls), keyed by vertex. Contacts not touched in a step are dropped by expire().

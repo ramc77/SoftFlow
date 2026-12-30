@@ -78,3 +78,10 @@ if(SOFTFLOW_ENABLE_KOKKOS)
         kokkos_compilation(SOURCE nd/fluid_device.cpp)
     endif()
 endif()
+
+# MPI: the z-slab decomposition of the 3D fluid
+if(SOFTFLOW_ENABLE_MPI)
+    target_sources(softflow PRIVATE nd/fluid_mpi.cpp)
+    target_link_libraries(softflow PUBLIC MPI::MPI_CXX)
+    target_compile_definitions(softflow PUBLIC SOFTFLOW_HAVE_MPI=1)
+endif()
