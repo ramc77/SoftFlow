@@ -152,6 +152,14 @@ Real LBFluid<L>::tauFromShear(Real g) const {
 }
 
 template <class L>
+void LBFluid<L>::setViscosityField(std::vector<Real> m) {
+    if (m.size() != static_cast<size_t>(N_)) throw std::invalid_argument("setViscosityField: one value per node");
+    for (Real v : m)
+        if (!(v > 0.0)) throw std::invalid_argument("setViscosityField: multipliers must be > 0");
+    visc_ = std::move(m);
+}
+
+template <class L>
 void LBFluid<L>::collide() {
     const bool newtonian = p_.rheology == LBRheology::NEWTONIAN;
     const bool need_pi = !newtonian || p_.collision == LBCollision::REGULARIZED;
@@ -164,7 +172,8 @@ void LBFluid<L>::collide() {
         nodeForce(n, F);
         const Real r = rho_[n];
         const Real u[3] = {u_[0][n], u_[1][n], u_[2][n]};
-        const Real tau = newtonian ? p_.tau : tau_[n];
+        Real tau = newtonian ? p_.tau : tau_[n];
+        if (!visc_.empty()) tau = 0.5 + (tau - 0.5) * visc_[n];
         const Real om = 1.0 / tau;
         Real f[L::Q], fe[L::Q], S[L::Q];
         const Real uF = u[0] * F[0] + u[1] * F[1] + u[2] * F[2];

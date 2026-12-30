@@ -43,6 +43,9 @@
 // docs/3d/stage2.md).
 #include "fluid.h"
 #include "membrane3d.h"
+#include "contact3d.h"
+
+#include <memory>
 
 #include <array>
 #include <vector>
@@ -110,6 +113,18 @@ public:
     Membrane3D& capsule(int i) { return capsules_[static_cast<size_t>(i)]; }
     const Membrane3D& capsule(int i) const { return capsules_[static_cast<size_t>(i)]; }
     int numCapsules() const { return static_cast<int>(capsules_.size()); }
+    /// Contact between capsules and with walls (stage 4); off by default.
+    void setContact(const ContactParams3D& c) { contact_ = c; walls_.reset(); }
+    const ContactParams3D& contact() const { return contact_; }
+    /// Total contact force on capsule i at the last step (from other capsules and walls).
+    std::array<Real, 3> contactForce(int i) const {
+        return i < static_cast<int>(contact_force_.size()) ? contact_force_[static_cast<size_t>(i)] : V3{0, 0, 0};
+    }
+
+    /// Refresh the inner viscosity field every k steps (default 1).
+    void setViscosityUpdateInterval(int k) { visc_every_ = k < 1 ? 1 : k; }
+    /// Nodes inside capsule i (ray casting along z), as lattice indices.
+    std::vector<Index> insideNodes(int i) const;
 
     /// One coupled step: fluid, immersed boundary, capsules, spheres.
     void step();
@@ -142,6 +157,14 @@ private:
     std::vector<Real> marker_r_;                           // marker radius per sphere
     std::vector<Real> tmp_[3];
     std::vector<Membrane3D> capsules_;
+    ContactParams3D contact_;
+    std::unique_ptr<WallDistance> walls_;
+    std::vector<V3> contact_force_;
+    int visc_every_ = 1;
+    std::int64_t steps_ = 0;
+    void capsuleForces(std::vector<std::vector<V3>>& F);
+    void updateViscosityField();
+    bool needViscosity() const;
     bool periodic_[3];
 };
 

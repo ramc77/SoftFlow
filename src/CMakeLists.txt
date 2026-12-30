@@ -43,6 +43,7 @@ set(SOFTFLOW_SOURCES
     nd/fluid.cpp
     nd/spheres.cpp
     nd/membrane3d.cpp
+    nd/contact3d.cpp
 )
 
 add_library(softflow STATIC ${SOFTFLOW_SOURCES})

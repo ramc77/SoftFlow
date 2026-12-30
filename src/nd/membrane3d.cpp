@@ -105,6 +105,90 @@ TriMesh TriMesh::readObj(const std::string& path) {
     return m;
 }
 
+namespace {
+
+// Biconcave profile: z = h(rho) on the upper face, rho = r / R.
+struct RedCellShape {
+    Real R, c0, c1, c2;
+    Real h(Real rho2) const {
+        const Real q = std::max(0.0, 1.0 - rho2);
+        return R * std::sqrt(q) * (c0 + c1 * rho2 + c2 * rho2 * rho2);
+    }
+    // implicit F = z^2 - h(rho)^2 = 0 and its gradient
+    Real F(const V3& p, V3& g) const {
+        const Real rho2 = (p[0] * p[0] + p[1] * p[1]) / (R * R);
+        const Real P = c0 + c1 * rho2 + c2 * rho2 * rho2, dP = c1 + 2.0 * c2 * rho2;
+        const Real q = 1.0 - rho2;
+        const Real H2 = R * R * q * P * P;                            // h^2
+        const Real dH2 = R * R * (-P * P + 2.0 * q * P * dP);         // d(h^2)/d(rho2)
+        const Real k = 2.0 / (R * R) * dH2;                           // d(h^2)/dx = k x
+        g = {-k * p[0], -k * p[1], 2.0 * p[2]};
+        return p[2] * p[2] - H2;
+    }
+    void project(V3& p) const {
+        for (int it = 0; it < 30; ++it) {
+            V3 g;
+            const Real f = F(p, g);
+            const Real gg = dot(g, g);
+            if (gg <= 0.0) break;
+            p = sub(p, mul(f / gg, g));
+            if (std::abs(f) < 1e-14 * R * R) break;
+        }
+    }
+};
+
+}  // namespace
+
+TriMesh TriMesh::redCell(int level, Real R, const V3& center, Real c0, Real c1, Real c2) {
+    TriMesh m = icosphere(level, 1.0);
+    const RedCellShape S{R, c0, c1, c2};
+    for (auto& v : m.x) {
+        const Real rho2 = v[0] * v[0] + v[1] * v[1];
+        v = {R * v[0], R * v[1], (v[2] < 0.0 ? -1.0 : 1.0) * S.h(rho2)};
+    }
+    // neighbours
+    std::vector<std::vector<int>> nb(m.x.size());
+    for (const auto& f : m.f)
+        for (int i = 0; i < 3; ++i) {
+            const int a = f[i], b = f[(i + 1) % 3];
+            nb[static_cast<size_t>(a)].push_back(b);
+            nb[static_cast<size_t>(b)].push_back(a);
+        }
+    for (auto& n : nb) {
+        std::sort(n.begin(), n.end());
+        n.erase(std::unique(n.begin(), n.end()), n.end());
+    }
+    // tangential smoothing: move towards the neighbour mean, then back onto the surface
+    for (int it = 0; it < 200; ++it) {
+        std::vector<V3> nx = m.x;
+        for (size_t i = 0; i < m.x.size(); ++i) {
+            V3 c{0, 0, 0};
+            for (int j : nb[i]) addTo(c, m.x[static_cast<size_t>(j)]);
+            c = mul(1.0 / static_cast<Real>(nb[i].size()), c);
+            V3 p = add(m.x[i], mul(0.5, sub(c, m.x[i])));
+            S.project(p);
+            nx[i] = p;
+        }
+        m.x.swap(nx);
+    }
+    for (auto& v : m.x) v = add(v, center);
+    m.orientOutward();
+    return m;
+}
+
+Real TriMesh::minAngle() const {
+    Real amin = 180.0;
+    for (const auto& fc : f) {
+        const V3* p[3] = {&x[static_cast<size_t>(fc[0])], &x[static_cast<size_t>(fc[1])], &x[static_cast<size_t>(fc[2])]};
+        for (int i = 0; i < 3; ++i) {
+            const V3 a = sub(*p[(i + 1) % 3], *p[i]), b = sub(*p[(i + 2) % 3], *p[i]);
+            const Real c = dot(a, b) / (norm(a) * norm(b));
+            amin = std::min(amin, std::acos(std::max(-1.0, std::min(1.0, c))) * 180.0 / PI);
+        }
+    }
+    return amin;
+}
+
 Real TriMesh::volume() const {
     Real v = 0.0;
     for (const auto& fc : f)
@@ -216,6 +300,12 @@ Real Membrane3D::forces(std::vector<V3>& F) const {
             W = 0.5 * Gs * (I1 + 1.0 / J2 - 1.0);
             W1 = 0.5 * Gs;
             W2 = -0.5 * Gs / (J2 * J2);
+        } else if (p_.law == MembraneLaw3D::YEOH) {
+            const Real J = I1 + 1.0 / J2 - 1.0;
+            const Real dWdJ = 0.5 * Gs + 3.0 * p_.C * Gs * J * J;
+            W = 0.5 * Gs * J + p_.C * Gs * J * J * J;
+            W1 = dWdJ;
+            W2 = -dWdJ / (J2 * J2);
         } else {
             W = 0.25 * Gs * (I1 * I1 + 2.0 * I1 - 2.0 * I2 + p_.C * I2 * I2);
             W1 = 0.5 * Gs * (I1 + 1.0);
@@ -343,6 +433,66 @@ Real Membrane3D::taylorD(int i, int j, Real* angle) const {
     const Real L = std::sqrt(mean + dev), B = std::sqrt(std::max(0.0, mean - dev));   // common factor 5 / V cancels
     if (angle) *angle = 0.5 * std::atan2(2.0 * c, a - b);
     return (L - B) / (L + B);
+}
+
+int relaxStatic(Membrane3D& m, const std::vector<V3>& Fext, Real ftol, int maxit,
+                const std::vector<std::vector<int>>& rigid) {
+    auto& x = m.positions();
+    const size_t n = x.size();
+    if (Fext.size() != n) throw std::invalid_argument("relaxStatic: one external force per vertex");
+    std::vector<V3> F, v(n, V3{0, 0, 0});
+    // FIRE parameters (Bitzek et al., PRL 97, 170201, 2006); unit mass per vertex
+    Real dt = 0.02, alpha = 0.1, dtmax = 0.5;
+    const Real finc = 1.1, fdec = 0.5, alpha0 = 0.1, falpha = 0.99;
+    std::vector<V3> xsave = x;
+    int since_neg = 0;
+    // time step scaled to the stiffest term: a dimensionless start, adapted by FIRE
+    auto total = [&](std::vector<V3>& out) {
+        m.forces(out);
+        Real fmax = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            addTo(out[i], Fext[i]);
+        }
+        for (const auto& g : rigid) {
+            V3 mean{0, 0, 0};
+            for (int i : g) addTo(mean, out[static_cast<size_t>(i)]);
+            mean = mul(1.0 / static_cast<Real>(g.size()), mean);
+            for (int i : g) out[static_cast<size_t>(i)] = mean;
+        }
+        for (size_t i = 0; i < n; ++i) fmax = std::max(fmax, norm(out[i]));
+        return fmax;
+    };
+    Real fmax = total(F);
+    for (int it = 0; it < maxit; ++it) {
+        if (fmax < ftol) return it;
+        Real P = 0.0, vv = 0.0, ff = 0.0;
+        for (size_t i = 0; i < n; ++i) { P += dot(F[i], v[i]); vv += dot(v[i], v[i]); ff += dot(F[i], F[i]); }
+        if (P > 0.0) {
+            const Real s = std::sqrt(vv / ff);
+            for (size_t i = 0; i < n; ++i) v[i] = add(mul(1.0 - alpha, v[i]), mul(alpha * s, F[i]));
+            if (++since_neg > 5) { dt = std::min(dt * finc, dtmax); alpha *= falpha; }
+        } else {
+            since_neg = 0;
+            dt *= fdec;
+            alpha = alpha0;
+            for (auto& w : v) w = {0, 0, 0};
+        }
+        for (size_t i = 0; i < n; ++i) { addTo(v[i], F[i], dt); addTo(x[i], v[i], dt); }
+        const Real fprev = fmax;
+        fmax = total(F);
+        if (!(fmax < 1e3 * fprev + 1e-300)) {      // blew up (or NaN): step back with a smaller step
+            x = xsave;
+            for (auto& w : v) w = {0, 0, 0};
+            dtmax *= 0.5;
+            dt = 0.1 * dtmax;
+            alpha = alpha0;
+            fmax = total(F);
+            if (dtmax < 1e-8) return -1;
+            continue;
+        }
+        xsave = x;
+    }
+    return -1;
 }
 
 }  // namespace softflow::nd

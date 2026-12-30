@@ -7,7 +7,9 @@
 //   Krueger et al., The Lattice Boltzmann Method (Springer 2017), ch. 11
 #include "spheres.h"
 
+#include <algorithm>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 
 #ifdef _OPENMP
@@ -258,6 +260,7 @@ void SphereSuspension<L>::moveSpheres() {
 
 template <class L>
 void SphereSuspension<L>::step() {
+    if (steps_++ % visc_every_ == 0 && needViscosity()) updateViscosityField();   // inner fluid (stage 4)
     fluid_.collideAndStream();     // with last step's force field
     fluid_.clearForceField();
     fluid_.updateMacroscopic();    // velocity without the immersed-boundary force
@@ -279,10 +282,12 @@ void SphereSuspension<L>::spreadCapsuleForces() {
     if (capsules_.empty()) return;
     const size_t N = static_cast<size_t>(fluid_.grid().size());
     for (auto& t : tmp_) std::fill(t.begin(), t.end(), 0.0);
-    std::vector<V3> F;
+    std::vector<std::vector<V3>> Fall;
+    capsuleForces(Fall);
     Stencil st;
-    for (const auto& c : capsules_) {
-        c.forces(F);
+    for (size_t ci = 0; ci < capsules_.size(); ++ci) {
+        const auto& c = capsules_[ci];
+        const auto& F = Fall[ci];
         const auto& x = c.positions();
         for (size_t v = 0; v < x.size(); ++v) {
             stencil(x[v], st);
@@ -304,6 +309,123 @@ void SphereSuspension<L>::spreadCapsuleForces() {
             if (d == 0.0) continue;
             f[static_cast<size_t>(n)] += d;
             u[static_cast<size_t>(n)] += d / (2.0 * rho[static_cast<size_t>(n)]);
+        }
+    }
+}
+
+template <class L>
+bool SphereSuspension<L>::needViscosity() const {
+    for (const auto& c : capsules_)
+        if (c.params().viscosity_ratio != 1.0) return true;
+    return false;
+}
+
+template <class L>
+std::vector<Index> SphereSuspension<L>::insideNodes(int ci) const {
+    // Cast a ray along +z through every lattice column (x, y) under the
+    // capsule; a node is inside where an odd number of crossings lie below
+    // it. Columns are shifted by a tiny irrational offset so that no ray
+    // runs exactly through a vertex or an edge.
+    const auto& g = fluid_.grid();
+    const auto& x = capsules_[static_cast<size_t>(ci)].positions();
+    const auto& f = capsules_[static_cast<size_t>(ci)].faces();
+    const Real ex = 1.234567e-7, ey = 2.345678e-7;
+    std::map<std::pair<long long, long long>, std::vector<Real>> cols;
+    for (const auto& t : f) {
+        const V3& a = x[static_cast<size_t>(t[0])];
+        const V3& b = x[static_cast<size_t>(t[1])];
+        const V3& c = x[static_cast<size_t>(t[2])];
+        const Real xl = std::min({a[0], b[0], c[0]}), xh = std::max({a[0], b[0], c[0]});
+        const Real yl = std::min({a[1], b[1], c[1]}), yh = std::max({a[1], b[1], c[1]});
+        const Real det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+        if (std::abs(det) < 1e-300) continue;
+        for (long long i = static_cast<long long>(std::ceil(xl - ex)); i + ex <= xh; ++i)
+            for (long long j = static_cast<long long>(std::ceil(yl - ey)); j + ey <= yh; ++j) {
+                const Real px = i + ex, py = j + ey;
+                const Real l1 = ((b[0] - px) * (c[1] - py) - (c[0] - px) * (b[1] - py)) / det;
+                const Real l2 = ((c[0] - px) * (a[1] - py) - (a[0] - px) * (c[1] - py)) / det;
+                const Real l3 = 1.0 - l1 - l2;
+                if (l1 < 0.0 || l2 < 0.0 || l3 < 0.0) continue;
+                cols[{i, j}].push_back(l1 * a[2] + l2 * b[2] + l3 * c[2]);
+            }
+    }
+    std::vector<Index> out;
+    auto wrap = [](long long v, Index n) { const long long m = v % n; return static_cast<Index>(m < 0 ? m + n : m); };
+    for (auto& [ij, zs] : cols) {
+        std::sort(zs.begin(), zs.end());
+        for (size_t k = 0; k + 1 < zs.size(); k += 2)
+            for (long long z = static_cast<long long>(std::ceil(zs[k])); z <= zs[k + 1]; ++z) {
+                Index p[3] = {static_cast<Index>(ij.first), static_cast<Index>(ij.second), static_cast<Index>(z)};
+                bool ok = true;
+                for (int a = 0; a < 3; ++a) {
+                    if (periodic_[a]) p[a] = wrap(p[a], g.n[a]);
+                    else if (p[a] < 0 || p[a] >= g.n[a]) ok = false;
+                }
+                if (ok) out.push_back(g.index({{p[0], p[1], p[2]}}));
+            }
+    }
+    return out;
+}
+
+template <class L>
+void SphereSuspension<L>::updateViscosityField() {
+    std::vector<Real> m(static_cast<size_t>(fluid_.grid().size()), 1.0);
+    for (int i = 0; i < numCapsules(); ++i) {
+        const Real r = capsules_[static_cast<size_t>(i)].params().viscosity_ratio;
+        if (r == 1.0) continue;
+        for (Index n : insideNodes(i)) m[static_cast<size_t>(n)] = r;
+    }
+    fluid_.setViscosityField(std::move(m));
+}
+
+template <class L>
+void SphereSuspension<L>::capsuleForces(std::vector<std::vector<V3>>& F) {
+    const size_t nc = capsules_.size();
+    F.resize(nc);
+    for (size_t i = 0; i < nc; ++i) capsules_[i].forces(F[i]);
+    // buoyancy of heavy (or light) capsules, spread by area
+    if (p_.gravity[0] != 0.0 || p_.gravity[1] != 0.0 || p_.gravity[2] != 0.0)
+        for (size_t i = 0; i < nc; ++i) {
+            const Real drho = capsules_[i].params().density - fluid_.params().rho0;
+            if (drho == 0.0) continue;
+            const auto A = vertexAreas(capsules_[i].positions(), capsules_[i].faces());
+            Real At = 0.0;
+            for (Real a : A) At += a;
+            const Real W = drho * capsules_[i].volume();
+            for (size_t v = 0; v < A.size(); ++v)
+                for (int a = 0; a < 3; ++a) F[i][v][static_cast<size_t>(a)] += W * p_.gravity[static_cast<size_t>(a)] * A[v] / At;
+        }
+    contact_force_.assign(nc, V3{0, 0, 0});
+    if (!contact_.enabled) return;
+    const auto& g = fluid_.grid();
+    std::vector<V3> cen(nc);
+    for (size_t i = 0; i < nc; ++i) cen[i] = capsules_[i].centroid();
+    for (size_t i = 0; i < nc && contact_.pairs; ++i)
+        for (size_t j = i + 1; j < nc; ++j) {
+            V3 shift{0, 0, 0};   // nearest periodic image of j
+            for (int a = 0; a < 3; ++a)
+                if (periodic_[a] && g.n[a] > 1) {
+                    const Real Lx = static_cast<Real>(g.n[a]);
+                    shift[static_cast<size_t>(a)] = Lx * std::round((cen[i][static_cast<size_t>(a)] - cen[j][static_cast<size_t>(a)]) / Lx);
+                }
+            const V3 f = membraneContact(capsules_[i], capsules_[j], shift, contact_, F[i], F[j]);
+            for (int a = 0; a < 3; ++a) {
+                contact_force_[i][static_cast<size_t>(a)] += f[static_cast<size_t>(a)];
+                contact_force_[j][static_cast<size_t>(a)] -= f[static_cast<size_t>(a)];
+            }
+        }
+    if (contact_.walls) {
+        if (!walls_) {
+            std::array<bool, 6> w{};
+            const auto& faces = fluid_.params().faces;
+            for (int k = 0; k < 6; ++k) w[static_cast<size_t>(k)] = faces[static_cast<size_t>(k)] == LBFace::WALL;
+            walls_ = std::make_unique<WallDistance>(
+                std::array<Index, 3>{g.n[0], g.n[1], g.n[2]}, w,
+                [this](Index x, Index y, Index z) { return fluid_.isSolid(x, y, z); });
+        }
+        for (size_t i = 0; i < nc; ++i) {
+            const V3 f = wallContact(capsules_[i], *walls_, contact_, F[i]);
+            for (int a = 0; a < 3; ++a) contact_force_[i][static_cast<size_t>(a)] += f[static_cast<size_t>(a)];
         }
     }
 }

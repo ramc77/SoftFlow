@@ -47,21 +47,37 @@ struct TriMesh {
     static TriMesh ellipsoid(int level, const V3& semi_axes, const V3& center = {0.0, 0.0, 0.0});
     /// Closed triangle mesh from an OBJ file (v and f lines; polygons are fanned).
     static TriMesh readObj(const std::string& path);
+    /// Biconcave red cell at rest (Evans & Skalak 1980 fit, as in Li et al.
+    /// 2005): x, y = R (u, v), z = +-R sqrt(1 - rho^2)(c0 + c1 rho^2 + c2 rho^4),
+    /// with (u, v, w) the unit icosphere and rho^2 = u^2 + v^2; R is the cell's
+    /// radius (3.91 um for a human red cell), its axis along z. The rim, where
+    /// the map packs vertices, is then smoothed tangentially so the triangles
+    /// keep a good shape.
+    static TriMesh redCell(int level, Real radius, const V3& center = {0.0, 0.0, 0.0},
+                           Real c0 = 0.1035805, Real c1 = 1.001279, Real c2 = -0.561381);
+    /// Smallest interior angle over all triangles (degrees): a mesh-quality check.
+    Real minAngle() const;
     /// Flip faces so that the enclosed volume is positive (outward normals).
     void orientOutward();
     Real volume() const;
     Real area() const;
 };
 
-enum class MembraneLaw3D : int { NEO_HOOKEAN = 0, SKALAK = 1 };
+// NEO_HOOKEAN: W = (Gs/2)(I1 + 1/(I2+1) - 1); SKALAK: W = (Gs/4)(I1^2 + 2 I1 - 2 I2 + C I2^2);
+// YEOH (Mills et al. 2004): W = (Gs/2) J + C Gs J^3 with J = I1 + 1/(I2+1) - 1, the
+// neo-Hookean term plus a cubic stiffening (Mills: C = 1/30).
+enum class MembraneLaw3D : int { NEO_HOOKEAN = 0, SKALAK = 1, YEOH = 2 };
 
 struct MembraneParams3D {
     MembraneLaw3D law = MembraneLaw3D::NEO_HOOKEAN;
     Real Gs = 0.01;          // surface shear modulus
-    Real C = 1.0;            // Skalak area-dilation parameter
+    Real C = 1.0;            // Skalak area-dilation parameter; Yeoh: C3 / Gs
     Real kb = 0.0;           // dihedral bending constant (kappa = sqrt(3)/2 kb)
     Real kA = 0.0;           // global area penalty
     Real kV = 0.0;           // global volume penalty
+    // Used by the suspension, not by the membrane itself (stage 4):
+    Real viscosity_ratio = 1.0;   // inner / outer fluid viscosity
+    Real density = 1.0;           // capsule density (fluid rho0 = 1): buoyancy (rho_c - rho0) V g
 };
 
 class Membrane3D {
@@ -109,5 +125,14 @@ private:
 /// zero when flat, positive when the surface bends away from the normals (a
 /// convex body has positive angles); with its gradient if g is not null.
 Real dihedral(const V3& a, const V3& b, const V3& c, const V3& d, std::array<V3, 4>* g = nullptr);
+
+/// Static equilibrium of a membrane under fixed external vertex forces:
+/// minimises E_membrane - sum F_ext . x with FIRE (Bitzek et al. 2006) until the
+/// largest residual force is below ftol. Returns the number of iterations, or
+/// -1 if maxit was reached. For stretching tests (optical tweezers) with no fluid.
+/// Vertices in one of the rigid groups move together (a bead glued to the
+/// membrane): each gets the group's mean force.
+int relaxStatic(Membrane3D& m, const std::vector<V3>& Fext, Real ftol, int maxit = 200000,
+                const std::vector<std::vector<int>>& rigid = {});
 
 }  // namespace softflow::nd

@@ -87,6 +87,12 @@ public:
     void useForceField(bool on);
     bool hasForceField() const { return !force_[0].empty(); }
     void clearForceField();
+    /// Per-node viscosity multiplier (stage 4: the inner fluid of capsules):
+    /// tau_local = 1/2 + (tau - 1/2) m(n). Empty (the default): no multiplier,
+    /// the same bits as before.
+    void setViscosityField(std::vector<Real> m);
+    void clearViscosityField() { visc_.clear(); }
+    const std::vector<Real>& viscosityField() const { return visc_; }
     std::vector<Real>& forceField(int axis) { return force_[axis]; }
     const std::vector<Real>& forceField(int axis) const { return force_[axis]; }
     /// Velocity field, writable: an immersed-boundary step corrects it by f / (2 rho).
@@ -134,6 +140,7 @@ private:
     std::vector<Real> rho_;
     std::array<std::vector<Real>, 3> u_;
     std::vector<Real> tau_;        // local tau (non-Newtonian only)
+    std::vector<Real> visc_;       // viscosity multiplier per node (empty: none)
     std::vector<Real> shear_;
     std::vector<std::uint8_t> solid_;
     std::array<std::vector<Real>, 3> inlet_profile_;
