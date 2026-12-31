@@ -425,11 +425,14 @@ void MPIFluid<L>::readOwnSlab(const std::string& path) {
         count(Ng, "velocity");
         streamIn(r, f.u_[a].data() + off, mine, before, after);
     }
-    if (const auto n = static_cast<std::int64_t>(r.pod<std::uint64_t>())) {
-        r.expectSize(n, Ng, "local relaxation times");
-        // as in one process: a saved tau field is kept only if this setup has one
-        if (f.tau_.empty()) r.skip(static_cast<size_t>(Ng) * sizeof(Real));
-        else streamIn(r, f.tau_.data() + off, mine, before, after);
+    {
+        // As in one process, the saved field has to match this setup: a file
+        // from a Newtonian run cannot restart a non-Newtonian one, nor the
+        // other way round. Letting either through would carry the run on with
+        // rheology other than the one it was saved with.
+        const auto n = static_cast<std::int64_t>(r.pod<std::uint64_t>());
+        r.expectSize(n, f.tau_.empty() ? 0 : Ng, "local relaxation times");
+        if (n) streamIn(r, f.tau_.data() + off, mine, before, after);
     }
     count(Ng, "shear rate");
     streamIn(r, f.shear_.data() + off, mine, before, after);

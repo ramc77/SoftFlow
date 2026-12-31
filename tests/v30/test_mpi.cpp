@@ -218,6 +218,41 @@ TEST_CASE("MPI checkpoint load fails on every rank at once") {
     if (a.rank() == 0) std::remove("test_v30_mpi_mask.sfck");
 }
 
+TEST_CASE("MPI checkpoint load rejects a rheology that does not match") {
+    // The saved relaxation-time field is what says whether a run was
+    // Newtonian: it is there for a non-Newtonian run and absent otherwise. On
+    // one process load() demands the saved count equal tau_.size(), so neither
+    // direction restarts. The MPI path has to agree, or a restart carries on
+    // with rheology other than the one it was saved with and quietly reports
+    // results for a fluid nobody asked for.
+    LBFluidParams newt = box(10, 8, 9, LBCollision::BGK);
+    newt.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL,
+                  LBFace::WALL,     LBFace::WALL,     LBFace::WALL};
+    LBFluidParams shear = newt;
+    shear.rheology = LBRheology::POWER_LAW;
+
+    SUBCASE("a Newtonian file does not restart a non-Newtonian run") {
+        MPIFluid<D3Q19Lattice> a(newt);
+        a.initialize({0.01, 0.0, 0.0});
+        a.step();
+        a.saveCheckpoint("test_v30_mpi_newt.sfck");
+        MPIFluid<D3Q19Lattice> b(shear);
+        b.initialize();
+        CHECK_THROWS(b.loadCheckpoint("test_v30_mpi_newt.sfck"));
+        if (a.rank() == 0) std::remove("test_v30_mpi_newt.sfck");
+    }
+    SUBCASE("and a non-Newtonian file does not restart a Newtonian run") {
+        MPIFluid<D3Q19Lattice> a(shear);
+        a.initialize({0.01, 0.0, 0.0});
+        a.step();
+        a.saveCheckpoint("test_v30_mpi_shear.sfck");
+        MPIFluid<D3Q19Lattice> b(newt);
+        b.initialize();
+        CHECK_THROWS(b.loadCheckpoint("test_v30_mpi_shear.sfck"));
+        if (a.rank() == 0) std::remove("test_v30_mpi_shear.sfck");
+    }
+}
+
 TEST_CASE("MPI particles: all on every rank, the same bits as one process") {
     LBFluidParams p = box(16, 12, 13, LBCollision::TRT);
     p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::WALL, LBFace::WALL};
