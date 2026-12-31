@@ -481,6 +481,15 @@ template <class L>
 void SphereSuspension<L>::endStep() {
     ++steps_;
     if (fluid_on_ && coupling_ == 0) {
+        // A new body's inner fluid momentum is taken before this step's forcing
+        // accelerates that fluid, so the change is credited to the body and the
+        // total momentum (fluid + bodies - inner fluid) is conserved from the
+        // first step on (a sphere started faster than the fluid around it).
+        for (auto& sp : spheres_)
+            if (!sp.inner_known) {
+                innerMomentum(sp, sp.inner_momentum, sp.inner_angular);
+                sp.inner_known = true;
+            }
         spreadCapsuleForces();         // membrane forces into the field; velocity corrected
         forcing();                     // sphere forcing on top; velocity corrected to match
         moveCapsules();                // vertices move with the corrected velocity
@@ -935,7 +944,8 @@ WallDistance& SphereSuspension<L>::walls() {
         for (int k = 0; k < 6; ++k) wv[static_cast<size_t>(k)] = fluid_.params().wall_velocity[static_cast<size_t>(k)];
         walls_ = std::make_unique<WallDistance>(
             std::array<Index, 3>{g.n[0], g.n[1], g.n[2]}, w,
-            [this](Index x, Index y, Index z) { return fluid_.isSolid(x, y, z); }, wv);
+            [this](Index x, Index y, Index z) { return fluid_.isSolid(x, y, z); }, wv,
+            std::array<bool, 3>{periodic_[0], periodic_[1], periodic_[2]});
     }
     return *walls_;
 }

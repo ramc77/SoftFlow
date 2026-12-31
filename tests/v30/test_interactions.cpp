@@ -571,3 +571,20 @@ TEST_CASE("Rigid sphere contact: the pressure law integrated over the sphere agr
     CHECK(f1[0] < 0.0);
     CHECK(-f1[0] <= 0.3 * f1[1] * (1 + 1e-12));
 }
+
+TEST_CASE("Wall distance to solid nodes wraps across periodic axes") {
+    // A post near x = 0 in a box periodic in x: a point just across the seam
+    // sees it, and unwrapped positions (capsule vertices a period on) see the
+    // same distances as inside the box.
+    const std::array<Index, 3> n{40, 20, 20};
+    const std::array<bool, 6> walls{false, false, true, true, false, false};
+    auto post = [](Index x, Index y, Index) { return x <= 1 && y >= 8 && y <= 11; };
+    WallDistance w(n, walls, post, {}, {true, false, false});
+    V3 away;
+    CHECK(w.distance({38.5, 9.5, 10.0}, away) == doctest::Approx(1.0).epsilon(1e-12));   // across the seam
+    CHECK(away[0] < 0.0);                                                                // pushed away from the post
+    const Real d0 = w.distance({5.0, 9.5, 10.0}, away);
+    CHECK(d0 == doctest::Approx(3.5).epsilon(1e-12));
+    CHECK(w.distance({45.0, 9.5, 10.0}, away) == doctest::Approx(d0).epsilon(1e-12));    // one period on
+    CHECK(w.distance({-35.0, 9.5, 10.0}, away) == doctest::Approx(d0).epsilon(1e-12));   // one period back
+}

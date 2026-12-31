@@ -13,6 +13,7 @@
 #include "nd/checkpoint_io.h"
 #include "nd/fluid_mpi.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -66,12 +67,20 @@ void same(const char* name, const LBFluidParams& p, int steps, bool solids, bool
     for (int s = 0; s < steps; ++s) { one.step(); many.step(); }
     const auto f = many.distributions();
     size_t diff = 0;
-    for (size_t i = 0; i < f.size(); ++i) diff += !(f[i] == one.distributions()[i]);
+    // The same bits in the strict build (SOFTFLOW_STRICT_FP=ON, as in CI). With
+    // -ffast-math the slabs take other code paths near their borders (the
+    // 8-node SIMD block or the single node), which round differently, so the
+    // default build is checked to 1e-12 instead.
+    const bool fast = builtWithFastMath();
+    auto ne = [fast](Real a, Real b) {
+        return fast ? !(std::abs(a - b) <= 1e-12 * std::max<Real>(1.0, std::abs(a))) : !(a == b);
+    };
+    for (size_t i = 0; i < f.size(); ++i) diff += ne(f[i], one.distributions()[i]);
     const auto u = many.velocity(0), r = many.density(), g = many.shearRate(), t = many.relaxationTime();
     const auto t1 = one.relaxationTime();
     for (size_t i = 0; i < u.size(); ++i)
-        diff += !(u[i] == one.velocity(0)[i]) + !(r[i] == one.density()[i]) + !(g[i] == one.shearRate()[i]) +
-                !(t[i] == t1[i]);
+        diff += ne(u[i], one.velocity(0)[i]) + ne(r[i], one.density()[i]) + ne(g[i], one.shearRate()[i]) +
+                ne(t[i], t1[i]);
     if (many.rank() == 0)
         std::printf("%d rank(s) = one process, %s: %zu values differ; mass %.15f vs %.15f\n", many.size(), name,
                     diff, many.totalMass(), one.totalMass());

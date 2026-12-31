@@ -468,7 +468,8 @@ TEST_CASE("A one-node D3Q19 slab gives the same 2D flow as D2Q9") {
             // zz part is zero on D2Q9 but not on the slab, so the two agree
             // to the size of that compressibility term only.
             CHECK(worst / umax < (rh == LBRheology::NEWTONIAN ? 1e-11 : 1e-3));
-            CHECK(wz == 0.0);
+            // exactly zero in the strict build; -ffast-math may leave round-off
+            CHECK(wz <= (builtWithFastMath() ? 1e-15 : 0.0));
         }
     }
 }

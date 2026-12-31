@@ -148,13 +148,17 @@ V3 membraneContact(const Membrane3D& A, const Membrane3D& B, const V3& shift, co
                    ContactHistory3D* hB = nullptr);
 
 /// Distance to the nearest wall: box faces that are walls and solid nodes.
+/// On a periodic axis the distance to solid nodes wraps across the box (a
+/// post near one face is seen from the other side), and query points may
+/// lie outside the box (unwrapped capsule vertices): they are wrapped first.
 class WallDistance {
 public:
     /// n: lattice size; wall[2a], wall[2a+1]: faces - and + of axis a are walls;
     /// solid(x, y, z) tells solid nodes.
     WallDistance(const std::array<Index, 3>& n, const std::array<bool, 6>& wall,
                  const std::function<bool(Index, Index, Index)>& solid,
-                 const std::array<V3, 6>& wall_velocity = {});
+                 const std::array<V3, 6>& wall_velocity = {},
+                 const std::array<bool, 3>& periodic = {});
     /// Distance from x to the nearest wall and the unit direction away from it;
     /// with the wall's velocity there if vel is not null (solid nodes: at rest).
     Real distance(const V3& x, V3& away, V3* vel = nullptr) const;
@@ -164,6 +168,7 @@ private:
     std::array<Index, 3> n_;
     std::array<bool, 6> wall_;
     std::array<V3, 6> wv_;
+    std::array<bool, 3> per_;   // periodic axes: the solid distance wraps across them
     std::vector<Real> d_;   // distance to the nearest solid surface at nodes (empty: no solid nodes)
     Real nodeDistance(Index x, Index y, Index z) const;
 };

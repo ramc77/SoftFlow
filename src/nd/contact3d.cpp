@@ -358,8 +358,8 @@ V3 membraneContact(const Membrane3D& A, const Membrane3D& B, const V3& shift, co
 
 WallDistance::WallDistance(const std::array<Index, 3>& n, const std::array<bool, 6>& wall,
                            const std::function<bool(Index, Index, Index)>& solid,
-                           const std::array<V3, 6>& wall_velocity)
-    : n_(n), wall_(wall), wv_(wall_velocity) {
+                           const std::array<V3, 6>& wall_velocity, const std::array<bool, 3>& periodic)
+    : n_(n), wall_(wall), wv_(wall_velocity), per_(periodic) {
     const size_t N = static_cast<size_t>(n[0] * n[1] * n[2]);
     const Real INF = std::numeric_limits<Real>::infinity();
     std::vector<Real> g(N, INF);
@@ -375,10 +375,13 @@ WallDistance::WallDistance(const std::array<Index, 3>& n, const std::array<bool,
     std::vector<int> v(static_cast<size_t>(nmax));
     for (int a = 0; a < 3; ++a) {
         const Index la = n[a];
-        f.assign(static_cast<size_t>(la), 0.0);
-        d.assign(static_cast<size_t>(la), 0.0);
-        v.assign(static_cast<size_t>(la), 0);
-        zz.assign(static_cast<size_t>(la) + 1, 0.0);
+        // a periodic axis: the line three times over, the middle copy kept
+        const Index rep = per_[static_cast<size_t>(a)] && la > 1 ? 3 : 1;
+        const Index lt = rep * la;
+        f.assign(static_cast<size_t>(lt), 0.0);
+        d.assign(static_cast<size_t>(lt), 0.0);
+        v.assign(static_cast<size_t>(lt), 0);
+        zz.assign(static_cast<size_t>(lt) + 1, 0.0);
         const Index b = (a + 1) % 3, c = (a + 2) % 3;
         for (Index ic = 0; ic < n[c]; ++ic)
             for (Index ib = 0; ib < n[b]; ++ib) {
@@ -387,9 +390,10 @@ WallDistance::WallDistance(const std::array<Index, 3>& n, const std::array<bool,
                     p[a] = ia; p[b] = ib; p[c] = ic;
                     return static_cast<size_t>(p[0] + n[0] * (p[1] + n[1] * p[2]));
                 };
-                for (Index ia = 0; ia < la; ++ia) f[static_cast<size_t>(ia)] = g[idx(ia)];
+                for (Index ia = 0; ia < lt; ++ia) f[static_cast<size_t>(ia)] = g[idx(ia % la)];
                 edt1d(f, d, v, zz);
-                for (Index ia = 0; ia < la; ++ia) g[idx(ia)] = d[static_cast<size_t>(ia)];
+                const Index off = rep == 3 ? la : 0;
+                for (Index ia = 0; ia < la; ++ia) g[idx(ia)] = d[static_cast<size_t>(ia + off)];
             }
     }
     d_.resize(N);
@@ -397,10 +401,11 @@ WallDistance::WallDistance(const std::array<Index, 3>& n, const std::array<bool,
 }
 
 Real WallDistance::nodeDistance(Index x, Index y, Index z) const {
-    x = std::min(std::max<Index>(x, 0), n_[0] - 1);
-    y = std::min(std::max<Index>(y, 0), n_[1] - 1);
-    z = std::min(std::max<Index>(z, 0), n_[2] - 1);
-    return d_[static_cast<size_t>(x + n_[0] * (y + n_[1] * z))];
+    Index p[3] = {x, y, z};
+    for (int a = 0; a < 3; ++a)
+        p[a] = per_[static_cast<size_t>(a)] ? ((p[a] % n_[a]) + n_[a]) % n_[a]
+                                            : std::min(std::max<Index>(p[a], 0), n_[a] - 1);
+    return d_[static_cast<size_t>(p[0] + n_[0] * (p[1] + n_[1] * p[2]))];
 }
 
 Real WallDistance::distance(const V3& x, V3& away, V3* vel) const {
@@ -428,6 +433,13 @@ Real WallDistance::distance(const V3& x, V3& away, V3* vel) const {
         Index i0[3];
         Real t[3];
         for (int a = 0; a < 3; ++a) {
+            if (per_[static_cast<size_t>(a)] && n_[a] > 1) {   // wrap; the cell may straddle the seam
+                const Real L = static_cast<Real>(n_[a]);
+                const Real s = std::fmod(std::fmod(x[static_cast<size_t>(a)], L) + L, L);
+                i0[a] = static_cast<Index>(std::floor(s));
+                t[a] = s - static_cast<Real>(i0[a]);
+                continue;
+            }
             const Real s = std::min(std::max(x[static_cast<size_t>(a)], 0.0), static_cast<Real>(n_[a] - 1));
             i0[a] = std::min(static_cast<Index>(std::floor(s)), std::max<Index>(n_[a] - 2, 0));
             t[a] = n_[a] > 1 ? s - static_cast<Real>(i0[a]) : 0.0;

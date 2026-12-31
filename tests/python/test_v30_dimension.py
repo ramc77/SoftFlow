@@ -19,7 +19,10 @@ if not hasattr(sc, "LBFluid_D3Q19"):
     pytest.skip("softflow_core built before v3.0 stage 1", allow_module_level=True)
 
 import pysoftflow as sf  # noqa: E402
-from pysoftflow import SoftFlowSimulation, Simulation, NotAvailableIn3D  # noqa: E402
+from pysoftflow import SoftFlowSimulation, Simulation, NotAvailableIn3D, build_info  # noqa: E402
+
+# exactly zero in the strict build; -ffast-math (the default local build) may leave round-off
+ZERO = 1e-15 if build_info().get("fast_math") else 0.0
 from pysoftflow._lbfluid import LBFluid  # noqa: E402
 
 
@@ -84,7 +87,7 @@ def test_d2q9_on_the_shared_code_equals_a_d3q19_slab():
         return f.velocity()
     a, b = run("D2Q9", 1), run("D3Q19", 1)
     assert np.max(np.abs(a[:2] - b[:2])) / np.abs(a[0]).max() < 1e-11
-    assert np.all(b[2] == 0.0)
+    assert np.all(np.abs(b[2]) <= ZERO)
 
 
 def test_shared_commands_in_3d_duct_with_obstacles(tmp_path):

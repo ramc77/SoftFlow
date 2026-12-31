@@ -290,3 +290,35 @@ TEST_CASE("Spheres: same bits for any OpenMP thread count; invalid setups refuse
     s.radius = 0.7;
     CHECK_THROWS(sus.addSphere(s));
 }
+
+TEST_CASE("A sphere started faster than the fluid keeps the total momentum from the first step") {
+    // Fluid at rest, a free sphere given a velocity: the momentum of the fluid,
+    // plus the sphere's, minus that of the fluid inside it (which the rigid-body
+    // approximation counts with the sphere) stays at the sphere's initial value.
+    LBFluidParams p = periodicBox(32, 0.8);
+    LBFluid<D3Q19Lattice> f(p);
+    f.initialize();
+    SphereSuspension<D3Q19Lattice> sus(f, SphereParams{});
+    RigidSphere s;
+    s.center = {15.5, 15.5, 15.5};
+    s.radius = 5.0;
+    s.density = 2.0;
+    s.velocity = {0.01, 0.0, 0.0};
+    sus.addSphere(s);
+    const Real Vp = 4.0 / 3.0 * PI * 125.0;
+    const Real P0 = s.density * Vp * s.velocity[0];
+    auto total = [&]() {
+        Real P = 0.0;
+        for (Index n = 0; n < f.grid().size(); ++n)
+            P += f.density()[static_cast<size_t>(n)] * f.velocity(0)[static_cast<size_t>(n)];
+        const auto& sp = sus.sphere(0);
+        return P + sp.density * Vp * sp.velocity[0] - p.rho0 * sp.inner_momentum[0];
+    };
+    sus.run(1);
+    const Real P1 = total();
+    sus.run(300);
+    const Real P2 = total();
+    std::printf("momentum: start %.12f, after 1 step %.12f, after 301 %.12f\n", P0, P1, P2);
+    CHECK(std::abs(P1 / P0 - 1.0) < 1e-10);
+    CHECK(std::abs(P2 / P0 - 1.0) < 1e-10);
+}
