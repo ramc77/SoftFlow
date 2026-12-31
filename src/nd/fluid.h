@@ -138,6 +138,25 @@ public:
     virtual void collideStream(const LBKernelParams& p) = 0;
     virtual void openPlanes(const LBKernelParams& p) = 0;
     virtual void macroscopic(const LBKernelParams& p) = 0;
+    // Immersed-boundary coupling (particles on the GPU): only the nodes that
+    // markers touch cross between host and device.
+    /// Zero the force field on the device.
+    virtual void clearForce() = 0;
+    /// rho, ux, uy, uz at nodes[0..n) into out (4 per node).
+    virtual void gather(const Index* nodes, size_t n, Real* out) = 0;
+    /// For each axis a of each node i: d = add[3i+a]; when d != 0, F_a += d and
+    /// u_a += d / (2 rho), the classic immersed-boundary update.
+    virtual void addForce(const Index* nodes, size_t n, const Real* add) = 0;
+    // Marker sets on the device (set 0 and 1): the 4-point stencils of m
+    // markers at X (3 per marker), built as the classic stencil() builds them.
+    virtual void ibMarkers(int set, const Real* X, size_t m, const Index n[3], const int per[3]) = 0;
+    /// Interpolated velocity at the markers: out 3 per marker, or with rho,
+    /// 4 per marker (rho first).
+    virtual void ibInterpolate(int set, bool rho, Real* out) = 0;
+    /// Spread (val[3i+a] w_c) scale[i] of every marker i and stencil node c,
+    /// summed per node in marker and stencil order, into the force field, and
+    /// correct the velocity there by the sum / (2 rho), skipping zeros.
+    virtual void ibSpread(int set, const Real* val, const Real* scale) = 0;
     virtual std::string name() const = 0;
 };
 
@@ -209,10 +228,23 @@ public:
     /// tau_local = 1/2 + (tau - 1/2) m(n). Empty (the default): no multiplier,
     /// the same bits as before.
     void setViscosityField(std::vector<Real> m);
-    void clearViscosityField() { hostWrite(); visc_.clear(); }
+    void clearViscosityField() { dev_ok_ &= ~LBDevice::SETUP; visc_.clear(); }
     const std::vector<Real>& viscosityField() const { return visc_; }
-    std::vector<Real>& forceField(int axis) { dev_ok_ &= ~LBDevice::FORCE; return force_[axis]; }
-    const std::vector<Real>& forceField(int axis) const { return force_[axis]; }
+    std::vector<Real>& forceField(int axis) { syncHost(LBDevice::FORCE); dev_ok_ &= ~LBDevice::FORCE; return force_[axis]; }
+    const std::vector<Real>& forceField(int axis) const { syncHost(LBDevice::FORCE); return force_[axis]; }
+    /// On a Kokkos device (setDevice)? Then a coupled solver can move only the
+    /// nodes it needs with the two calls below instead of whole fields.
+    bool onDevice() const { return dev_ != nullptr; }
+    /// Device runs: rho, ux, uy, uz at the given nodes into out (4 per node).
+    void gatherNodes(const std::vector<Index>& nodes, std::vector<Real>& out);
+    /// Device runs: add[3i+a] to the force field of axis a at nodes[i] and
+    /// correct the velocity there by add / (2 rho), skipping zeros (the
+    /// immersed-boundary update the classic code does on the host).
+    void addForceAtNodes(const std::vector<Index>& nodes, const std::vector<Real>& add);
+    /// Device runs: immersed-boundary marker sets (particles on the GPU). See LBDevice.
+    void ibMarkers(int set, const std::vector<Real>& X, const bool periodic[3]);
+    void ibInterpolate(int set, bool rho, std::vector<Real>& out);
+    void ibSpread(int set, const std::vector<Real>& val, const std::vector<Real>& scale);
     /// Velocity field, writable: an immersed-boundary step corrects it by f / (2 rho).
     std::vector<Real>& velocityRW(int axis) { syncHost(LBDevice::MACRO); dev_ok_ &= ~LBDevice::MACRO; return u_[axis]; }
     bool solidAt(Index n) const { return solid_[n] != 0; }

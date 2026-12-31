@@ -1,5 +1,25 @@
 # Changelog
 
+## v3.0 stage 6 (unreleased): particles on the GPU
+
+**No result changes**: `"openmp"` and `"serial"` runs are unchanged bit for
+bit; `"kokkos"` still gives the same bits as `"openmp"`.
+
+### Added
+- With `backend("gpu")` or `"kokkos"`, the immersed-boundary coupling of
+  rigid spheres and ellipsoids, capsules and red cells runs as Kokkos
+  kernels: marker stencils, velocity interpolation and force spreading, with
+  each node's sum in the CPU code's order. Only per-marker values cross
+  between host and device each step, not the whole velocity and force
+  fields. Membrane forces, rigid-body motion, contact, lubrication and
+  adhesion stay on the CPU.
+- A capsule's inner-fluid viscosity field no longer sends the whole fluid
+  state to the device again when it changes, only the setup.
+- Checked: `tests/v30/test_kokkos.cpp` (sphere, ellipsoid and capsule,
+  two-way and one-way coupling: 0 of 38,142 values differ) and
+  `tests/python/test_v30_backends.py`. The CUDA 12.0 build compiles; not
+  run on a GPU. See docs/3d/backends.md.
+
 ## v3.0 review fixes (unreleased)
 
 ### Changed

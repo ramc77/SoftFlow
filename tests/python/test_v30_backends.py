@@ -4,6 +4,8 @@ backend("kokkos") runs the 3D fluid step on the Kokkos kernels that a GPU
 build runs on the GPU, here on the CPU cores. In a strict IEEE build they
 give the same bits as backend("openmp"), with rigid particles, capsules,
 adhesion, scalars and checkpoints; with -ffast-math the same to rounding.
+The particles' stencils, interpolation and force spreading run as Kokkos
+kernels too (particles on the GPU).
 2D runs, Shan-Chen and the free surface stay on the CPU backends: they
 refuse "gpu" and "kokkos", or take the fallback with a warning. The tests
 need a build with -DSOFTFLOW_ENABLE_KOKKOS=ON and are skipped otherwise.
@@ -83,6 +85,33 @@ def test_kokkos_suspension_matches_openmp():
     b.run(60)
     for x, y in zip(state(a), state(b)):
         assert same(x, y)
+
+
+def crowd(backend):
+    # rigid ellipsoid, capsules with an inner fluid 3x as viscous, a red cell,
+    # periodic in x with a capsule across the border, TRT on D3Q27
+    s = SoftFlowSimulation().domain(32, 20, 18, dim=3, lattice="D3Q27").backend(backend)
+    s.boundary(x="periodic", y="wall", z="wall").fluid(tau=0.9).body_force(4e-6, 0, 0)
+    s.particle_type("rod", is_rigid=True, shape="ellipsoid", aspect_ratio=2.0, density=1.1)
+    s.particle_type("cell", model="neo_hookean", G_s=0.02, viscosity_ratio=3.0)
+    s.particle("rod", center=(8, 9, 9), radius=3)
+    s.particle("cell", center=(29.5, 10, 8), radius=3.5)
+    s.particle("cell", center=(18, 11, 10), radius=3.0)
+    s.interaction("particle-particle", epsilon=1e-4, sigma=1.0, r_cut=1.5)
+    s.seed(3)
+    return s
+
+
+@kokkos
+def test_kokkos_particles_on_the_device_match_openmp():
+    """Stencils, interpolation and spreading as Kokkos kernels (particles on the GPU)."""
+    a, b = crowd("openmp"), crowd("kokkos")
+    a.run(50)
+    b.run(50)
+    for s_ in (a, b):
+        assert len(s_.particle_positions()) == 3
+    for get in ("fluid_velocity", "fluid_density", "particle_positions", "particle_velocities"):
+        assert same(getattr(a, get)(), getattr(b, get)())
 
 
 @kokkos

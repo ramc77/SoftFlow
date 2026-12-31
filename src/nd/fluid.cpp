@@ -581,7 +581,9 @@ Real LBFluid<L>::tauFromShear(Real g) const {
 
 template <class L>
 void LBFluid<L>::setViscosityField(std::vector<Real> m) {
-    hostWrite();
+    // The device never writes the field: on a device only the setup group goes
+    // up again (not the whole state), so a capsule's inner fluid can follow it every step.
+    dev_ok_ &= ~LBDevice::SETUP;
     if (m.size() != static_cast<size_t>(N_)) throw std::invalid_argument("setViscosityField: one value per node");
     for (Real v : m)
         if (!(v > 0.0)) throw std::invalid_argument("setViscosityField: multipliers must be > 0");
@@ -1103,8 +1105,53 @@ void LBFluid<L>::useForceField(bool on) {
 
 template <class L>
 void LBFluid<L>::clearForceField() {
+    if (dev_ && !force_[0].empty()) {   // zero it where it lives; the host copy is refreshed when read
+        devPrepare();
+        dev_->clearForce();
+        host_stale_ |= LBDevice::FORCE;
+        return;
+    }
     dev_ok_ &= ~LBDevice::FORCE;
     for (auto& v : force_) std::fill(v.begin(), v.end(), 0.0);
+}
+
+template <class L>
+void LBFluid<L>::gatherNodes(const std::vector<Index>& nodes, std::vector<Real>& out) {
+    if (!dev_) throw std::logic_error("LBFluid::gatherNodes: the fluid is not on a device");
+    devPrepare();
+    out.resize(4 * nodes.size());
+    if (!nodes.empty()) dev_->gather(nodes.data(), nodes.size(), out.data());
+}
+
+template <class L>
+void LBFluid<L>::ibMarkers(int set, const std::vector<Real>& X, const bool periodic[3]) {
+    if (!dev_) throw std::logic_error("LBFluid::ibMarkers: the fluid is not on a device");
+    devPrepare();
+    const int per[3] = {periodic[0] ? 1 : 0, periodic[1] ? 1 : 0, periodic[2] ? 1 : 0};
+    dev_->ibMarkers(set, X.data(), X.size() / 3, grid_.n.data(), per);
+}
+
+template <class L>
+void LBFluid<L>::ibInterpolate(int set, bool rho, std::vector<Real>& out) {
+    devPrepare();
+    dev_->ibInterpolate(set, rho, out.data());
+}
+
+template <class L>
+void LBFluid<L>::ibSpread(int set, const std::vector<Real>& val, const std::vector<Real>& scale) {
+    devPrepare();
+    dev_->ibSpread(set, val.data(), scale.data());
+    host_stale_ |= LBDevice::FORCE | LBDevice::MACRO;
+}
+
+template <class L>
+void LBFluid<L>::addForceAtNodes(const std::vector<Index>& nodes, const std::vector<Real>& add) {
+    if (!dev_) throw std::logic_error("LBFluid::addForceAtNodes: the fluid is not on a device");
+    if (force_[0].empty()) throw std::logic_error("LBFluid::addForceAtNodes: no force field (useForceField)");
+    if (add.size() != 3 * nodes.size()) throw std::invalid_argument("LBFluid::addForceAtNodes: 3 values per node");
+    devPrepare();
+    if (!nodes.empty()) dev_->addForce(nodes.data(), nodes.size(), add.data());
+    host_stale_ |= LBDevice::FORCE | LBDevice::MACRO;
 }
 
 template <class L>
@@ -1256,8 +1303,9 @@ template <class L>
 void LBFluid<L>::devPrepare() {
     if (!empty_.empty() || !scF_[0].empty())
         throw std::logic_error("LBFluid: Shan-Chen and the free surface run on the classic code only");
-    int need = LBDevice::ALL & ~dev_ok_;
-    if (!force_[0].empty()) need |= LBDevice::FORCE;   // a coupled solver rewrites it every step
+    // Host writes clear their group in dev_ok_ (forceField(), velocityRW(),
+    // hostWrite()), so only those groups go up.
+    const int need = LBDevice::ALL & ~dev_ok_;
     if (need) dev_->upload(need, hostArrays());
     dev_ok_ = LBDevice::ALL;
 }

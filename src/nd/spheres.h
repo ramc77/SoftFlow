@@ -220,6 +220,27 @@ private:
     void spreadCapsuleForces();
     void moveCapsules();
     void innerMomentum(const RigidSphere& sp, std::array<Real, 3>& I, std::array<Real, 3>& J) const;
+    void innerBox(const RigidSphere& sp, Index lo[3], Index hi[3]) const;   // nodes innerMomentum() reads
+
+    // A fluid on a Kokkos device (GPU): each step the nodes the markers touch
+    // are gathered into host copies (drho_, du_), the classic code runs on
+    // them, and only the forcing at those nodes goes back (deviceBegin(),
+    // applyTmp()). The same arithmetic in the same order as the classic path.
+    const std::vector<Real>& velF(int a) const { return dmode_ ? du_[a] : fluid_.velocity(a); }
+    const std::vector<Real>& rhoF() const { return dmode_ ? drho_ : fluid_.density(); }
+    void deviceBegin();
+    void deviceStep();                      // coupling on the device: stencils, interpolation, spreading there
+    void gatherBoxes(bool onlyNew);         // inner-fluid boxes of the spheres into the host copies
+    bool dib_ = false;                      // marker sets live on the device this step
+    std::vector<Real> dX_, dval_, dscale_, dout_;
+    void clearTmp();
+    void applyTmp();   // tmp_ into the force field, the velocity corrected by tmp_ / (2 rho)
+    bool dmode_ = false;
+    bool tmp_zero_ = true;                  // tmp_ is zero everywhere
+    std::vector<Index> dnodes_;             // nodes the markers touch this step
+    std::vector<std::uint32_t> dmark_;      // per node: last stamp it was listed
+    std::uint32_t dstamp_ = 0;
+    std::vector<Real> drho_, du_[3], dbuf_;
 
     LBFluid<L>& fluid_;
     SphereParams p_;

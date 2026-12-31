@@ -344,6 +344,237 @@ struct MacroF : Kernels<L, Mem> {
     }
 };
 
+// Immersed-boundary coupling: only the nodes that markers touch.
+template <class L, class Mem>
+struct GatherF {
+    Fields<L, Mem> d;
+    Kokkos::View<Index*, Mem> idx;
+    Kokkos::View<Real*, Mem> buf;
+    KOKKOS_INLINE_FUNCTION void operator()(const size_t i) const {
+        const Index k = idx(i);
+        buf(4 * i) = d.rho(k);
+        buf(4 * i + 1) = d.u0(k);
+        buf(4 * i + 2) = d.u1(k);
+        buf(4 * i + 3) = d.u2(k);
+    }
+};
+
+template <class L, class Mem>
+struct AddForceF {
+    Fields<L, Mem> d;
+    Kokkos::View<Index*, Mem> idx;
+    Kokkos::View<Real*, Mem> buf;
+    // the classic update, axis by axis: f += v; u += v / (2 rho)
+    KOKKOS_INLINE_FUNCTION void one(const Kokkos::View<Real*, Mem>& F, const Kokkos::View<Real*, Mem>& u,
+                                    Index k, Real v) const {
+        if (v == 0.0) return;
+        F(k) += v;
+        u(k) += v / (2.0 * d.rho(k));
+    }
+    KOKKOS_INLINE_FUNCTION void operator()(const size_t i) const {
+        const Index k = idx(i);
+        one(d.F0, d.u0, k, buf(3 * i));
+        one(d.F1, d.u1, k, buf(3 * i + 1));
+        one(d.F2, d.u2, k, buf(3 * i + 2));
+    }
+};
+
+// ── marker sets (particles on the GPU) ───────────────────────────────────
+// The classic stencil(), interpolation and spreading of spheres.cpp, with the
+// same arithmetic in the same order. Spreading sums each node's
+// contributions in marker and stencil order (bins per node, each sorted by
+// marker and slot), so the sums are those of the classic serial loop.
+constexpr int kSlots = 64;
+
+KOKKOS_INLINE_FUNCTION Real kpeskin4(Real r) {
+    const Real a = Kokkos::fabs(r);
+    if (a < 1.0) return (3.0 - 2.0 * a + Kokkos::sqrt(1.0 + 4.0 * a - 4.0 * a * a)) / 8.0;
+    if (a < 2.0) return (5.0 - 2.0 * a - Kokkos::sqrt(-7.0 + 12.0 * a - 4.0 * a * a)) / 8.0;
+    return 0.0;
+}
+
+template <class Mem>
+struct IBSet {
+    size_t m = 0;
+    Kokkos::View<Real*, Mem> X;           // 3 m
+    Kokkos::View<Index*, Mem> node;       // kSlots m
+    Kokkos::View<Real*, Mem> w;           // kSlots m
+    Kokkos::View<int*, Mem> cnt;          // m
+    Kokkos::View<int*, Mem> pos;          // kSlots m: place of the slot in its node's bin
+    Kokkos::View<std::uint32_t*, Mem> order;   // used slots, grouped by node, each group in slot order
+    Kokkos::View<Index*, Mem> seg;        // group starts, S + 1
+    Kokkos::View<Index*, Mem> segNode;    // node of each group
+    size_t S = 0;
+    Kokkos::View<Real*, Mem> val, scale, out;
+};
+
+template <class Mem>
+struct StencilF {
+    Kokkos::View<Real*, Mem> X;
+    Kokkos::View<Index*, Mem> node;
+    Kokkos::View<Real*, Mem> w;
+    Kokkos::View<int*, Mem> cnt;
+    Kokkos::View<std::uint8_t*, Mem> solid;
+    Index n[3];
+    int per[3];
+    KOKKOS_INLINE_FUNCTION void operator()(const size_t i) const {
+        Index idx[3][4];
+        Real wa[3][4];
+        for (int a = 0; a < 3; ++a) {
+            const Real x = X(3 * i + static_cast<size_t>(a));
+            const Index base = static_cast<Index>(Kokkos::floor(x)) - 1;
+            for (int q = 0; q < 4; ++q) {
+                Index j = base + q;
+                Real wt = kpeskin4(x - static_cast<Real>(j));
+                if (per[a]) {
+                    j = ((j % n[a]) + n[a]) % n[a];
+                } else if (j < 0 || j >= n[a]) {
+                    wt = 0.0;
+                    j = 0;
+                }
+                idx[a][q] = j;
+                wa[a][q] = wt;
+            }
+        }
+        const size_t o = static_cast<size_t>(kSlots) * i;
+        int c = 0;
+        Real sum = 0.0;
+        for (int k = 0; k < 4; ++k)
+            for (int j = 0; j < 4; ++j)
+                for (int q = 0; q < 4; ++q) {
+                    const Real wt = wa[0][q] * wa[1][j] * wa[2][k];
+                    if (wt == 0.0) continue;
+                    const Index nd = idx[0][q] + n[0] * (idx[1][j] + n[1] * idx[2][k]);
+                    if (solid(nd) != 0) continue;
+                    node(o + static_cast<size_t>(c)) = nd;
+                    w(o + static_cast<size_t>(c)) = wt;
+                    ++c;
+                    sum += wt;
+                }
+        if (sum > 0.0 && sum != 1.0)
+            for (int q = 0; q < c; ++q) w(o + static_cast<size_t>(q)) /= sum;
+        cnt(i) = c;
+    }
+};
+
+template <class Mem>
+struct BinCountF {   // each used slot takes a place in its node's bin (any order; sorted below)
+    Kokkos::View<Index*, Mem> node;
+    Kokkos::View<int*, Mem> cnt, pos, count;
+    KOKKOS_INLINE_FUNCTION void operator()(const size_t e) const {
+        const size_t i = e / static_cast<size_t>(kSlots);
+        if (static_cast<int>(e % static_cast<size_t>(kSlots)) >= cnt(i)) return;
+        pos(e) = Kokkos::atomic_fetch_add(&count(node(e)), 1);
+    }
+};
+
+template <class Mem>
+struct BinOffsetScan {   // exclusive offsets of the bins, and the list of non-empty bins
+    Kokkos::View<int*, Mem> count;
+    Kokkos::View<Index*, Mem> offset;
+    KOKKOS_INLINE_FUNCTION void operator()(const Index n, Index& upd, const bool final) const {
+        if (final) offset(n) = upd;
+        upd += count(n);
+    }
+};
+
+template <class Mem>
+struct BinListScan {
+    Kokkos::View<int*, Mem> count;
+    Kokkos::View<Index*, Mem> offset, seg, segNode;
+    KOKKOS_INLINE_FUNCTION void operator()(const Index n, size_t& upd, const bool final) const {
+        if (count(n) == 0) return;
+        if (final) { seg(upd) = offset(n); segNode(upd) = n; }
+        ++upd;
+    }
+};
+
+template <class Mem>
+struct BinPlaceF {
+    Kokkos::View<Index*, Mem> node, offset;
+    Kokkos::View<int*, Mem> cnt, pos;
+    Kokkos::View<std::uint32_t*, Mem> order;
+    KOKKOS_INLINE_FUNCTION void operator()(const size_t e) const {
+        const size_t i = e / static_cast<size_t>(kSlots);
+        if (static_cast<int>(e % static_cast<size_t>(kSlots)) >= cnt(i)) return;
+        order(static_cast<size_t>(offset(node(e)) + pos(e))) = static_cast<std::uint32_t>(e);
+    }
+};
+
+template <class Mem>
+struct BinSortF {   // each bin in slot order: marker, then stencil position (insertion sort; bins are short)
+    Kokkos::View<Index*, Mem> seg;
+    Kokkos::View<std::uint32_t*, Mem> order;
+    KOKKOS_INLINE_FUNCTION void operator()(const size_t s) const {
+        const Index b = seg(s), e = seg(s + 1);
+        for (Index j = b + 1; j < e; ++j) {
+            const std::uint32_t v = order(static_cast<size_t>(j));
+            Index k = j - 1;
+            while (k >= b && order(static_cast<size_t>(k)) > v) {
+                order(static_cast<size_t>(k + 1)) = order(static_cast<size_t>(k));
+                --k;
+            }
+            order(static_cast<size_t>(k + 1)) = v;
+        }
+    }
+};
+
+template <class L, class Mem>
+struct InterpF {
+    Fields<L, Mem> d;
+    Kokkos::View<Index*, Mem> node;
+    Kokkos::View<Real*, Mem> w, out;
+    Kokkos::View<int*, Mem> cnt;
+    int withRho;
+    KOKKOS_INLINE_FUNCTION void operator()(const size_t i) const {
+        const size_t o = static_cast<size_t>(kSlots) * i;
+        Real u0 = 0.0, u1 = 0.0, u2 = 0.0, r = 0.0;
+        for (int c = 0; c < cnt(i); ++c) {
+            const Index k = node(o + static_cast<size_t>(c));
+            const Real wc = w(o + static_cast<size_t>(c));
+            u0 += wc * d.u0(k);
+            u1 += wc * d.u1(k);
+            u2 += wc * d.u2(k);
+            if (withRho) r += wc * d.rho(k);
+        }
+        if (withRho) {
+            out(4 * i) = r; out(4 * i + 1) = u0; out(4 * i + 2) = u1; out(4 * i + 3) = u2;
+        } else {
+            out(3 * i) = u0; out(3 * i + 1) = u1; out(3 * i + 2) = u2;
+        }
+    }
+};
+
+template <class L, class Mem>
+struct SpreadF {
+    Fields<L, Mem> d;
+    Kokkos::View<std::uint32_t*, Mem> order;
+    Kokkos::View<Index*, Mem> seg, segNode;
+    Kokkos::View<Real*, Mem> w, val, scale;
+    KOKKOS_INLINE_FUNCTION void one(const Kokkos::View<Real*, Mem>& F, const Kokkos::View<Real*, Mem>& u,
+                                    Index k, Real t) const {
+        if (t == 0.0) return;
+        F(k) += t;
+        u(k) += t / (2.0 * d.rho(k));
+    }
+    KOKKOS_INLINE_FUNCTION void operator()(const size_t s) const {
+        const Index b = seg(s), e = seg(s + 1);
+        const Index k = segNode(s);
+        Real t0 = 0.0, t1 = 0.0, t2 = 0.0;
+        for (Index j = b; j < e; ++j) {
+            const size_t slot = order(static_cast<size_t>(j));
+            const size_t i = slot / static_cast<size_t>(kSlots);
+            const Real wc = w(slot), sc = scale(i);
+            t0 += val(3 * i) * wc * sc;
+            t1 += val(3 * i + 1) * wc * sc;
+            t2 += val(3 * i + 2) * wc * sc;
+        }
+        one(d.F0, d.u0, k, t0);
+        one(d.F1, d.u1, k, t1);
+        one(d.F2, d.u2, k, t2);
+    }
+};
+
 template <class L, class Exec>
 class KokkosLBDevice final : public LBDevice, public Releasable {
     using Mem = typename Exec::memory_space;
@@ -361,7 +592,7 @@ public:
         std::lock_guard<std::mutex> g(registryMutex());
         registry().erase(this);
     }
-    void release() override { d_ = Fields<L, Mem>{}; }
+    void release() override { d_ = Fields<L, Mem>{}; idx_ = {}; buf_ = {}; ib_[0] = {}; ib_[1] = {}; binCount_ = {}; binOffset_ = {}; }
 
     std::string name() const override { return Exec::name(); }
 
@@ -406,6 +637,100 @@ public:
             if (h.ntau) get(h.tau, d_.tau);
             get(h.shear, d_.shear);
         }
+        if ((g & FORCE) && h.nforce) {
+            get(h.force[0], d_.F0); get(h.force[1], d_.F1); get(h.force[2], d_.F2);
+        }
+        Kokkos::fence();
+    }
+
+    void clearForce() override {
+        if (d_.F0.extent(0)) {
+            Kokkos::deep_copy(d_.F0, 0.0); Kokkos::deep_copy(d_.F1, 0.0); Kokkos::deep_copy(d_.F2, 0.0);
+        }
+        Kokkos::fence();
+    }
+
+    void gather(const Index* nodes, size_t n, Real* out) override {
+        putNodes(nodes, n);
+        if (buf_.extent(0) < 4 * n) buf_ = Kokkos::View<Real*, Mem>("ib_buf", 4 * n);
+        GatherF<L, Mem> gf{d_, idx_, buf_};
+        Kokkos::parallel_for("softflow_ib_gather", Kokkos::RangePolicy<Exec, Kokkos::IndexType<size_t>>(0, n), gf);
+        Kokkos::fence();
+        Kokkos::deep_copy(HostReal(out, 4 * n), Kokkos::subview(buf_, Kokkos::make_pair(size_t(0), 4 * n)));
+    }
+
+    void ibMarkers(int set, const Real* X, size_t m, const Index n[3], const int per[3]) override {
+        IBSet<Mem>& b = ib_[set];
+        b.m = m;
+        b.S = 0;
+        if (m == 0) return;
+        const size_t E = static_cast<size_t>(kSlots) * m;
+        if (E > static_cast<size_t>(UINT32_MAX)) throw std::runtime_error("too many immersed-boundary markers for one set");
+        if (b.X.extent(0) < 3 * m) {
+            b.X = Kokkos::View<Real*, Mem>("ib_X", 3 * m);
+            b.cnt = Kokkos::View<int*, Mem>("ib_cnt", m);
+            b.val = Kokkos::View<Real*, Mem>("ib_val", 3 * m);
+            b.scale = Kokkos::View<Real*, Mem>("ib_scale", m);
+            b.out = Kokkos::View<Real*, Mem>("ib_out", 4 * m);
+            b.node = Kokkos::View<Index*, Mem>("ib_node", E);
+            b.w = Kokkos::View<Real*, Mem>("ib_w", E);
+            b.pos = Kokkos::View<int*, Mem>("ib_pos", E);
+            b.order = Kokkos::View<std::uint32_t*, Mem>("ib_order", E);
+            b.seg = Kokkos::View<Index*, Mem>("ib_seg", E + 1);
+            b.segNode = Kokkos::View<Index*, Mem>("ib_segnode", E);
+        }
+        const Index N = n[0] * n[1] * n[2];
+        if (binCount_.extent(0) != static_cast<size_t>(N)) {
+            binCount_ = Kokkos::View<int*, Mem>("ib_bincount", static_cast<size_t>(N));
+            binOffset_ = Kokkos::View<Index*, Mem>("ib_binoffset", static_cast<size_t>(N));
+        } else {
+            Kokkos::deep_copy(binCount_, 0);
+        }
+        Kokkos::deep_copy(Kokkos::subview(b.X, Kokkos::make_pair(size_t(0), 3 * m)), HostReal(const_cast<Real*>(X), 3 * m));
+        using RE = Kokkos::RangePolicy<Exec, Kokkos::IndexType<size_t>>;
+        using RN = Kokkos::RangePolicy<Exec, Kokkos::IndexType<Index>>;
+        StencilF<Mem> sf{b.X, b.node, b.w, b.cnt, d_.solid, {n[0], n[1], n[2]}, {per[0], per[1], per[2]}};
+        Kokkos::parallel_for("softflow_ib_stencil", RE(0, m), sf);
+        Kokkos::parallel_for("softflow_ib_bins", RE(0, E), BinCountF<Mem>{b.node, b.cnt, b.pos, binCount_});
+        Index used = 0;
+        Kokkos::parallel_scan("softflow_ib_offsets", RN(0, N), BinOffsetScan<Mem>{binCount_, binOffset_}, used);
+        size_t S = 0;
+        Kokkos::parallel_scan("softflow_ib_list", RN(0, N), BinListScan<Mem>{binCount_, binOffset_, b.seg, b.segNode}, S);
+        Kokkos::parallel_for("softflow_ib_place", RE(0, E), BinPlaceF<Mem>{b.node, binOffset_, b.cnt, b.pos, b.order});
+        Kokkos::deep_copy(Kokkos::subview(b.seg, S), used);
+        Kokkos::fence();
+        Kokkos::parallel_for("softflow_ib_sort", RE(0, S), BinSortF<Mem>{b.seg, b.order});
+        Kokkos::fence();
+        b.S = S;
+    }
+
+    void ibInterpolate(int set, bool rho, Real* out) override {
+        IBSet<Mem>& b = ib_[set];
+        if (b.m == 0) return;
+        InterpF<L, Mem> f{d_, b.node, b.w, b.out, b.cnt, rho ? 1 : 0};
+        Kokkos::parallel_for("softflow_ib_interp", Kokkos::RangePolicy<Exec, Kokkos::IndexType<size_t>>(0, b.m), f);
+        Kokkos::fence();
+        const size_t k = (rho ? 4 : 3) * b.m;
+        Kokkos::deep_copy(HostReal(out, k), Kokkos::subview(b.out, Kokkos::make_pair(size_t(0), k)));
+    }
+
+    void ibSpread(int set, const Real* val, const Real* scale) override {
+        IBSet<Mem>& b = ib_[set];
+        if (b.m == 0 || b.S == 0) return;
+        Kokkos::deep_copy(Kokkos::subview(b.val, Kokkos::make_pair(size_t(0), 3 * b.m)), HostReal(const_cast<Real*>(val), 3 * b.m));
+        Kokkos::deep_copy(Kokkos::subview(b.scale, Kokkos::make_pair(size_t(0), b.m)), HostReal(const_cast<Real*>(scale), b.m));
+        SpreadF<L, Mem> f{d_, b.order, b.seg, b.segNode, b.w, b.val, b.scale};
+        Kokkos::parallel_for("softflow_ib_spread", Kokkos::RangePolicy<Exec, Kokkos::IndexType<size_t>>(0, b.S), f);
+        Kokkos::fence();
+    }
+
+    void addForce(const Index* nodes, size_t n, const Real* add) override {
+        putNodes(nodes, n);
+        if (buf_.extent(0) < 4 * n) buf_ = Kokkos::View<Real*, Mem>("ib_buf", 4 * n);
+        Kokkos::deep_copy(Kokkos::subview(buf_, Kokkos::make_pair(size_t(0), 3 * n)),
+                          HostReal(const_cast<Real*>(add), 3 * n));
+        AddForceF<L, Mem> af{d_, idx_, buf_};
+        Kokkos::parallel_for("softflow_ib_add", Kokkos::RangePolicy<Exec, Kokkos::IndexType<size_t>>(0, n), af);
         Kokkos::fence();
     }
 
@@ -448,7 +773,17 @@ private:
     static void get(Real* dst, const Kokkos::View<Real*, Mem>& v) {
         if (v.extent(0)) Kokkos::deep_copy(HostReal(dst, v.extent(0)), v);
     }
+    void putNodes(const Index* nodes, size_t n) {
+        using HostIdx = Kokkos::View<Index*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+        if (idx_.extent(0) < n) idx_ = Kokkos::View<Index*, Mem>("ib_nodes", n);
+        Kokkos::deep_copy(Kokkos::subview(idx_, Kokkos::make_pair(size_t(0), n)), HostIdx(const_cast<Index*>(nodes), n));
+    }
     Fields<L, Mem> d_;
+    IBSet<Mem> ib_[2];                // marker sets
+    Kokkos::View<int*, Mem> binCount_;     // per node, for the spreading plan
+    Kokkos::View<Index*, Mem> binOffset_;
+    Kokkos::View<Index*, Mem> idx_;   // immersed-boundary nodes of the last call
+    Kokkos::View<Real*, Mem> buf_;    // their values
 };
 
 }  // namespace

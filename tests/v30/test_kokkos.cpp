@@ -8,11 +8,15 @@
 // build the default space (the GPU) is checked to a relative 1e-10, the
 // plan's tolerance for FP64 on another device. Switching between the
 // classic code and Kokkos in the middle of a run keeps the state.
+// Particles on the device (rigid spheres, ellipsoids and capsules, two-way
+// and one-way coupling): the marker stencils, interpolation and spreading run
+// as kernels and give the classic particles and fields bit for bit.
 // Built only with SOFTFLOW_ENABLE_KOKKOS.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
 #include "nd/fluid.h"
+#include "nd/spheres.h"
 
 #include <cmath>
 #include <cstdio>
@@ -191,6 +195,76 @@ TEST_CASE("Kokkos: reading the fields during a run does not change it") {
     CHECK(b.velocity(0)[17] == a.velocity(0)[17]);
     CHECK(b.totalMass() == a.totalMass());
     CHECK(b.deviceName() == kokkosSpaceName(2));
+}
+
+namespace {
+
+// A sphere, an ellipsoid and a capsule in a duct with a solid post, periodic
+// in x, every body near a wall or the post; positions, velocities, vertices
+// and the fluid after `steps`.
+std::vector<Real> particleCase(LBDeviceSpace space, int coupling, int steps) {
+    LBFluidParams p = box(24, 16, 14, LBCollision::TRT);
+    p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::WALL, LBFace::WALL};
+    p.wall_velocity[3] = {0.01, 0.0, 0.0};
+    p.body_force = {4e-6, 0.0, 0.0};
+    LBFluid<D3Q19Lattice> f(p);
+    f.setDevice(space);
+    block(f, 11, 12, 6, 8, 0, 3);
+    f.initialize({0.0, 0.0, 0.0});
+    SphereParams sp;
+    sp.gravity = {0.0, 0.0, -2e-6};
+    SphereSuspension<D3Q19Lattice> s(f, sp);
+    RigidSphere a;
+    a.center = {5.0, 7.5, 4.2};
+    a.radius = 2.5;
+    a.density = 1.3;
+    a.velocity = {0.002, 0.0, 0.0};   // faster than the fluid: the inner momentum counts from step 1
+    s.addSphere(a);
+    RigidSphere e;
+    e.center = {17.0, 9.0, 8.0};
+    e.semi_axes = {4.0, 2.5, 2.5};
+    e.density = 1.1;
+    s.addSphere(e);
+    MembraneParams3D mp;
+    mp.Gs = 0.02;
+    mp.viscosity_ratio = 3.0;
+    s.addCapsule(TriMesh::icosphere(2, 3.0, {21.5, 5.0, 9.0}), mp);   // across the periodic x border
+    if (coupling) s.setCoupling(coupling, 1.0);
+    s.run(steps);
+    std::vector<Real> out;
+    for (int i = 0; i < s.numSpheres(); ++i)
+        for (int k = 0; k < 3; ++k) {
+            out.push_back(s.sphere(i).center[k]);
+            out.push_back(s.sphere(i).velocity[k]);
+            out.push_back(s.sphere(i).omega[k]);
+            out.push_back(s.sphere(i).force[k]);
+        }
+    for (const auto& x : s.capsule(0).positions()) out.insert(out.end(), x.begin(), x.end());
+    for (int k = 0; k < 3; ++k) out.insert(out.end(), f.velocity(k).begin(), f.velocity(k).end());
+    out.insert(out.end(), f.density().begin(), f.density().end());
+    for (int k = 0; k < 3; ++k) out.insert(out.end(), f.forceField(k).begin(), f.forceField(k).end());
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("Kokkos: particles on the device give the classic particles and fluid") {
+    for (int coupling : {0, 1}) {
+        const auto a = particleCase(LBDeviceSpace::NONE, coupling, 30);
+        const auto b = particleCase(LBDeviceSpace::HOST, coupling, 30);
+        size_t diff;
+        const Real worst = compare(a, b, diff);
+        std::printf("Kokkos %s = classic, sphere, ellipsoid and capsule, %s coupling: %zu of %zu values differ (largest %.1e)\n",
+                    kokkosSpaceName(2).c_str(), coupling ? "one-way" : "two-way", diff, a.size(), worst);
+        if (builtWithFastMath()) CHECK(worst < 1e-10);
+        else CHECK(diff == 0);
+        if (kokkosHasGPU()) {
+            const auto g = particleCase(LBDeviceSpace::DEFAULT, coupling, 30);
+            const Real wg = compare(a, g, diff);
+            std::printf("Kokkos %s = classic, particles: largest difference %.1e\n", kokkosSpaceName(1).c_str(), wg);
+            CHECK(wg < 1e-9);
+        }
+    }
 }
 
 TEST_CASE("Kokkos: Shan-Chen and the free surface stay on the classic code") {

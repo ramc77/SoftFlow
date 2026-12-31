@@ -208,20 +208,50 @@ std::array<Real, 3> SphereSuspension<L>::interpolateVelocity(const std::array<Re
     stencil(x, st);
     std::array<Real, 3> u{0.0, 0.0, 0.0};
     for (int c = 0; c < st.count; ++c)
-        for (int a = 0; a < 3; ++a) u[a] += st.w[c] * fluid_.velocity(a)[static_cast<size_t>(st.node[c])];
+        for (int a = 0; a < 3; ++a) u[a] += st.w[c] * velF(a)[static_cast<size_t>(st.node[c])];
     return u;
 }
 
 template <class L>
 void SphereSuspension<L>::forcing() {
-    const size_t N = static_cast<size_t>(fluid_.grid().size());
     std::vector<std::vector<std::array<Real, 3>>> fk(spheres_.size());
     for (size_t s = 0; s < spheres_.size(); ++s)
         fk[s].assign(unit_[s].size(), {0.0, 0.0, 0.0});
-    const auto& rho = fluid_.density();
+    if (dib_) {   // the same passes with the stencils, sums and spreading on the device
+        size_t M = 0;
+        for (const auto& u : unit_) M += u.size();
+        std::vector<Real> U(3 * M);
+        dval_.resize(3 * M);
+        dscale_.resize(M);
+        dout_.resize(4 * M);
+        for (size_t s = 0, i = 0; s < spheres_.size(); ++s) {
+            const RigidSphere& sp = spheres_[s];
+            for (size_t k = 0; k < unit_[s].size(); ++k, ++i) {
+                const std::array<Real, 3> r = markerArm(s, k);
+                U[3 * i] = sp.velocity[0] + sp.omega[1] * r[2] - sp.omega[2] * r[1];
+                U[3 * i + 1] = sp.velocity[1] + sp.omega[2] * r[0] - sp.omega[0] * r[2];
+                U[3 * i + 2] = sp.velocity[2] + sp.omega[0] * r[1] - sp.omega[1] * r[0];
+                dscale_[i] = markerVolume(s, k);
+            }
+        }
+        for (int it = 0; it < p_.iterations && M > 0; ++it) {
+            fluid_.ibInterpolate(1, true, dout_);
+            for (size_t s = 0, i = 0; s < spheres_.size(); ++s)
+                for (size_t k = 0; k < unit_[s].size(); ++k, ++i) {
+                    const Real rk = dout_[4 * i];
+                    for (int a = 0; a < 3; ++a) {
+                        const Real dF = 2.0 * rk * (U[3 * i + static_cast<size_t>(a)] - dout_[4 * i + 1 + static_cast<size_t>(a)]);
+                        fk[s][k][a] += dF;
+                        dval_[3 * i + static_cast<size_t>(a)] = dF;
+                    }
+                }
+            fluid_.ibSpread(1, dval_, dscale_);
+        }
+    }
+    const auto& rho = rhoF();
     Stencil st;
-    for (int it = 0; it < p_.iterations; ++it) {
-        for (auto& t : tmp_) std::fill(t.begin(), t.end(), 0.0);
+    for (int it = 0; it < p_.iterations && !dib_; ++it) {
+        clearTmp();
         for (size_t s = 0; s < spheres_.size(); ++s) {
             const RigidSphere& sp = spheres_[s];
             for (size_t k = 0; k < unit_[s].size(); ++k) {
@@ -235,7 +265,7 @@ void SphereSuspension<L>::forcing() {
                 Real u[3] = {0.0, 0.0, 0.0}, rk = 0.0;
                 for (int c = 0; c < st.count; ++c) {
                     const size_t n = static_cast<size_t>(st.node[c]);
-                    for (int a = 0; a < 3; ++a) u[a] += st.w[c] * fluid_.velocity(a)[n];
+                    for (int a = 0; a < 3; ++a) u[a] += st.w[c] * velF(a)[n];
                     rk += st.w[c] * rho[n];
                 }
                 for (int a = 0; a < 3; ++a) {
@@ -246,21 +276,7 @@ void SphereSuspension<L>::forcing() {
                 }
             }
         }
-        // Add this pass to the force field and correct the velocity it moves.
-        for (int a = 0; a < 3; ++a) {
-            auto& f = fluid_.forceField(a);
-            auto& u = fluid_.velocityRW(a);
-            const auto& t = tmp_[a];
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-            for (Index n = 0; n < static_cast<Index>(N); ++n) {
-                const Real d = t[static_cast<size_t>(n)];
-                if (d == 0.0) continue;
-                f[static_cast<size_t>(n)] += d;
-                u[static_cast<size_t>(n)] += d / (2.0 * rho[static_cast<size_t>(n)]);
-            }
-        }
+        applyTmp();   // add this pass to the force field and correct the velocity it moves
     }
     // Force and torque of the fluid on each sphere.
     for (size_t s = 0; s < spheres_.size(); ++s) {
@@ -281,6 +297,186 @@ void SphereSuspension<L>::forcing() {
 }
 
 template <class L>
+void SphereSuspension<L>::innerBox(const RigidSphere& sp, Index lo[3], Index hi[3]) const {
+    const auto& g = fluid_.grid();
+    for (int a = 0; a < 3; ++a) {
+        lo[a] = static_cast<Index>(std::floor(sp.center[a] - sp.radius - 1.0));
+        hi[a] = static_cast<Index>(std::ceil(sp.center[a] + sp.radius + 1.0));
+        if (!periodic_[a]) { lo[a] = std::max<Index>(lo[a], 0); hi[a] = std::min<Index>(hi[a], g.n[a] - 1); }
+        if (g.n[a] == 1) { lo[a] = hi[a] = 0; }
+    }
+}
+
+template <class L>
+void SphereSuspension<L>::deviceBegin() {
+    const auto& g = fluid_.grid();
+    const size_t N = static_cast<size_t>(g.size());
+    if (drho_.size() != N) {
+        drho_.assign(N, 0.0);
+        for (auto& v : du_) v.assign(N, 0.0);
+        dmark_.assign(N, 0);
+        dstamp_ = 0;
+    }
+    if (++dstamp_ == 0) { std::fill(dmark_.begin(), dmark_.end(), 0u); dstamp_ = 1; }
+    dnodes_.clear();
+    auto add = [&](Index n) {
+        auto& m = dmark_[static_cast<size_t>(n)];
+        if (m != dstamp_) { m = dstamp_; dnodes_.push_back(n); }
+    };
+    Stencil st;
+    for (const auto& c : capsules_)
+        for (const auto& x : c.positions()) {
+            stencil(x, st);
+            for (int k = 0; k < st.count; ++k) add(st.node[k]);
+        }
+    for (size_t s = 0; s < spheres_.size(); ++s) {
+        const RigidSphere& sp = spheres_[s];
+        for (size_t k = 0; k < unit_[s].size(); ++k) {
+            const std::array<Real, 3> r = markerArm(s, k);
+            const std::array<Real, 3> X = {sp.center[0] + r[0], sp.center[1] + r[1], sp.center[2] + r[2]};
+            stencil(X, st);
+            for (int c = 0; c < st.count; ++c) add(st.node[c]);
+        }
+        if (coupling_ != 0) continue;
+        Index lo[3], hi[3];
+        innerBox(sp, lo, hi);
+        for (Index kz = lo[2]; kz <= hi[2]; ++kz)
+            for (Index jy = lo[1]; jy <= hi[1]; ++jy)
+                for (Index ix = lo[0]; ix <= hi[0]; ++ix) {
+                    const Index c[3] = {ix, jy, kz};
+                    Index w[3];
+                    for (int a = 0; a < 3; ++a) w[a] = periodic_[a] ? ((c[a] % g.n[a]) + g.n[a]) % g.n[a] : c[a];
+                    add(w[0] + g.n[0] * (w[1] + g.n[1] * w[2]));
+                }
+    }
+    fluid_.gatherNodes(dnodes_, dbuf_);
+    for (size_t i = 0; i < dnodes_.size(); ++i) {
+        const size_t n = static_cast<size_t>(dnodes_[i]);
+        drho_[n] = dbuf_[4 * i];
+        for (int a = 0; a < 3; ++a) du_[a][n] = dbuf_[4 * i + 1 + static_cast<size_t>(a)];
+    }
+    dmode_ = true;
+}
+
+template <class L>
+void SphereSuspension<L>::gatherBoxes(bool onlyNew) {
+    const auto& g = fluid_.grid();
+    const size_t N = static_cast<size_t>(g.size());
+    if (drho_.size() != N) {
+        drho_.assign(N, 0.0);
+        for (auto& v : du_) v.assign(N, 0.0);
+        dmark_.assign(N, 0);
+        dstamp_ = 0;
+    }
+    if (++dstamp_ == 0) { std::fill(dmark_.begin(), dmark_.end(), 0u); dstamp_ = 1; }
+    dnodes_.clear();
+    for (const auto& sp : spheres_) {
+        if (onlyNew && sp.inner_known) continue;
+        Index lo[3], hi[3];
+        innerBox(sp, lo, hi);
+        for (Index kz = lo[2]; kz <= hi[2]; ++kz)
+            for (Index jy = lo[1]; jy <= hi[1]; ++jy)
+                for (Index ix = lo[0]; ix <= hi[0]; ++ix) {
+                    const Index c[3] = {ix, jy, kz};
+                    Index w[3];
+                    for (int a = 0; a < 3; ++a) w[a] = periodic_[a] ? ((c[a] % g.n[a]) + g.n[a]) % g.n[a] : c[a];
+                    const Index n = w[0] + g.n[0] * (w[1] + g.n[1] * w[2]);
+                    auto& m = dmark_[static_cast<size_t>(n)];
+                    if (m != dstamp_) { m = dstamp_; dnodes_.push_back(n); }
+                }
+    }
+    if (dnodes_.empty()) return;
+    fluid_.gatherNodes(dnodes_, dbuf_);
+    for (size_t i = 0; i < dnodes_.size(); ++i) {
+        const size_t n = static_cast<size_t>(dnodes_[i]);
+        drho_[n] = dbuf_[4 * i];
+        for (int a = 0; a < 3; ++a) du_[a][n] = dbuf_[4 * i + 1 + static_cast<size_t>(a)];
+    }
+}
+
+template <class L>
+void SphereSuspension<L>::deviceStep() {
+    struct Off { bool& a; bool& b; ~Off() { a = false; b = false; } } off{dmode_, dib_};
+    dmode_ = true;   // innerMomentum() reads the gathered boxes
+    // a new body's inner fluid momentum is taken before this step's forcing (see endStep)
+    bool fresh = false;
+    for (const auto& sp : spheres_) fresh |= !sp.inner_known;
+    if (fresh) {
+        gatherBoxes(true);
+        for (auto& sp : spheres_)
+            if (!sp.inner_known) {
+                innerMomentum(sp, sp.inner_momentum, sp.inner_angular);
+                sp.inner_known = true;
+            }
+    }
+    dib_ = true;
+    dX_.clear();
+    for (const auto& c : capsules_)
+        for (const auto& x : c.positions()) dX_.insert(dX_.end(), x.begin(), x.end());
+    fluid_.ibMarkers(0, dX_, periodic_);
+    dX_.clear();
+    for (size_t s = 0; s < spheres_.size(); ++s) {
+        const RigidSphere& sp = spheres_[s];
+        for (size_t k = 0; k < unit_[s].size(); ++k) {
+            const std::array<Real, 3> r = markerArm(s, k);
+            dX_.push_back(sp.center[0] + r[0]);
+            dX_.push_back(sp.center[1] + r[1]);
+            dX_.push_back(sp.center[2] + r[2]);
+        }
+    }
+    fluid_.ibMarkers(1, dX_, periodic_);
+    spreadCapsuleForces();
+    forcing();
+    moveCapsules();
+    gatherBoxes(false);   // the corrected velocity inside the bodies
+    moveSpheres();
+}
+
+template <class L>
+void SphereSuspension<L>::clearTmp() {
+    if (dmode_ && tmp_zero_) return;   // only listed nodes were written, and applyTmp() zeroed them
+    for (auto& t : tmp_) std::fill(t.begin(), t.end(), 0.0);
+    tmp_zero_ = true;
+}
+
+template <class L>
+void SphereSuspension<L>::applyTmp() {
+    if (dmode_) {
+        dbuf_.resize(3 * dnodes_.size());
+        for (size_t i = 0; i < dnodes_.size(); ++i) {
+            const size_t n = static_cast<size_t>(dnodes_[i]);
+            for (int a = 0; a < 3; ++a) {
+                const Real d = tmp_[a][n];
+                dbuf_[3 * i + static_cast<size_t>(a)] = d;
+                tmp_[a][n] = 0.0;
+                if (d == 0.0) continue;
+                du_[a][n] += d / (2.0 * drho_[n]);   // the host copy follows the device
+            }
+        }
+        fluid_.addForceAtNodes(dnodes_, dbuf_);
+        tmp_zero_ = true;
+        return;
+    }
+    tmp_zero_ = false;
+    const size_t N = static_cast<size_t>(fluid_.grid().size());
+    const auto& rho = fluid_.density();
+    for (int a = 0; a < 3; ++a) {
+        auto& f = fluid_.forceField(a);
+        auto& u = fluid_.velocityRW(a);
+        const auto& t = tmp_[a];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (Index n = 0; n < static_cast<Index>(N); ++n) {
+            const Real d = t[static_cast<size_t>(n)];
+            if (d == 0.0) continue;
+            f[static_cast<size_t>(n)] += d;
+            u[static_cast<size_t>(n)] += d / (2.0 * rho[static_cast<size_t>(n)]);
+        }
+    }
+}
+
+template <class L>
 void SphereSuspension<L>::innerMomentum(const RigidSphere& sp, std::array<Real, 3>& I,
                                         std::array<Real, 3>& J) const {
     const auto& g = fluid_.grid();
@@ -289,12 +485,7 @@ void SphereSuspension<L>::innerMomentum(const RigidSphere& sp, std::array<Real, 
     const bool ell = isEllipsoid(sp);
     const Ellipsoid e = rigidGeometry(sp);   // centre at the unwrapped position: c below is unwrapped too
     Index lo[3], hi[3];
-    for (int a = 0; a < 3; ++a) {
-        lo[a] = static_cast<Index>(std::floor(sp.center[a] - sp.radius - 1.0));
-        hi[a] = static_cast<Index>(std::ceil(sp.center[a] + sp.radius + 1.0));
-        if (!periodic_[a]) { lo[a] = std::max<Index>(lo[a], 0); hi[a] = std::min<Index>(hi[a], g.n[a] - 1); }
-        if (g.n[a] == 1) { lo[a] = hi[a] = 0; }
-    }
+    innerBox(sp, lo, hi);
     for (Index k = lo[2]; k <= hi[2]; ++k)
         for (Index j = lo[1]; j <= hi[1]; ++j)
             for (Index i = lo[0]; i <= hi[0]; ++i) {
@@ -319,8 +510,8 @@ void SphereSuspension<L>::innerMomentum(const RigidSphere& sp, std::array<Real, 
                 if (phi == 0.0) continue;
                 const Index n = w[0] + g.n[0] * (w[1] + g.n[1] * w[2]);
                 if (fluid_.solidAt(n)) continue;
-                const Real u[3] = {fluid_.velocity(0)[static_cast<size_t>(n)], fluid_.velocity(1)[static_cast<size_t>(n)],
-                                   fluid_.velocity(2)[static_cast<size_t>(n)]};
+                const Real u[3] = {velF(0)[static_cast<size_t>(n)], velF(1)[static_cast<size_t>(n)],
+                                   velF(2)[static_cast<size_t>(n)]};
                 for (int a = 0; a < 3; ++a) I[a] += phi * u[a];
                 J[0] += phi * (r[1] * u[2] - r[2] * u[1]);
                 J[1] += phi * (r[2] * u[0] - r[0] * u[2]);
@@ -480,6 +671,9 @@ bool SphereSuspension<L>::beginStep() {
 template <class L>
 void SphereSuspension<L>::endStep() {
     ++steps_;
+    if (fluid_on_ && coupling_ == 0 && fluid_.onDevice()) { deviceStep(); return; }
+    if (fluid_on_ && coupling_ == 1 && fluid_.onDevice()) deviceBegin();
+    struct Off { bool& m; ~Off() { m = false; } } off{dmode_};   // host copies are valid this step only
     if (fluid_on_ && coupling_ == 0) {
         // A new body's inner fluid momentum is taken before this step's forcing
         // accelerates that fluid, so the change is credited to the body and the
@@ -680,10 +874,17 @@ void SphereSuspension<L>::setAdhesion(const AdhesionParams3D& a, const std::vect
 template <class L>
 void SphereSuspension<L>::spreadCapsuleForces() {
     if (capsules_.empty()) return;
-    const size_t N = static_cast<size_t>(fluid_.grid().size());
-    for (auto& t : tmp_) std::fill(t.begin(), t.end(), 0.0);
     std::vector<std::vector<V3>> Fall;
     capsuleForces(Fall);
+    if (dib_) {   // F w at each vertex's stencil, summed on the device
+        dval_.clear();
+        for (const auto& F : Fall)
+            for (const auto& f : F) dval_.insert(dval_.end(), f.begin(), f.end());
+        dscale_.assign(dval_.size() / 3, 1.0);
+        fluid_.ibSpread(0, dval_, dscale_);
+        return;
+    }
+    clearTmp();
     Stencil st;
     for (size_t ci = 0; ci < capsules_.size(); ++ci) {
         const auto& c = capsules_[ci];
@@ -696,21 +897,7 @@ void SphereSuspension<L>::spreadCapsuleForces() {
                     tmp_[a][static_cast<size_t>(st.node[k])] += F[v][static_cast<size_t>(a)] * st.w[k];
         }
     }
-    const auto& rho = fluid_.density();
-    for (int a = 0; a < 3; ++a) {
-        auto& f = fluid_.forceField(a);
-        auto& u = fluid_.velocityRW(a);
-        const auto& t = tmp_[a];
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-        for (Index n = 0; n < static_cast<Index>(N); ++n) {
-            const Real d = t[static_cast<size_t>(n)];
-            if (d == 0.0) continue;
-            f[static_cast<size_t>(n)] += d;
-            u[static_cast<size_t>(n)] += d / (2.0 * rho[static_cast<size_t>(n)]);
-        }
-    }
+    applyTmp();
 }
 
 template <class L>
@@ -1014,6 +1201,23 @@ void SphereSuspension<L>::sphereLubrication() {
 
 template <class L>
 void SphereSuspension<L>::moveCapsules() {
+    if (dib_) {   // the corrected velocity at the vertices, interpolated on the device
+        size_t V = 0;
+        for (const auto& c : capsules_) V += c.positions().size();
+        dout_.resize(3 * V);
+        if (V) fluid_.ibInterpolate(0, false, dout_);
+        size_t i = 0;
+        for (auto& c : capsules_) {
+            auto& x = c.positions();
+            std::vector<V3> u(x.size());
+            for (size_t v = 0; v < x.size(); ++v, ++i)
+                u[v] = {dout_[3 * i], dout_[3 * i + 1], dout_[3 * i + 2]};
+            for (size_t v = 0; v < x.size(); ++v)
+                for (int a = 0; a < 3; ++a) x[v][static_cast<size_t>(a)] += u[v][static_cast<size_t>(a)];
+            cap_vel_[static_cast<size_t>(&c - capsules_.data())] = std::move(u);
+        }
+        return;
+    }
     for (auto& c : capsules_) {
         auto& x = c.positions();
         const Index nv = static_cast<Index>(x.size());

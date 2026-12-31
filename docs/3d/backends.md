@@ -40,15 +40,23 @@ inlet profiles, power-law and Carreau viscosity, the viscosity field of
 capsule interiors, gravity on the fluid and the immersed-boundary force
 field, on D3Q19, D3Q27 and D2Q9 lattices.
 
+Particles on `"gpu"` and `"kokkos"` (stage 6): the immersed-boundary
+coupling of rigid spheres and ellipsoids, capsules and red cells runs as
+Kokkos kernels next to the fluid. Each step the marker positions go to the
+GPU, which builds the 4-point stencils, interpolates the velocity at the
+markers and spreads the marker forces into the force field, correcting the
+velocity there; only per-marker values cross between host and GPU, not
+whole fields. Spreading sums each node's contributions in the order of the
+CPU code (bins per node, sorted by marker and stencil position), so the
+host space gives the same bits as `"openmp"` and a GPU the same to rounding.
+
 These stay on the CPU:
 
-- particles (rigid spheres and ellipsoids, capsules, red cells, contact,
-  lubrication, adhesion) and scalar transport. With particles, each step
-  copies the velocity field from the GPU and the force field to it. From
-  the bandwidth of a PCIe link these copies may take longer than the fluid
-  step itself on a fast GPU (an estimate, not yet measured), so particle
-  runs will gain less than pure fluid runs until the immersed boundary moves
-  to the GPU (next part of this stage);
+- the per-particle mechanics: membrane forces of capsules and red cells,
+  rigid-body motion, contact, friction, lubrication and adhesion (work per
+  marker, not per fluid node), the inner-fluid momentum of rigid bodies
+  (read from the few nodes inside each body) and the viscosity field of
+  capsule interiors (sent up again when it changes); scalar transport;
 - Shan-Chen two-phase flow and the free surface (refused on `"gpu"` and
   `"kokkos"`, or the fallback);
 - the whole 2D engine and quasi-2D (refused, or the fallback), so 2D
@@ -101,6 +109,8 @@ and `"kokkos"` for checks.
 | Kokkos OpenMP against the classic code, strict build (`tests/v30/test_kokkos.cpp`): 14 setups over every lattice, collision and boundary, solids, inlet profiles, force and viscosity fields, power-law and Carreau, gravity, D2Q9 | 0 differing values in populations, density, velocity, shear rate and local tau after 25 to 40 steps |
 | Switching from Kokkos back to the classic code mid-run | the same bits as a classic run |
 | Python, `backend("kokkos")` against `"openmp"` (`tests/python/test_v30_backends.py`): duct with an inlet and a sphere; a suspension with a rigid particle, a neo-Hookean capsule, wall contact, adhesion, gravity and a scalar | the same bits for fluid, particles and concentration |
+| Particles on the device (`test_v30_kokkos.cpp`): a rigid sphere, a rigid ellipsoid and a capsule with an inner fluid 3x as viscous, in a duct with a solid post and a periodic border, two-way and one-way coupling, 30 steps | 0 of 38,142 values differ (particles, fluid velocity, density, force field) |
+| Python, `backend("kokkos")` against `"openmp"`: an ellipsoid, a capsule with viscosity contrast across the periodic border and a second capsule on D3Q27 | the same bits for fluid and particles |
 | Restart from a checkpoint on `"kokkos"` | matches an unbroken run bit for bit |
 | CUDA build (CUDA 12.0, g++ 12, Ampere 80) of the library and the C++ tests | compiles and links; not run, since there is no GPU here |
 | GPU against OpenMP, FP64 | not measured yet: needs a GPU machine. `test_v30_kokkos` checks it to a relative 1e-10 when run on one |
@@ -122,11 +132,24 @@ The Kokkos kernels collide and stream in two passes, one node per thread,
 the layout a GPU wants; the classic code's one-pass, eight-node vectorised
 kernel is faster on a CPU. So `"openmp"` stays the choice on CPUs.
 
+With particles, 96 x 64 x 64 nodes, 40 capsules and 40 rigid spheres,
+4 threads, milliseconds per step (the particle part is the total minus the
+same run without particles):
+
+| | whole step | particle part |
+| --- | --- | --- |
+| `"openmp"` | 54 | 37 |
+| `"kokkos"`, whole fields copied each step (before stage 6) | 69 | 43 |
+| `"kokkos"`, coupling as kernels (stage 6) | 51 | 24 |
+
+On a GPU the gain should be larger, since the whole-field copies crossed the
+PCIe link; that is not measured yet (no GPU here).
+
 ## Next
 
 1. Run `test_v30_kokkos` and the bench on a GPU (a rented A100 or a
    cluster node) and record GPU against OpenMP and the speed.
-2. The immersed boundary (spreading and interpolation) and the sphere and
-   capsule updates on the GPU, so particle runs stop copying fields.
+2. Done in stage 6: the immersed-boundary coupling on the GPU. Still on
+   the CPU: membrane forces and the other per-particle mechanics.
 3. In-place (AA) streaming on the GPU, which halves the population memory.
 4. MPI domain decomposition (stage 6), which combines with either backend.
