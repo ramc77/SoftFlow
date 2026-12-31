@@ -36,6 +36,26 @@ bit; `"kokkos"` still gives the same bits as `"openmp"`.
   ran; there use `collision="regularized"`, or a larger tau.
 
 ### Fixed
+- **MPI checkpoints no longer gather the whole domain onto every process.**
+  Saving ran `MPI_Allgatherv` over the populations, so every process built a
+  buffer of Q x nx x ny x nz doubles, and restarting built a whole-domain
+  `LBFluid` on every process, which allocates the populations twice. A D3Q19
+  512^3 run on 64 processes holds 0.64 GB of populations per process but
+  needed about 20 GB to save and 41 GB to restart, so a run that fitted
+  comfortably could not be checkpointed at all, and failed hours into a
+  cluster job. Rank 0 now streams each field slab by slab and every process
+  reads back only its own slab, so the cost is one slab. The file is
+  unchanged -- byte for byte the one-process format, pinned by a new test --
+  so a run still restarts on any number of processes, or on one. A checkpoint
+  with particles is streamed the same way, through a pair of hooks on
+  `LBFluid` that route the populations past `f_`, so `SphereSuspension::save`
+  and `load` still write and read everything else unchanged.
+- An MPI checkpoint that fails now fails on every process. A file that is
+  truncated is short only for whoever reads last, and a solid mask can differ
+  in one slab alone, so the rank that noticed used to throw by itself and
+  leave the others blocked for good in the ghost-layer exchange. The same
+  applies to saving: rank 0 opens the file before any process sends, so an
+  unwritable path is an error everywhere instead of a hang.
 - Capsule contact and lubrication with solid nodes in periodic channels:
   vertices that had crossed the box (their positions are not wrapped) were
   measured at the box edge, and posts across the periodic seam were not

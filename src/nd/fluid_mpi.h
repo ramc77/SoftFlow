@@ -98,6 +98,7 @@ private:
     std::vector<Real> slice(const std::vector<Real>& global) const;   // incl. ghost layers
     std::vector<Real> gather(const std::vector<Real>& local) const;   // owned layers of all ranks
     void refreshGhosts();
+    void readOwnSlab(const std::string& path);   // loadCheckpoint's non-collective part
     int layerValues() const;
 
     LBFluidParams p_;

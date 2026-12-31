@@ -1190,7 +1190,7 @@ void LBFluid<L>::save(CheckpointWriter& w) const {
     w.pod(static_cast<std::int32_t>(L::Q));
     for (int a = 0; a < 3; ++a) w.pod(grid_.n[a]);
     w.pod(step_);
-    w.vec(f_);
+    if (save_f_) save_f_(w); else w.vec(f_);
     w.vec(rho_);
     for (const auto& v : u_) w.vec(v);
     w.vec(tau_);
@@ -1214,7 +1214,7 @@ void LBFluid<L>::load(CheckpointReader& r) {
     r.expectSize(r.pod<std::int32_t>(), L::Q, "lattice velocities");
     for (int a = 0; a < 3; ++a) r.expectSize(r.pod<Index>(), grid_.n[a], "lattice size");
     r.pod(step_);
-    r.vec(f_, static_cast<std::int64_t>(f_.size()), "populations");
+    if (load_f_) load_f_(r); else r.vec(f_, static_cast<std::int64_t>(f_.size()), "populations");
     r.vec(rho_, N_, "density");
     for (auto& v : u_) r.vec(v, N_, "velocity");
     r.vec(tau_, static_cast<std::int64_t>(tau_.size()), "local relaxation times");
