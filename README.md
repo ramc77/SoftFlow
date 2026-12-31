@@ -20,8 +20,13 @@ A C++ engine with OpenMP runs the fluid, the membranes, contacts, adhesion
 bonds and scalar transport; a LAMMPS-style Python API sets up a run in about
 twenty lines and runs it on a laptop.
 
-Developed at the Department of Natural Sciences, The Begum Nusrat Bhutto
-Women University (BNBWU), Sukkur, Sindh, Pakistan.
+Developed by:
+
+**Prof. Dr. Ram Chand**\
+Professor of Physics\
+Head, Computational Physics Research Group\
+[The Begum Nusrat Bhutto Women University](https://www.bnbwu.edu.pk/research-areas/), Sukkur, Sindh, Pakistan\
+Research Group: [sites.google.com/view/ram-cplab](https://sites.google.com/view/ram-cplab)
 
 <p align="center">
     <img src="docs/images/softflow_banner.png" width="90%" alt="SoftFlow: capsule in shear, platelet margination, adhesion and quasi-2D clogging" />
