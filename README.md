@@ -281,13 +281,15 @@ install problems.
 ## Release notes
 
 **Unreleased, on `main`**
-- v2.0.3 fixes: viscosity contrast with power-law and Carreau fluids, WLC stiffness, a 2D capsule-in-shear benchmark.
-- 3D stages 0 and 1: a 2D regression gate in CI, dimension templates, and the 3D fluid on the same commands as 2D.
+- 3D mode, stages 0-6: a 2D regression gate in CI, the 3D fluid on the same commands as 2D, deformable
+  capsules, contact, adhesion and scalars, a Kokkos GPU backend, MPI over many processes, and a
+  mass-conserving free surface.
 - Details in the [changelog](CHANGELOG.md).
 
 | Version | Date | Highlights | Get it |
 | --- | --- | --- | --- |
-| [**v2.0.2**](https://github.com/ramc77/SoftFlow/releases/tag/v2.0.2) | Dec 28, 2026 | Quasi-2D contact, bond and rheology fixes | `git checkout v2.0.2` |
+| [**v2.0.3**](https://github.com/ramc77/SoftFlow/releases/tag/v2.0.3) | Dec 31, 2026 | Viscosity contrast with non-Newtonian fluids, WLC stiffness | `git checkout v2.0.3` |
+| [v2.0.2](https://github.com/ramc77/SoftFlow/releases/tag/v2.0.2) | Dec 28, 2026 | Quasi-2D contact, bond and rheology fixes | `git checkout v2.0.2` |
 | [v2.0.1](https://github.com/ramc77/SoftFlow/releases/tag/v2.0.1) | Dec 25, 2026 | Open channels, scalars and the wheel fixed | `git checkout v2.0.1` |
 | [v2.0](https://github.com/ramc77/SoftFlow/releases/tag/v2.0) | Dec 24, 2026 | Quasi-2D (Hele-Shaw) mode with 3D particles | `git checkout v2.0` |
 | [v1.2](https://github.com/ramc77/SoftFlow/releases/tag/v1.2) | Dec 24, 2026 | Clogging of soft, sticky particles | `git checkout v1.2` |
