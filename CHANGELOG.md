@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.0.3 (unreleased)
+## v2.0.3 — 2026-12-31
 
 Fixes from the December 29 review. **Results change for non-Newtonian runs
 with viscosity contrast and for WLC membranes with automatic parameters.**

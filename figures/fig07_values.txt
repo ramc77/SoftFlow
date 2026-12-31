@@ -1,0 +1,8 @@
+Lambda, theta* [deg] (SoftFlow), reference LBM, reference BIM (references read from Fig. 8 of Kaoui & Harting 2016)
+1, 28.68, 28.5, 26.0
+2, 23.32, 23.0, 19.5
+3, 18.80, 18.5, 13.5
+4, 14.54, 14.5, 6.0
+5, 9.86, 10.0, -
+6, 2.09, -, -
+tumbling at Lambda = [7.0, 8.0]; reference thresholds: {'LBM (Kaoui & Harting)': 6.2, 'BIM (Beaucourt et al.)': 4.5, 'KS2D (Keller-Skalak theory)': 3.7}
