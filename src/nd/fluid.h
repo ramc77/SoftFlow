@@ -25,6 +25,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -354,6 +355,13 @@ private:
     bool fs_ready_ = false, fs_pending_ = false;
     std::int64_t wetted_ = 0;
     std::int64_t step_ = 0;
+    // Set only while an MPI run writes or reads a checkpoint: the populations
+    // go through these, slab by slab, instead of being held whole in f_. A
+    // one-process run leaves them null and writes and reads f_ directly. They
+    // exist because the populations are the one field an MPI rank must not
+    // hold for the whole box. See fluid_mpi.cpp.
+    std::function<void(CheckpointWriter&)> save_f_;
+    std::function<void(CheckpointReader&)> load_f_;
     bool has_gravity_ = false;
     Real inlet_scale_ = 1.0;
     // MRT: orthonormal-row moment matrix (Q x Q, row-major), its inverse, and

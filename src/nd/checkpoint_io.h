@@ -75,6 +75,13 @@ public:
         in_.read(static_cast<char*>(p), static_cast<std::streamsize>(n));
         if (!in_) throw std::runtime_error("checkpoint: " + path_ + " ends early");
     }
+    /// Step over n bytes without reading them, for a reader that wants only
+    /// part of an array (the MPI path takes just its own slab of each field).
+    void skip(size_t n) {
+        if (!n) return;
+        in_.seekg(static_cast<std::streamoff>(n), std::ios::cur);
+        if (!in_) throw std::runtime_error("checkpoint: " + path_ + " ends early");
+    }
     template <class T>
     T pod() {
         T v;

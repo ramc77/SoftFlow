@@ -110,9 +110,17 @@ cluster.
   that says so.
 - Data files (`data_output`), clogging and metrics output are refused under
   MPI for now; VTK files and checkpoints work.
+- A fluid checkpoint is streamed: rank 0 writes each field slab by slab and
+  every process reads back only its own slab, so saving and restarting cost
+  one slab on top of the run, not the whole box. The file is still the
+  one-process format, so a run restarts on any number of processes, or on
+  one.
+- A checkpoint with particles is streamed the same way: the populations go
+  slab by slab, and the rest of the file (the particles and the whole-domain
+  fields they already need) is written and read as on one process.
 - With particles, every process keeps whole-domain fields for them
   (density, velocity, force, shear rate; about 70 bytes per node of the whole
-  box, but no populations). Fields asked for from Python, and output, are
+  box, and no populations). Fields asked for from Python, and output, are
   gathered to every process. Each slab must hold fewer than 2³¹ nodes.
 - With particles, the particle work is repeated on every process and the
   per-step gathers cost communication; this suits dilute suspensions.

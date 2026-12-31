@@ -16,7 +16,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <functional>
+#include <iterator>
 
 using namespace softflow;
 using namespace softflow::nd;
@@ -30,6 +32,11 @@ LBFluidParams box(Index nx, Index ny, Index nz, LBCollision c) {
     p.collision = c;
     p.body_force = {2e-6, -1e-6, 5e-7};
     return p;
+}
+
+std::vector<char> fileBytes(const char* path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::vector<char>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
 std::vector<std::uint8_t> blocks(const LBFluidParams& p) {
@@ -156,6 +163,61 @@ TEST_CASE("MPI checkpoints restart on any rank count") {
     }
 }
 
+TEST_CASE("MPI checkpoints are byte for byte the one-process file") {
+    // The MPI writer streams each field slab by slab instead of gathering it,
+    // so it spells out the field order that LBFluid::save holds in fluid.cpp.
+    // Comparing the bytes pins the two together: change the order in one and
+    // this fails, instead of the files quietly drifting apart.
+    LBFluidParams p = box(10, 8, 9, LBCollision::BGK);
+    p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::WALL, LBFace::WALL};
+    const auto m = blocks(p);
+    MPIFluid<D3Q19Lattice> a(p);
+    a.setSolidMask(m);
+    a.initialize({0.01, 0.0, 0.0});
+    for (int s = 0; s < 12; ++s) a.step();
+    a.saveCheckpoint("test_v30_mpi_bytes_mpi.sfck");
+    if (a.rank() == 0) {
+        LBFluid<D3Q19Lattice> one(p);
+        one.setSolidMask(m);
+        one.initialize({0.01, 0.0, 0.0});
+        for (int s = 0; s < 12; ++s) one.step();
+        CheckpointWriter w("test_v30_mpi_bytes_one.sfck");
+        w.pod(static_cast<std::uint8_t>(0));
+        one.save(w);
+        w.pod(static_cast<std::uint8_t>(0));
+        w.close();
+        const auto mpi_bytes = fileBytes("test_v30_mpi_bytes_mpi.sfck");
+        const auto one_bytes = fileBytes("test_v30_mpi_bytes_one.sfck");
+        CHECK(mpi_bytes.size() == one_bytes.size());
+        CHECK(mpi_bytes == one_bytes);
+        std::remove("test_v30_mpi_bytes_mpi.sfck");
+        std::remove("test_v30_mpi_bytes_one.sfck");
+    }
+}
+
+TEST_CASE("MPI checkpoint load fails on every rank at once") {
+    // Each rank reads only its own slab, so a solid mask that differs in one
+    // slab is visible to one rank alone. It still has to throw everywhere, or
+    // the ranks that succeeded block for good in refreshGhosts. A regression
+    // here is a hang, so it shows up as a ctest timeout rather than a failure.
+    LBFluidParams p = box(10, 8, 9, LBCollision::BGK);
+    p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::WALL, LBFace::WALL};
+    const auto m = blocks(p);
+    MPIFluid<D3Q19Lattice> a(p);
+    a.setSolidMask(m);
+    a.initialize({0.01, 0.0, 0.0});
+    a.step();
+    a.saveCheckpoint("test_v30_mpi_mask.sfck");
+    auto other = m;
+    const auto mid = static_cast<size_t>(3 + p.nx * (3 + p.ny * 4));   // one node, a middle slab
+    other[mid] = other[mid] ? 0 : 1;
+    MPIFluid<D3Q19Lattice> b(p);
+    b.setSolidMask(other);
+    b.initialize();
+    CHECK_THROWS(b.loadCheckpoint("test_v30_mpi_mask.sfck"));
+    if (a.rank() == 0) std::remove("test_v30_mpi_mask.sfck");
+}
+
 TEST_CASE("MPI particles: all on every rank, the same bits as one process") {
     LBFluidParams p = box(16, 12, 13, LBCollision::TRT);
     p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::WALL, LBFace::WALL};
@@ -206,6 +268,50 @@ TEST_CASE("MPI particles: all on every rank, the same bits as one process") {
         std::printf("%d rank(s) = one process, sphere and capsule, restart at 15: %zu values differ\n", fr.size(), diff);
     CHECK(diff == 0);
     if (fr.rank() == 0) std::remove(path.c_str());
+}
+
+TEST_CASE("MPI suspension checkpoints are byte for byte the one-process file") {
+    // The populations go through LBFluid::save_f_ while SphereSuspension::save
+    // writes all the rest, so the file still has to be the one-process one.
+    LBFluidParams p = box(16, 12, 13, LBCollision::TRT);
+    p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::WALL, LBFace::WALL};
+    p.body_force = {3e-6, 0.0, 0.0};
+    SphereParams sp;
+    sp.gravity = {0.0, 0.0, -2e-6};
+    auto fill = [](SphereSuspension<D3Q19Lattice>& s) {
+        RigidSphere a;
+        a.center = {5.0, 6.0, 6.5};
+        a.radius = 2.5;
+        a.density = 1.3;
+        s.addSphere(a);
+        MembraneParams3D mp;
+        mp.Gs = 0.02;
+        s.addCapsule(TriMesh::icosphere(2, 3.0, {11.0, 6.0, 7.0}), mp);
+    };
+    MPIFluid<D3Q19Lattice> fm(p);
+    fm.initialize({0.0, 0.0, 0.0});
+    MPISuspension<D3Q19Lattice> many(fm, sp);
+    fill(many.suspension());
+    many.run(15);
+    many.saveCheckpoint("test_v30_mpi_sus_mpi.sfck");
+    if (fm.rank() == 0) {
+        LBFluid<D3Q19Lattice> f1(p);
+        f1.initialize({0.0, 0.0, 0.0});
+        SphereSuspension<D3Q19Lattice> one(f1, sp);
+        fill(one);
+        one.run(15);
+        CheckpointWriter w("test_v30_mpi_sus_one.sfck");
+        w.pod(static_cast<std::uint8_t>(1));
+        one.save(w);
+        w.pod(static_cast<std::uint8_t>(0));
+        w.close();
+        const auto a = fileBytes("test_v30_mpi_sus_mpi.sfck");
+        const auto b = fileBytes("test_v30_mpi_sus_one.sfck");
+        CHECK(a.size() == b.size());
+        CHECK(a == b);
+        std::remove("test_v30_mpi_sus_mpi.sfck");
+        std::remove("test_v30_mpi_sus_one.sfck");
+    }
 }
 
 TEST_CASE("MPI refuses what it cannot split") {
