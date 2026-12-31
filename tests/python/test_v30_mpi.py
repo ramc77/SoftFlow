@@ -20,6 +20,18 @@ from pysoftflow import SoftFlowSimulation
 HAVE_MPI = sc.mpi_enabled()
 MPIRUN = shutil.which("mpirun") or shutil.which("mpiexec")
 
+
+def _mpirun_args(n):
+    """mpirun -n n, letting Open MPI start more processes than the machine has cores."""
+    args = [MPIRUN, "-n", str(n)]
+    try:
+        v = subprocess.run([MPIRUN, "--version"], capture_output=True, text=True, timeout=30)
+        if "Open MPI" in v.stdout + v.stderr or "OpenRTE" in v.stdout + v.stderr:
+            args.append("--oversubscribe")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return args
+
 SCRIPT = textwrap.dedent('''
     import sys, numpy as np
     from pysoftflow import SoftFlowSimulation
@@ -72,7 +84,7 @@ def test_mpi_matches_one_process(tmp_path, ranks):
     one = str(tmp_path / "one")
     many = str(tmp_path / "many")
     subprocess.run([sys.executable, str(script), "serial", one], check=True, env=env, timeout=600)
-    subprocess.run([MPIRUN, "-n", str(ranks), sys.executable, str(script), "mpi", many],
+    subprocess.run(_mpirun_args(ranks) + [sys.executable, str(script), "mpi", many],
                    check=True, env=env, timeout=600)
     a, b = np.load(one + ".npz"), np.load(many + ".npz")
     for k in ("u", "r", "x"):
