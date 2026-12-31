@@ -60,7 +60,7 @@ def test_same_script_runs_in_2d_and_3d():
             s.boundary(x="periodic", y="wall", z="periodic")
         if dim == 2:
             s.boundary(x="periodic", y="wall")
-        s.fluid(tau=0.8)
+        s.fluid(tau=0.8, collision="bgk")   # the 2D engine's operator (3D defaults to TRT)
         s.body_force(1e-6)
         s.run(6000)
         return s
@@ -74,6 +74,17 @@ def test_same_script_runs_in_2d_and_3d():
     pa, pb = ua[0][:, 10], ub[0][2, :, 10]
     assert pa[0] == pb[0] == 0.0 and pa[-1] == pb[-1] == 0.0
     assert np.max(np.abs(pa - pb)) / pa.max() < 1e-6
+
+
+def test_3d_defaults_to_trt_and_2d_to_bgk():
+    s3 = SoftFlowSimulation().domain(12, 10, 8, dim=3).fluid(tau=0.9)
+    s2 = SoftFlowSimulation().domain(12, 10).fluid(tau=0.9)
+    assert s3._fluid_config["collision"] == "trt"
+    assert s2._fluid_config["collision"] == "bgk"
+    import softflow_core as sc
+    assert LBFluid(8, 8, 8)._p.collision == sc.LBCollision.TRT
+    assert LBFluid(8, 8, 1, lattice="D2Q9")._p.collision == sc.LBCollision.BGK
+    assert SoftFlowSimulation().domain(12, 10, 8, dim=3).fluid(tau=0.9, collision="bgk")._fluid_config["collision"] == "bgk"
 
 
 def test_d2q9_on_the_shared_code_equals_a_d3q19_slab():

@@ -445,7 +445,7 @@ class SoftFlowSimulation:
         inlet_density: Optional[float] = None,
         pressure: Optional[float] = None,
         use_mrt: bool = False,
-        collision: str = "bgk",
+        collision: Optional[str] = None,
         max_lattice_force: Optional[float] = None,
         mrt_lambda: Optional[float] = None,
         trt_lambda: Optional[float] = None,
@@ -478,9 +478,12 @@ class SoftFlowSimulation:
         use_mrt : bool
             Use MRT collision instead of BGK. Deprecated; use ``collision="mrt"``.
         collision : str
-            Collision operator: ``"bgk"`` (default), ``"mrt"``, or ``"regularized"``.
+            Collision operator. 2D: ``"bgk"`` (default), ``"mrt"``, or ``"regularized"``.
             Regularized BGK (Latt & Chopard 2006) gives better stability at low tau.
-            3D: ``"bgk"``, ``"trt"`` (two relaxation times) or ``"regularized"``.
+            3D: ``"trt"`` (default; two relaxation times, Lambda = 3/16, so
+            bounce-back walls and particle surfaces sit at the same place for
+            every tau), ``"bgk"``, ``"mrt"`` or ``"regularized"``. Below tau
+            ~ 0.53 with fast flow, ``"regularized"`` is the more stable choice.
         max_lattice_force : float, optional
             IBM/body-force per-cell magnitude cap (default 0.01). Membrane
             forces during dense collisions can exceed the default cap and
@@ -504,6 +507,8 @@ class SoftFlowSimulation:
             return self._fluid_3d(type, tau, density, viscosity, inlet_velocity, outlet_density,
                                   inlet_density, use_mrt, collision, max_lattice_force,
                                   mrt_lambda, trt_lambda)
+        if collision is None:
+            collision = "bgk"   # the 2D default (the v2.x engine has no TRT)
         if trt_lambda is not None or collision == "trt":
             raise ValueError("collision='trt' is the 3D fluid's operator; in 2D use collision='mrt', "
                              "whose mrt_lambda (default 3/16) gives the same wall placement")
@@ -561,6 +566,8 @@ class SoftFlowSimulation:
             raise ValueError(f"Unknown fluid type: {type!r}. Choose from {list(_FLUID_PRESETS.keys())}")
         if use_mrt:
             collision = "mrt"
+        if collision is None:
+            collision = "trt"   # the 3D default (v3.0): walls half-way for every tau
         if collision not in ("bgk", "trt", "regularized", "mrt"):
             raise ValueError(f"3D collision must be 'bgk', 'trt', 'regularized' or 'mrt', got {collision!r}")
         if mrt_lambda is not None and collision != "mrt":

@@ -45,8 +45,9 @@ class LBFluid:
     lattice : str
         ``"D3Q19"`` (default), ``"D3Q27"`` or ``"D2Q9"`` (needs nz = 1).
     collision : str
-        ``"bgk"`` (default), ``"trt"`` (two relaxation times, walls exactly
-        half-way for any tau) or ``"regularized"``.
+        ``"trt"`` (two relaxation times, walls exactly half-way for any tau;
+        the default on D3Q19 and D3Q27), ``"bgk"`` (the default on D2Q9),
+        ``"mrt"`` or ``"regularized"``.
     density : float
         Initial and reference density (default 1).
     backend, fallback, threads :
@@ -58,7 +59,7 @@ class LBFluid:
 
     def __init__(self, nx: int, ny: int, nz: int, *, tau: Optional[float] = None,
                  viscosity: Optional[float] = None, lattice: str = "D3Q19",
-                 collision: str = "bgk", density: float = 1.0,
+                 collision: Optional[str] = None, density: float = 1.0,
                  backend: str = "openmp", fallback: Optional[str] = None,
                  threads: Optional[int] = None, mpi: bool = False):
         from .backends import resolve_backend, apply_backend, check_mpi
@@ -70,6 +71,8 @@ class LBFluid:
             raise ValueError(f"lattice must be one of {_LATTICES}")
         if lattice == "D2Q9" and int(nz) != 1:
             raise ValueError("the D2Q9 lattice needs nz = 1")
+        if collision is None:
+            collision = "bgk" if lattice == "D2Q9" else "trt"
         if collision.lower() not in _COLLISIONS:
             raise ValueError(f"collision must be one of {_COLLISIONS}")
         if tau is not None and viscosity is not None:

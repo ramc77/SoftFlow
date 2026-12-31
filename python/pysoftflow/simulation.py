@@ -138,7 +138,7 @@ class Simulation:
         inlet_velocity: Optional[float] = None,
         outlet_density: Optional[float] = None,
         tau: Optional[float] = None,
-        collision: str = "bgk",
+        collision: Optional[str] = None,
     ) -> "Simulation":
         """Configure fluid parameters.
 
@@ -155,15 +155,15 @@ class Simulation:
         tau : float, optional
             BGK relaxation time (overrides viscosity if both given).
         collision : str
-            Collision operator: ``"bgk"``, ``"mrt"``, or ``"regularized"``;
-            in 3D also ``"trt"``.
+            Collision operator: ``"bgk"`` (2D default), ``"mrt"``, or
+            ``"regularized"``; in 3D also ``"trt"`` (the 3D default).
         """
         if self.dim == 3:
             kw = {k: v for k, v in dict(viscosity=viscosity, density=density,
                                         inlet_velocity=inlet_velocity,
                                         outlet_density=outlet_density, tau=tau).items()
                   if v is not None}
-            self._fluid3 = dict(kw, collision=collision)
+            self._fluid3 = dict(kw, collision=collision) if collision is not None else dict(kw)
             self._s3.fluid(**self._fluid3)
             return self
         fp = self._params.fluid

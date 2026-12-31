@@ -69,7 +69,7 @@ dimension-templated code in the same way.
 | Part | Choice |
 | --- | --- |
 | Lattice | D3Q19 (default) or D3Q27 |
-| Collision | BGK, TRT (magic parameter Lambda = 3/16 by default) or regularised BGK; Guo forcing in all three |
+| Collision | TRT (the default from the Dec 31 review; magic parameter Lambda = 3/16, so walls sit half-way for every tau), BGK, MRT or regularised BGK; Guo forcing in all of them |
 | Viscosity | Newtonian, power law, Carreau; local relaxation time from the non-equilibrium stress, one step behind, clamped to `[tau_min, tau_max]` |
 | Walls | half-way bounce-back on any face with an optional wall velocity; in the front end the wall is the first and last node layer, as in 2D |
 | Obstacles | any solid mask, half-way bounce-back |

@@ -425,7 +425,7 @@ def build(sim):
         raise ValueError("each wall axis needs at least 3 nodes (two wall layers and one fluid layer)")
     fc = sim._fluid_config
     fl = LBFluid(inner[2], inner[1], inner[0], tau=fc.get("tau", 0.8), lattice=sim._lattice,
-                 collision=fc.get("collision", "bgk"), density=fc.get("rho0", 1.0),
+                 collision=fc.get("collision", "trt"), density=fc.get("rho0", 1.0),
                  backend=sim._backend, fallback=sim._backend_fallback, threads=sim._threads,
                  mpi=getattr(sim, "_mpi", False))
     if "trt_lambda" in fc:
@@ -1262,7 +1262,7 @@ def info_lines(sim) -> list:
     d, b, fc = sim._domain, sim._boundary, sim._fluid_config
     lines = [f"  Domain: {d['nx']} x {d['ny']} x {d['nz']} (3D, {sim._lattice})",
              f"  Boundaries: x={b['x']}, y={b['y']}, z={b['z']}",
-             f"  Fluid: tau={fc.get('tau', 0.8)}, collision={fc.get('collision', 'bgk')}, "
+             f"  Fluid: tau={fc.get('tau', 0.8)}, collision={fc.get('collision', 'trt')}, "
              f"rho0={fc.get('rho0', 1.0)}"]
     if sim._rheology:
         lines.append(f"  Rheology: {sim._rheology['model']}")

@@ -1,5 +1,31 @@
 # Changelog
 
+## v3.0 review fixes (unreleased)
+
+### Changed
+- **The 3D fluid now uses TRT by default** (two relaxation times, Lambda =
+  3/16; Ginzburg, Verhaeghe and d'Humieres 2008). With BGK the half-way
+  bounce-back wall moves with tau, so walls and particle surfaces sat at a
+  slightly different place for each viscosity: plane Poiseuille was 2.3% off
+  at tau 1.5 and 5.9% at tau 2, and a sphere of radius 5 acted as radius
+  4.79 at tau 1.5. With TRT both are within about 1% for tau 0.6 to 2.
+  `fluid(collision="bgk")` gives the old behaviour. Only 3D runs that did
+  not name a collision change; 2D and quasi-2D keep BGK and their results.
+  Very low tau: in a duct with a post at u = 0.06, TRT ran stably down to
+  tau = 0.53 but not at 0.51 or 0.52, where BGK and regularised BGK still
+  ran; there use `collision="regularized"`, or a larger tau.
+
+### Fixed
+- Capsule contact and lubrication with solid nodes in periodic channels:
+  vertices that had crossed the box (their positions are not wrapped) were
+  measured at the box edge, and posts across the periodic seam were not
+  seen. The wall distance now wraps periodic axes.
+- A rigid sphere or ellipsoid started faster than the fluid around it lost
+  the momentum given to its inner fluid on the first step. Total momentum is
+  now conserved from step 1.
+- Exact-zero and same-bits test checks allow round-off in -ffast-math
+  builds (the default local build); the strict build still checks bits.
+
 ## v3.0 stage 6 (unreleased): MPI, one 3D domain over many processes
 
 **No result changes**: MPI is a build option, off by default; without it, and
