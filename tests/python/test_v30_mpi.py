@@ -26,7 +26,8 @@ def _mpirun_args(n):
     args = [MPIRUN, "-n", str(n)]
     try:
         v = subprocess.run([MPIRUN, "--version"], capture_output=True, text=True, timeout=30)
-        if "Open MPI" in v.stdout + v.stderr or "OpenRTE" in v.stdout + v.stderr:
+        text = v.stdout + v.stderr
+        if any(k in text for k in ("Open MPI", "OpenRTE", "PRRTE", "prterun")) or shutil.which("ompi_info"):
             args.append("--oversubscribe")
     except (OSError, subprocess.SubprocessError):
         pass
@@ -80,7 +81,8 @@ def test_mpi_matches_one_process(tmp_path, ranks):
     # PMIX_ variables that would tie mpirun's processes to it: leave them out.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("OMPI_", "PMIX_", "PMI_"))}
     env.update(OMP_NUM_THREADS="1", OMPI_ALLOW_RUN_AS_ROOT="1",
-               OMPI_ALLOW_RUN_AS_ROOT_CONFIRM="1", OMPI_MCA_rmaps_base_oversubscribe="1")
+               OMPI_ALLOW_RUN_AS_ROOT_CONFIRM="1", OMPI_MCA_rmaps_base_oversubscribe="1",
+               PRTE_MCA_rmaps_default_mapping_policy=":oversubscribe")   # Open MPI 5
     one = str(tmp_path / "one")
     many = str(tmp_path / "many")
     subprocess.run([sys.executable, str(script), "serial", one], check=True, env=env, timeout=600)
