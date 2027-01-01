@@ -1,0 +1,17 @@
+# Fig. 3 of arXiv:2207.09586, second hand. a/R = 0.1, Re = u0 R / nu (u0 centreline).
+# Extraction uncertainty about 2 in Re and 0.005 in r/R.
+source,Re,r_over_R
+sphere simulation (arXiv:2207.09586),15.0,0.583
+sphere simulation (arXiv:2207.09586),25.0,0.593
+sphere simulation (arXiv:2207.09586),50.0,0.624
+sphere simulation (arXiv:2207.09586),100.0,0.67
+sphere simulation (arXiv:2207.09586),150.0,0.7
+sphere simulation (arXiv:2207.09586),200.0,0.716
+sphere simulation (arXiv:2207.09586),250.0,0.731
+sphere simulation (arXiv:2207.09586),400.0,0.757
+sphere simulation (arXiv:2207.09586),500.0,0.766
+sphere simulation (arXiv:2207.09586),600.0,0.773
+Segre & Silberberg 1961,43.2,0.606
+Segre & Silberberg 1961,51.6,0.641
+Segre & Silberberg 1961,117.6,0.699
+Segre & Silberberg 1961,174.0,0.721
