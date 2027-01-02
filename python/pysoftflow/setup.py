@@ -1205,7 +1205,8 @@ class SoftFlowSimulation:
         iterations : int, optional
             Number of constraint passes per step for rigid capsules (>= 1).
             1 already gives ~1-2 % slip; 2-3 tightens it further. Not given:
-            2 in 2D, the engine's own default (3) in 3D.
+            2, except in a 3D call that sets membrane_iterations, which leaves
+            the rigid-body passes as they were.
         membrane_iterations : int
             3D deformable capsules: passes of the semi-implicit membrane force
             (0, the default: explicit). Use 4 when a stiff membrane (large
@@ -1220,6 +1221,8 @@ class SoftFlowSimulation:
                 raise ValueError("ibm membrane_iterations must be >= 0")
             if not 0.0 < membrane_relaxation <= 1.0:
                 raise ValueError("ibm membrane_relaxation must be in (0, 1]")
+            if iterations is None and not membrane_iterations:
+                iterations = 2   # a bare ibm() keeps its earlier meaning
             self._ibm_config = {"membrane_iterations": int(membrane_iterations),
                                 "membrane_relaxation": float(membrane_relaxation)}
             if iterations is not None:
