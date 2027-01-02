@@ -161,17 +161,21 @@ one tube, and the lower flow rate means the actual Ca is well below nominal.
 D = 30 um and above were not run.
 
 **Follow-up: do cells act larger than they are?** An immersed boundary acts
-outside the marker surface (about 0.7 nodes for spherical capsules), which for
-red cells at R_c 6 would mean 66 % more apparent volume. Two tests; the
-explanation is **not confirmed**:
+outside the marker surface (about 0.7 nodes for spherical capsules).
 
-- One cell on the axis of a D = 12 um tube (`t3_diag.py`, lambda 1): excess
-  resistance over the empty tube 0.293, 0.299, 0.197 at R_c 6, 9, 12. An
-  apparent-size error would make it fall steadily. It does not, and the cell's
-  final shape and position were not checked.
-- D = 20 um, R_c 6, H_T 0.18 (apparent H_T about 0.29): relative viscosity
-  2.16 and H_T/H_D 0.855. The Pries fits at H_T 0.30 give 1.51 and 0.72, so a
-  larger apparent cell does not by itself explain the disagreement.
+- One cell on the axis of a D = 12 um tube (`t3_diag.py`, lambda 1, the same
+  physical time at each resolution): excess resistance over the empty tube
+  **0.293, 0.270, 0.201, 0.155 at R_c 6, 9, 12, 15**. In all four the cell
+  stays on the axis with nearly the same shape and wall gap and the flow is
+  nearly steady (R_c 6 loses 3.5 % of its volume). So a coarse cell obstructs
+  the flow too much, by a factor of at least 1.9 at R_c 6 compared with
+  R_c 15. It is still falling, so no converged value can be given. The mesh
+  has 642 vertices at R_c 6 and 2562 above; vertex spacing is about 0.75 nodes
+  at R_c 6 and 12 but 0.94 at R_c 15, where leakage could lower the value.
+- D = 20 um, R_c 6, H_T 0.18 (apparent H_T about 0.29 if volume scales by
+  1.66): relative viscosity 2.16 and H_T/H_D 0.855, against Pries fits of 1.51
+  and 0.72 at H_T 0.30. That volume estimate does not account for all of the
+  disagreement.
 
 ## 6. Problems found
 
