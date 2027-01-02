@@ -4,6 +4,15 @@ What each release added, as the README told it at release time. The full
 list of changes is in the [changelog](../CHANGELOG.md), and the releases
 themselves are on [GitHub](https://github.com/ramc77/SoftFlow/releases).
 
+## v3.0.0: 3D
+
+A 3D mode on the same Python commands: D3Q19/D3Q27 fluid, deformable capsules
+and red cells, rigid spheres and ellipsoids, contact, adhesion, scalar
+transport, two-phase and free-surface flow, with optional Kokkos and MPI
+builds. 2D and quasi-2D results are as in v2.0.3. The GPU (CUDA) build has
+not been run on a GPU, and dense red-cell tube flow disagrees with experiment
+([validation](../validation/3d/REPORT.md)).
+
 ## v2.0.1: fixes for open channels, scalars and installs
 
 v2.0.1 corrects v2.0 without new physics. **Results change for channels

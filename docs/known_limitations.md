@@ -1,4 +1,8 @@
-# Known limitations (v2.0.1)
+# Known limitations
+
+The list below is about the 2D and quasi-2D engine. For 3D see the
+[README](../README.md#limitations) and the
+[validation report](../validation/3d/REPORT.md).
 
 An independent review of v2.0 (December 2026) reproduced the issues below.
 The ones under "Fixed in v2.0.1" have a regression test. The others are

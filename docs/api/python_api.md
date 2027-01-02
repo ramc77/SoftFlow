@@ -25,7 +25,7 @@ with no 3D version raises `NotAvailableIn3D`: `quasi2d()`, the ML surrogate,
 rigid shapes other than spheres and ellipsoids, and the accessors of 2D
 engine objects (`core`, `field`, `capsules`, `lbm_solver`, `params`). Commands
 that set up a particle or gravity must come **after** `domain(..., dim=3)`.
-3D is unreleased (on `main`). See [theory](../theory/README.md) and
+3D is new in v3.0. See [theory](../theory/README.md) and
 [tutorials](../tutorials/README.md).
 
 Every configuration method returns `self`, so calls can chain. The
