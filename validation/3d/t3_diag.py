@@ -43,13 +43,23 @@ def run(Rc, D_um, cell, tau=1.0, U=0.025, Ca=0.34):
         x = np.array(m.x)
         m.x = (np.array([L / 2, c, c]) + np.c_[x[:, 2], x[:, 0], x[:, 1]]).tolist()
         sus.addCapsule(m, p)
-    chunk, hist = int(250 * Rc), []
-    for k in range(40):                         # until the flow rate is steady
+        V0 = sus.capsule(0).volume()
+    chunk = int(250 * Rc)
+    nchunk = 16 if cell else 6                  # the same physical time at every Rc
+    for k in range(nchunk):
         sus.run(chunk)
-        hist.append(float(np.array(f.velocity(0))[~mask].mean()))
-        if k >= 3 and abs(hist[-1] / hist[-2] - 1) < 2e-3 and abs(hist[-2] / hist[-3] - 1) < 2e-3:
-            break
-    return hist[-1], (k + 1) * chunk
+        Um = float(np.array(f.velocity(0))[~mask].mean())
+        if cell:                                # history: flow, position, shape
+            cap = sus.capsule(0)
+            v = np.array(cap.positions)
+            cm = np.array(cap.centroid())
+            ext = np.ptp(v, axis=0) / Rc
+            append_csv("t3_diag_history.csv", dict(
+                Rc=Rc, D_um=D_um, step=(k + 1) * chunk, U=Um,
+                off_axis=float(np.hypot(cm[1] - c, cm[2] - c)) / Rc,
+                len_x=ext[0], len_y=ext[1], len_z=ext[2], volume_ratio=cap.volume() / V0,
+                min_wall_gap=(Re - np.hypot(v[:, 1] - c, v[:, 2] - c).max()) / Rc))
+    return Um, nchunk * chunk
 
 
 if __name__ == "__main__":
