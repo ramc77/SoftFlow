@@ -5,7 +5,7 @@ the same physical problem at several resolutions (Rc = nodes per cell radius).
 The excess resistance over the empty tube at the same resolution,
 U_empty / U_cell - 1, should not depend on Rc if the cell size is resolved.
 Settings follow t3_tube.py, except viscosity ratio 1 and semi-implicit force.
-Developed by Prof. Ram.   OMP_NUM_THREADS=1 python t3_diag.py Rc [D_um]
+Developed by Prof. Ram.   OMP_NUM_THREADS=1 python t3_diag.py Rc [D_um] [mesh_level]
 """
 import sys
 
@@ -14,7 +14,7 @@ from common import *
 R_UM = 3.91
 
 
-def run(Rc, D_um, cell, tau=1.0, U=0.025, Ca=0.34):
+def run(Rc, D_um, cell, tau=1.0, U=0.025, Ca=0.34, level=0, tag=""):
     dx = R_UM / Rc
     Rt = D_um / 2 / dx
     mu = (tau - 0.5) / 3
@@ -31,6 +31,7 @@ def run(Rc, D_um, cell, tau=1.0, U=0.025, Ca=0.34):
     prof = np.where(disc, 2 * U * np.clip(1 - (y ** 2 + z ** 2) / Re ** 2, 0, 1), 0.0)
     ux = np.repeat(prof[:, :, None], L, axis=2).ravel()
     f.initializeFields(np.ones(ux.size), ux, 0 * ux, 0 * ux)
+    level = level or (3 if Rc < 9 else 4)      # 642 or 2562 vertices
     sp = sc.SphereParams()
     sp.membrane_iterations = 4
     sus = sc.SphereSuspension_D3Q19(f, sp)
@@ -39,7 +40,7 @@ def run(Rc, D_um, cell, tau=1.0, U=0.025, Ca=0.34):
         p = sc.MembraneParams3D()
         p.law = sc.MembraneLaw3D.SKALAK
         p.Gs, p.C, p.kb, p.kA = Gs, 100.0, 2 * 0.0025 * Gs * Rc * Rc / np.sqrt(3), Gs
-        m = sc.TriMesh.redCell(3 if Rc < 9 else 4, Rc)
+        m = sc.TriMesh.redCell(level, Rc)
         x = np.array(m.x)
         m.x = (np.array([L / 2, c, c]) + np.c_[x[:, 2], x[:, 0], x[:, 1]]).tolist()
         sus.addCapsule(m, p)
@@ -54,7 +55,7 @@ def run(Rc, D_um, cell, tau=1.0, U=0.025, Ca=0.34):
             v = np.array(cap.positions)
             cm = np.array(cap.centroid())
             ext = np.ptp(v, axis=0) / Rc
-            append_csv("t3_diag_history.csv", dict(
+            append_csv(f"t3_diag_history{tag}.csv", dict(
                 Rc=Rc, D_um=D_um, step=(k + 1) * chunk, U=Um,
                 off_axis=float(np.hypot(cm[1] - c, cm[2] - c)) / Rc,
                 len_x=ext[0], len_y=ext[1], len_z=ext[2], volume_ratio=cap.volume() / V0,
@@ -65,7 +66,9 @@ def run(Rc, D_um, cell, tau=1.0, U=0.025, Ca=0.34):
 if __name__ == "__main__":
     Rc, D_um = float(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) > 2 else 12.0
     U0, _ = run(Rc, D_um, cell=False)
-    U1, steps = run(Rc, D_um, cell=True)
-    append_csv("t3_diag_single_cell.csv", dict(Rc=Rc, D_um=D_um, U_empty=U0, U_cell=U1,
+    level = int(sys.argv[3]) if len(sys.argv) > 3 else 0     # mesh refinement
+    tag = f"_level{level}" if level else ""
+    U1, steps = run(Rc, D_um, cell=True, level=level, tag=tag)
+    append_csv(f"t3_diag_single_cell{tag}.csv", dict(Rc=Rc, D_um=D_um, U_empty=U0, U_cell=U1,
                                                excess=U0 / U1 - 1, steps=steps))
     print(f"Rc {Rc:g}: excess resistance {U0 / U1 - 1:.4f}  ({steps} steps)")
