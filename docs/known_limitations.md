@@ -4,6 +4,13 @@ The list below is about the 2D and quasi-2D engine. For 3D see the
 [README](../README.md#limitations) and the
 [validation report](../validation/3d/REPORT.md).
 
+**3D red cells in tubes are not grid converged.** At 6 to 12 lattice nodes per
+cell radius the flow resistance is too high and the Fahraeus effect too weak
+compared with experiments, also with the experimental
+`ibm(capsule_retraction="auto")`. Do not use these runs to predict blood
+viscosity. Capsule deformation in shear is also too large at small radius (13 %
+at 6 nodes). Numbers are in the validation report.
+
 An independent review of v2.0 (December 2026) reproduced the issues below.
 The ones under "Fixed in v2.0.1" have a regression test. The others are
 still open: fixing them changes existing results, or needs a larger change,

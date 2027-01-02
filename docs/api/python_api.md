@@ -448,7 +448,8 @@ The same in 2D and 3D.
 
 ```python
 sim.ibm(iterations: int | None = None, membrane_iterations: int = 0,
-        membrane_relaxation: float = 0.5) -> SoftFlowSimulation
+        membrane_relaxation: float = 0.5,
+        capsule_retraction: float | "auto" = 0.0) -> SoftFlowSimulation
 ```
 
 | Parameter | Meaning |
@@ -456,10 +457,12 @@ sim.ibm(iterations: int | None = None, membrane_iterations: int = 0,
 | `iterations` | Constraint-forcing passes for **rigid** particles (Luo et al. 2007). A bare `ibm()` means 2. In a 3D run without `ibm()` the engine uses 3. 2D: keep 1 if you have deformable capsules (more passes act as a drag on them). |
 | `membrane_iterations` | **3D only.** 0 (default): explicit membrane force. k > 0: k passes of the semi-implicit force, for stiff membranes (large `G_s` or Skalak `C_skalak`) that make a run diverge. 4 is a good start; about 44% more time in a dense case. |
 | `membrane_relaxation` | Share of each pass's correction taken, in (0, 1]. |
+| `capsule_retraction` | **3D only, experimental.** Distance (lattice units) of the fluid markers inside the membrane. 0 (default): on it. `"auto"`: about 0.7, so that a spherical capsule has the drag of its own radius. Lowers the excess flow resistance of coarse red cells; does not improve the deformation in shear. Thin cells lose volume faster with it, so set a volume stiffness (`k_area`) too. |
 
 ```python
 sim.ibm(iterations=2)                 # rigid particles
 sim.ibm(membrane_iterations=4)        # 3D, stiff membranes
+sim.ibm(membrane_iterations=4, capsule_retraction="auto")   # 3D, red cells in a tube
 ```
 
 A 3D capsule run stops with `RuntimeError` when a vertex would move more than
@@ -1464,7 +1467,7 @@ be added directly, without naming a type.
 | Obstacles | `add_circle_obstacle`, `add_rect_obstacle`, `add_polygon_obstacle`, `add_obstacle` |
 | Particles, 2D | `add_single_capsule(center, radius, ...)`, `add_capsules(count, region, radius_range, ...)` |
 | Particles, 3D | `add_capsule(center, radius, model=, G_s=, C_skalak=, k_bend=, k_area=, k_perimeter=, shape=, aspect_ratio=, mesh=, num_nodes=)`, `add_sphere(center, radius, density=, velocity=, fixed=)`, `set_gravity(gx, gy, gz, apply_to)` |
-| Physics | `set_contact(friction, ...)`, `enable_adhesion`, `enable_lubrication`, `enable_scalar_transport`, `enable_viscosity_contrast`, `set_ibm_iterations(iterations, membrane_iterations, membrane_relaxation)`, `enable_quasi2d(gap, ...)` (2D), `enable_ml_surrogate` (2D) |
+| Physics | `set_contact(friction, ...)`, `enable_adhesion`, `enable_lubrication`, `enable_scalar_transport`, `enable_viscosity_contrast`, `set_ibm_iterations(iterations, membrane_iterations, membrane_relaxation, capsule_retraction)`, `enable_quasi2d(gap, ...)` (2D), `enable_ml_surrogate` (2D) |
 | Monitoring and files | `enable_metrics`, `enable_clog_monitor`, `groups()`, `set_output(directory, format, interval)`, `enable_checkpoint`, `save_checkpoint(path)`, `load_checkpoint(path)`, `set_seed` |
 | Run and read | `initialize`, `step`, `run(num_steps, progress=True)`, `particle_positions`, `particle_velocities` (3D), `particle_forces` (3D), `capsule_deformation` (3D), `capsule_volumes` (3D), `fluid_velocity` (a tuple of components), `fluid_density`, `get_concentration`, `get_segregation_results` |
 

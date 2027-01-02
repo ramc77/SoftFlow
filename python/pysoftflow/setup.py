@@ -1191,7 +1191,8 @@ class SoftFlowSimulation:
         return self
 
     def ibm(self, iterations: Optional[int] = None, membrane_iterations: int = 0,
-            membrane_relaxation: float = 0.5) -> "SoftFlowSimulation":
+            membrane_relaxation: float = 0.5,
+            capsule_retraction: Union[float, str] = 0.0) -> "SoftFlowSimulation":
         """Configure the rigid-body constraint forcing (Luo et al. 2007).
 
         Deformable capsules are always coupled by standard force spreading
@@ -1205,14 +1206,22 @@ class SoftFlowSimulation:
         iterations : int, optional
             Number of constraint passes per step for rigid capsules (>= 1).
             1 already gives ~1-2 % slip; 2-3 tightens it further. Not given:
-            2, except in a 3D call that sets membrane_iterations, which leaves
-            the rigid-body passes as they were.
+            2, except in a 3D call that sets membrane_iterations or
+            capsule_retraction, which leaves the rigid-body passes as they were.
         membrane_iterations : int
             3D deformable capsules: passes of the semi-implicit membrane force
             (0, the default: explicit). Use 4 when a stiff membrane (large
             shear modulus or Skalak C) makes a run diverge.
         membrane_relaxation : float
             Share of each pass's correction taken, in (0, 1].
+        capsule_retraction : float or "auto"
+            3D deformable capsules, experimental: distance (lattice units) of
+            the fluid markers inside the membrane. 0, the default: on it.
+            "auto": the value that gives a spherical capsule the drag of its
+            own radius (about 0.7). It lowers the excess flow resistance of
+            coarse red cells; it does not reduce the finite-radius error of
+            the deformation in shear. Give the particle type a volume
+            stiffness (``k_area``) with it: thin cells lose volume faster.
         """
         if self._dim == 3:
             if iterations is not None and int(iterations) < 1:
@@ -1221,15 +1230,26 @@ class SoftFlowSimulation:
                 raise ValueError("ibm membrane_iterations must be >= 0")
             if not 0.0 < membrane_relaxation <= 1.0:
                 raise ValueError("ibm membrane_relaxation must be in (0, 1]")
-            if iterations is None and not membrane_iterations:
+            if isinstance(capsule_retraction, str):
+                if capsule_retraction != "auto":
+                    raise ValueError('ibm capsule_retraction must be a number >= 0 or "auto"')
+                retraction = -1.0
+            else:
+                retraction = float(capsule_retraction)
+                if not 0.0 <= retraction < float("inf"):
+                    raise ValueError('ibm capsule_retraction must be a number >= 0 or "auto"')
+            if iterations is None and not membrane_iterations and not retraction:
                 iterations = 2   # a bare ibm() keeps its earlier meaning
             self._ibm_config = {"membrane_iterations": int(membrane_iterations),
-                                "membrane_relaxation": float(membrane_relaxation)}
+                                "membrane_relaxation": float(membrane_relaxation),
+                                "capsule_retraction": retraction}
             if iterations is not None:
                 self._ibm_config["iterations"] = int(iterations)
             return self
         if membrane_iterations:
             raise ValueError("ibm membrane_iterations is for 3D capsules only")
+        if capsule_retraction:
+            raise ValueError("ibm capsule_retraction is for 3D capsules only")
         iterations = 2 if iterations is None else iterations
         if iterations > 1:
             warnings.warn(

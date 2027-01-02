@@ -14,6 +14,12 @@ reverse order of development.
   (`sim.ibm(membrane_iterations=4)`, or on the `Simulation` class
   `set_ibm_iterations(membrane_iterations=4)`): a semi-implicit membrane force that
   stays stable for stiffer membranes. See docs/3d/stage3.md.
+- `SphereParams::capsule_retraction` (`sim.ibm(capsule_retraction="auto")`),
+  experimental: fluid markers inside the membrane, so that a capsule's drag is
+  that of its own size. In a dense red-cell tube at 6 nodes per cell radius the
+  relative viscosity falls from about 5.6 to 2.2 (experimental fit 1.34). It does
+  not improve the deformation in shear. Checkpoints of such runs also store the
+  markers.
 
 #### Fixed
 - A diverging capsule run now stops with an error. Before, vertex positions

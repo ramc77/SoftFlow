@@ -16,7 +16,7 @@ VISC_EVERY = 5                          # viscosity-contrast field update interv
 
 
 def main(D_um, steps, Rc=6.0, H=0.30, U=0.025, Ca=0.34, tau=1.0, lam=5.0, contact=True,
-         cells=True, tag="", mem_iters=0):
+         cells=True, tag="", mem_iters=0, retraction=0.0, kV=0.0):
     dx = R_UM / Rc
     Rt = D_um / 2 / dx
     mu = (tau - 0.5) / 3
@@ -46,11 +46,13 @@ def main(D_um, steps, Rc=6.0, H=0.30, U=0.025, Ca=0.34, tau=1.0, lam=5.0, contac
     f.initializeFields(np.ones(ux.size), ux.ravel(), zero, zero)
     sp = sc.SphereParams()
     sp.membrane_iterations = mem_iters      # 4: semi-implicit membrane force
+    sp.capsule_retraction = retraction      # -1: markers inside the membrane (drag-calibrated)
     sus = sc.SphereSuspension_D3Q19(f, sp)
     Gs = mu * (8 * U / (2 * Rt_eff)) * Rc / Ca
     p = sc.MembraneParams3D()
     p.law = sc.MembraneLaw3D.SKALAK
     p.Gs, p.C, p.kb, p.kA, p.viscosity_ratio = Gs, 100.0, 2 * 0.0025 * Gs * Rc * Rc / np.sqrt(3), Gs, lam
+    p.kV = kV * Gs                          # volume control
     offsets = [(0.0, 0.0)]
     if stacks == 4:            # four stacks at (+-o, +-o); disc axis along the flow
         o = Rc * 1.02
@@ -108,6 +110,9 @@ def main(D_um, steps, Rc=6.0, H=0.30, U=0.025, Ca=0.34, tau=1.0, lam=5.0, contac
 CONTROLS = {                       # name: arguments that differ from the default run
     "lam1": dict(lam=1.0), "empty": dict(cells=False), "nocontact": dict(contact=False),
     "H15": dict(H=0.15), "Rc9": dict(Rc=9.0), "semi": dict(mem_iters=4),
+    "volume": dict(mem_iters=4, kV=10.0),
+    "retract": dict(mem_iters=4, kV=10.0, retraction=-1.0),
+    "retractRc9": dict(Rc=9.0, mem_iters=4, kV=10.0, retraction=-1.0),
 }
 
 if __name__ == "__main__":

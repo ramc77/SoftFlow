@@ -21,7 +21,7 @@ were not re-run here.
 | Red cell stretching | Axial diameter agrees; transverse too large at low and middle forces |
 | Tank-treading frequency | Agrees at 62 and 122 1/s; 29% high at 250 1/s |
 | Segre-Silberberg | **Disagrees**: 0.76 R, published about 0.67-0.68 |
-| Red cells in tubes | **Disagrees**: resistance too high, Fahraeus effect too weak, not grid converged |
+| Red cells in tubes | **Disagrees**: resistance too high, Fahraeus effect too weak, not grid converged; an experimental option removes most of the excess at R_c 6, not all |
 | Robustness | Red cell tube runs could diverge and exhaust memory: **fixed** (section 6) |
 | Speed | 10 MLUPS (D3Q19 TRT, 4 threads, portable build); poor thread scaling |
 
@@ -192,6 +192,50 @@ outside the marker surface (about 0.7 nodes for spherical capsules).
   and 0.72 at H_T 0.30. That volume estimate does not account for all of the
   disagreement.
 
+**Partial fix: fluid markers inside the membrane** (`capsule_retraction`, off by
+default, experimental). Rigid spheres always had their markers inside the surface
+so that their drag is right; capsules did not. The option puts the markers Y a
+distance d inside the membrane, X = Y + d n(Y), and applies the exact gradient of
+the membrane energy with respect to Y. d was fitted to the drag on a sphere only
+(`t1_capsule_drag.py`), never to the tube data.
+
+- *Drag:* a spherical capsule (642 vertices) acts 0.64, 0.71, 0.79 nodes too large
+  at R 6, 4, 3; with the option 0.00, 0.02, -0.03 early in the run (rigid sphere
+  control 0.02-0.03). The offset is not one number: it grows slowly for a stiff
+  capsule, and is larger on a finer mesh (R 4, 2562 vertices: 0.16 early, 0.30
+  late, with the option). In longer runs at R 4 it reached about 1.1 nodes without
+  and 0.4 with the option.
+- *Deformation in shear is not improved:* D is 1.134 times small-deformation theory
+  without and 1.148 times with the option (R 6, Ca 0.0125).
+- *One cell, D = 12 um* (`t3_diag.py`, volume held with kV = 10 G_s, mean of the
+  last 3 of 5 samples, so shorter than the runs above and not comparable with them):
+
+  | R_c | markers on the membrane | markers inside |
+  |---|---|---|
+  | 6  | 0.41 | 0.21 |
+  | 9  | 0.31 | 0.18 |
+  | 12 | 0.19 | 0.13 |
+
+  Neither column is converged. Without volume control R_c 6 loses 3.5 % of its
+  volume, which hid part of the error in the table further up. With the option
+  R_c 6 still loses 2.6 %.
+- *Dense tube, D = 20 um, H_T 0.30*, lambda 5, semi-implicit, volume held, averages
+  over the last 2000 steps (`t3_tube.py 20 steps volume|retract|retractRc9`):
+
+  | Run | Rel. viscosity (Pries) | H_T/H_D (Pries) |
+  |---|---|---|
+  | R_c 6, markers on the membrane | 5.6, drifting (1.34) | 0.91 (0.67) |
+  | R_c 6, markers inside | 2.22 (1.34) | 0.85 (0.67) |
+  | R_c 9, markers on the membrane (explicit, no volume control) | 2.38 (1.38) | 0.86 (0.69) |
+  | R_c 9, markers inside | 1.95 (1.38) | 0.84 (0.69) |
+
+  The Pries values are those of the table above. The apparent size explains most of
+  the excess viscosity at R_c 6, not all of it. **The tube still disagrees with the
+  experiment** and still changes with resolution. Runs cover 2 to 6 tube diameters
+  of travel, and the R_c 9 cells use 642 vertices, about 1.1 nodes apart, which may leak.
+
+![Dense tube with and without the correction](figures/t3_retraction.png)
+
 ## 6. Problems found
 
 1. **Divergence and memory exhaustion (fixed).** `python t3_tube.py 12 1000`
@@ -259,7 +303,7 @@ python t3_segre.py long         # periodic-length control
 python plot.py                  # figures/ and summary CSVs
 ```
 
-`python t3_tube.py D_um steps [lam1|semi|empty|nocontact|H15|Rc9]` runs one tube case.
+`python t3_tube.py D_um steps [lam1|semi|empty|nocontact|H15|Rc9|volume|retract|retractRc9]` runs one tube case.
 `python perf.py <bench_fluid3d portable> <bench_fluid3d native>` needs the two
 benchmark builds (`cmake --build <dir> --target bench_fluid3d`, `BUILD_TESTS=ON`).
 Raw results are in `results/`, digitised reference data and the extraction scripts

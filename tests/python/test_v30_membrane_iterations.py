@@ -69,3 +69,43 @@ def test_simulation_class_takes_the_semi_implicit_force():
     assert np.isfinite(u).all() and np.abs(u).max() < 0.1
     with pytest.raises(ValueError):
         Simulation(nx=20, ny=20).set_ibm_iterations(membrane_iterations=4)
+
+
+def retracted(value, cls="setup"):
+    if cls == "setup":
+        s = SoftFlowSimulation().domain(24, 24, 24, dim=3)
+        s.boundary(x="periodic", y="wall", z="periodic").fluid(tau=1.0, collision="trt")
+        s.wall_velocity("y+", (0.02, 0.0, 0.0))
+        s.particle_type("cap", model="neo_hookean", G_s=0.02)
+        s.particle("cap", center=(12, 12, 12), radius=5)
+        s.ibm(capsule_retraction=value)
+        s.run(50)
+    else:
+        s = Simulation(nx=24, ny=24, nz=24, dim=3)
+        s.set_fluid(tau=1.0, collision="trt")
+        s.set_periodic_x()
+        s.set_moving_wall(0.02, 0.0)
+        s.add_capsule((12, 12, 12), 5, G_s=0.02)
+        s.set_ibm_iterations(capsule_retraction=value)
+        s.run(50, progress=False)
+    return np.asarray(s.fluid_velocity())
+
+
+@pytest.mark.parametrize("cls", ["setup", "simulation"])
+def test_capsule_retraction_reaches_the_engine(cls):
+    off, auto = retracted(0.0, cls), retracted("auto", cls)
+    same = retracted(sc.default_capsule_retraction(5.0), cls)
+    assert np.isfinite(auto).all()
+    assert np.abs(auto - off).max() > 1e-7
+    assert np.abs(auto - same).max() < np.abs(auto - off).max() * 0.1   # the mesh volume is slightly below 4/3 pi R^3
+
+
+def test_capsule_retraction_rejects_bad_values():
+    s = SoftFlowSimulation().domain(12, 12, 12, dim=3)
+    for bad in (-1.0, "big", float("nan")):
+        with pytest.raises(ValueError):
+            s.ibm(capsule_retraction=bad)
+    with pytest.raises(ValueError):
+        SoftFlowSimulation().domain(12, 12).ibm(capsule_retraction="auto")
+    with pytest.raises(ValueError):
+        Simulation(nx=20, ny=20).set_ibm_iterations(capsule_retraction="auto")
