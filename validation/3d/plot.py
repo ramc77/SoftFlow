@@ -255,7 +255,8 @@ def tube():
     """Means over the second half of each run (last quarter for the finer grid, which
     settles slowly). Rows after a divergence are dropped."""
     from csv import DictWriter
-    runs = (("D12_lam1", "R_c 6, lambda 1", 2), ("D20", "R_c 6, lambda 5", 2), ("D20_ctl_Rc9", "R_c 9, lambda 5", 4))
+    runs = (("D12_lam1", "R_c 6, lambda 1", 2), ("D12_semi", "R_c 6, lambda 5, semi-implicit", 2),
+            ("D20", "R_c 6, lambda 5", 2), ("D20_ctl_Rc9", "R_c 9, lambda 5", 4))
     out = []
     for stem, label, part in runs:
         t = [r for r in read(f"t3_tube_trace_{stem}.csv") if np.isfinite(r["eta_rel"]) and 0 < r["eta_rel"] < 100]
@@ -279,8 +280,8 @@ def tube():
         if curve is not None:
             a.plot(d, curve, color=INK, lw=1, label="Pries fit, H_D 0.34")
         else:
-            a.plot([20], [2.74], "D", color=INK, label="DPD, Lei et al. 2013")
-        for r, colour, m in zip(out, (ORANGE, BLUE, AQUA), ("s", "o", "^")):
+            a.plot([20], [2.74], "x", color=INK, label="DPD, Lei et al. 2013")
+        for r, colour, m in zip(out, (ORANGE, MAGENTA, BLUE, AQUA), ("s", "D", "o", "^")):
             a.plot(r["D_um"], r[key], m, color=colour, label=r["run"])
         a.set(title=title, xlabel="tube diameter (um)", xlim=(10, 24), ylim=(0, 7 if key == "eta_rel" else (1.1 if key == "HT_over_HD" else 3.5)))
     ax[0].legend(fontsize=6.5)

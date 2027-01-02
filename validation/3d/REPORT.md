@@ -2,7 +2,9 @@
 
 Developed by Prof. Ram.
 
-Code: SoftFlow `main` at ed2a1a3 (3D mode, unreleased). Solver code was not changed.
+Code: SoftFlow `main` at ed2a1a3 (3D mode, unreleased). All results below were obtained with that solver, except the run marked
+semi-implicit, which uses the membrane-stiffness fix made afterwards (section 6).
+With the fix switched off (the default) results are unchanged.
 Machine: cloud VM, 4 cores (Intel Xeon 2.30 GHz, AVX-512, one thread per core),
 15 GB RAM, no GPU. **The GPU path is untested.** The repository's own test suites
 were not re-run here.
@@ -20,7 +22,7 @@ were not re-run here.
 | Tank-treading frequency | Agrees at 62 and 122 1/s; 29% high at 250 1/s |
 | Segre-Silberberg | **Disagrees**: 0.76 R, published about 0.67-0.68 |
 | Red cells in tubes | **Disagrees**: resistance too high, Fahraeus effect too weak, not grid converged |
-| Robustness | **Bug**: red cell tube runs can diverge, then exhaust memory |
+| Robustness | Red cell tube runs could diverge and exhaust memory: **fixed** (section 6) |
 | Speed | 10 MLUPS (D3Q19 TRT, 4 threads, portable build); poor thread scaling |
 
 ## 2. Model
@@ -145,6 +147,7 @@ nodes), against the Pries fits (H_D = computed H_T / (H_T/H_D)):
 | Run | Rel. viscosity (Pries) | H_T/H_D (Pries) | Cell-free layer (um) |
 |---|---|---|---|
 | D 12 um, R_c 6, lambda 1 | 1.72 (1.26) | 0.81 (0.67) | 2.2 |
+| D 12 um, R_c 6, lambda 5, semi-implicit | 1.67 (1.26) | 0.80 (0.67) | 2.3 |
 | D 20 um, R_c 6, lambda 5 | 5.58 (1.34) | 0.93 (0.67) | 1.8 |
 | D 20 um, R_c 9, lambda 5 | 2.38 (1.38) | 0.86 (0.69) | 2.1 |
 
@@ -157,17 +160,23 @@ these resolutions. Runs cover about 5 tube diameters of travel, averages are ove
 one tube, and the lower flow rate means the actual Ca is well below nominal.
 D = 30 um and above were not run.
 
-## 6. Problems found (reported, not fixed)
+## 6. Problems found
 
-1. **Divergence and memory exhaustion.** `python t3_tube.py 12 1000` (lambda = 5):
-   peak fluid speed is already 0.3 around step 195 (target mean 0.025), then the
-   positions reach 1e4 by step 203 and the run ends in `std::bad_alloc` or is
-   killed by the kernel. Updating the viscosity field every step does not help.
-   With contact off it also stalls at about step 200. With lambda = 1 it runs
-   over 5500 steps and then diverges too (before step 6500). The memory use
-   probably comes from `SphereSuspension::insideNodes`, which loops over each
-   triangle's extent without a check for diverged positions (not confirmed with a
-   debugger). There is no divergence check or error message.
+1. **Divergence and memory exhaustion (fixed).** `python t3_tube.py 12 1000`
+   (lambda = 5) diverged around step 200 and then used up the memory.
+   *Cause:* the membrane force was explicit (taken at the current vertex
+   positions), which is only stable up to a stiffness. With Skalak C = 100 the
+   resistance to area change is large. A single uncrowded capsule also diverges
+   at C = 300; crowding and viscosity contrast lower the limit. D = 12 um failed
+   where D = 20 um did not because its G_s is 1.7 times higher in this setup.
+   The memory went to `SphereSuspension::insideNodes`, which loops over each
+   triangle's extent, once the positions had grown without bound.
+   *Fix:* `membrane_iterations` (`sim.ibm(membrane_iterations=4)`), a
+   semi-implicit force, off by default (docs/3d/stage3.md); and a run now stops
+   with an error when a vertex would move more than one spacing in a step. With
+   4 passes D = 12 um runs 25000 steps at lambda = 5
+   (`python t3_tube.py 12 25000 semi`). It raises the limit, it does not remove
+   it. Tested on the CPU and on Kokkos' OpenMP space, not on a GPU.
 2. `jeffery_orbit.py` (existing script): its comment / formula `tan(phi) = r tan(...)`
    is the wrong convention for a particle starting along the flow. The half-turn
    time is unaffected.
@@ -218,7 +227,7 @@ python t3_segre.py long         # periodic-length control
 python plot.py                  # figures/ and summary CSVs
 ```
 
-`python t3_tube.py D_um steps [lam1|empty|nocontact|H15|Rc9]` runs one tube case.
+`python t3_tube.py D_um steps [lam1|semi|empty|nocontact|H15|Rc9]` runs one tube case.
 `python perf.py <bench_fluid3d portable> <bench_fluid3d native>` needs the two
 benchmark builds (`cmake --build <dir> --target bench_fluid3d`, `BUILD_TESTS=ON`).
 Raw results are in `results/`, digitised reference data and the extraction scripts

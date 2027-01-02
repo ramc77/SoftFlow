@@ -6,8 +6,8 @@ Rc lattice units, initially in four stacks. Skalak membrane (G_s 5.5 uN/m basis
 through Ca), C = 100, viscosity ratio 5. Ca = mu gamma_w Rc / G_s with
 gamma_w = 8 U / D (target values; the measured U is reported).
 Developed by Prof. Ram.   OMP_NUM_THREADS=4 python t3_tube.py D_um [steps] [control]
-WARNING: D_um = 12 at the default viscosity ratio 5 diverges after about 200 steps and the
-solver then asks for very large amounts of memory (see REPORT.md); use a memory limit.
+D_um = 12 needs the "semi" control (semi-implicit membrane force); explicit, it diverges
+after about 200 steps and the run stops with an error (see REPORT.md).
 """
 from common import *
 
@@ -16,7 +16,7 @@ VISC_EVERY = 5                          # viscosity-contrast field update interv
 
 
 def main(D_um, steps, Rc=6.0, H=0.30, U=0.025, Ca=0.34, tau=1.0, lam=5.0, contact=True,
-         cells=True, tag=""):
+         cells=True, tag="", mem_iters=0):
     dx = R_UM / Rc
     Rt = D_um / 2 / dx
     mu = (tau - 0.5) / 3
@@ -44,7 +44,9 @@ def main(D_um, steps, Rc=6.0, H=0.30, U=0.025, Ca=0.34, tau=1.0, lam=5.0, contac
     ux = np.repeat(prof[:, :, None], L, axis=2)
     zero = np.zeros(ux.size)
     f.initializeFields(np.ones(ux.size), ux.ravel(), zero, zero)
-    sus = sc.SphereSuspension_D3Q19(f, sc.SphereParams())
+    sp = sc.SphereParams()
+    sp.membrane_iterations = mem_iters      # 4: semi-implicit membrane force
+    sus = sc.SphereSuspension_D3Q19(f, sp)
     Gs = mu * (8 * U / (2 * Rt_eff)) * Rc / Ca
     p = sc.MembraneParams3D()
     p.law = sc.MembraneLaw3D.SKALAK
@@ -105,10 +107,10 @@ def main(D_um, steps, Rc=6.0, H=0.30, U=0.025, Ca=0.34, tau=1.0, lam=5.0, contac
 
 CONTROLS = {                       # name: arguments that differ from the default run
     "lam1": dict(lam=1.0), "empty": dict(cells=False), "nocontact": dict(contact=False),
-    "H15": dict(H=0.15), "Rc9": dict(Rc=9.0),
+    "H15": dict(H=0.15), "Rc9": dict(Rc=9.0), "semi": dict(mem_iters=4),
 }
 
 if __name__ == "__main__":
     name = sys.argv[3] if len(sys.argv) > 3 else ""
-    tag = "" if not name else ("_lam1" if name == "lam1" else "_ctl_" + name)
+    tag = "" if not name else ("_" + name if name in ("lam1", "semi") else "_ctl_" + name)
     main(float(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 60000, tag=tag, **CONTROLS.get(name, {}))

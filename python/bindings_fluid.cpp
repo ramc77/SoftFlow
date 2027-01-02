@@ -541,7 +541,9 @@ void bind_lbfluid(py::module_& m) {
         .def_readwrite("iterations", &SphereParams::iterations)
         .def_readwrite("retraction", &SphereParams::retraction)
         .def_readwrite("marker_spacing", &SphereParams::marker_spacing)
-        .def_readwrite("gravity", &SphereParams::gravity);
+        .def_readwrite("gravity", &SphereParams::gravity)
+        .def_readwrite("membrane_iterations", &SphereParams::membrane_iterations)
+        .def_readwrite("membrane_relaxation", &SphereParams::membrane_relaxation);
     py::class_<RigidSphere>(m, "RigidSphere")
         .def(py::init<>())
         .def_readwrite("center", &RigidSphere::center)

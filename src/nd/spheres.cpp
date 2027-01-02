@@ -42,6 +42,9 @@ template <class L>
 SphereSuspension<L>::SphereSuspension(LBFluid<L>& fluid, const SphereParams& p) : fluid_(fluid), p_(p) {
     if (p.iterations < 1) throw std::invalid_argument("SphereSuspension: iterations must be >= 1");
     if (!(p.marker_spacing > 0.0)) throw std::invalid_argument("SphereSuspension: marker_spacing must be > 0");
+    if (p.membrane_iterations < 0) throw std::invalid_argument("SphereSuspension: membrane_iterations must be >= 0");
+    if (!(p.membrane_relaxation > 0.0 && p.membrane_relaxation <= 1.0))
+        throw std::invalid_argument("SphereSuspension: membrane_relaxation must be in (0, 1]");
     if (!fluid_.hasForceField()) fluid_.useForceField(true);
     const auto& faces = fluid_.params().faces;
     for (int a = 0; a < 3; ++a) periodic_[a] = faces[2 * a] == LBFace::PERIODIC;
@@ -671,8 +674,10 @@ bool SphereSuspension<L>::beginStep() {
 template <class L>
 void SphereSuspension<L>::endStep() {
     ++steps_;
-    if (fluid_on_ && coupling_ == 0 && fluid_.onDevice()) { deviceStep(); return; }
-    if (fluid_on_ && coupling_ == 1 && fluid_.onDevice()) deviceBegin();
+    // A device fluid couples on the device, except where the classic code has to
+    // run on host copies of the marker nodes: one-way, and semi-implicit membranes.
+    if (fluid_on_ && coupling_ == 0 && fluid_.onDevice() && !semiImplicit()) { deviceStep(); return; }
+    if (fluid_on_ && coupling_ < 2 && fluid_.onDevice()) deviceBegin();
     struct Off { bool& m; ~Off() { m = false; } } off{dmode_};   // host copies are valid this step only
     if (fluid_on_ && coupling_ == 0) {
         // A new body's inner fluid momentum is taken before this step's forcing
@@ -876,6 +881,7 @@ void SphereSuspension<L>::spreadCapsuleForces() {
     if (capsules_.empty()) return;
     std::vector<std::vector<V3>> Fall;
     capsuleForces(Fall);
+    if (semiImplicit()) implicitMembraneForces(Fall);
     if (dib_) {   // F w at each vertex's stencil, summed on the device
         dval_.clear();
         for (const auto& F : Fall)
@@ -1200,6 +1206,86 @@ void SphereSuspension<L>::sphereLubrication() {
 }
 
 template <class L>
+void SphereSuspension<L>::implicitMembraneForces(std::vector<std::vector<V3>>& F) {
+    // Backward-Euler-like coupling: the elastic force is taken at the position
+    // the vertex reaches with the velocity that the force itself produces,
+    // u + S F / (2 rho) (S: spreading and interpolation). Relaxed fixed-point
+    // passes; every other force (viscous, contact, ...) stays at its value at x.
+    const size_t nc = capsules_.size();
+    std::vector<std::vector<V3>> Fx(nc), Fk = F;
+    for (size_t i = 0; i < nc; ++i) capsules_[i].forces(Fx[i]);
+    const auto& rho = rhoF();
+    const Real theta = p_.membrane_relaxation;
+    Stencil st;
+    clearTmp();
+    for (int it = 0; it < p_.membrane_iterations; ++it) {
+        tmp_zero_ = false;
+        for (size_t ci = 0; ci < nc; ++ci) {
+            const auto& x = capsules_[ci].positions();
+            for (size_t v = 0; v < x.size(); ++v) {
+                stencil(x[v], st);
+                for (int k = 0; k < st.count; ++k)
+                    for (int a = 0; a < 3; ++a) tmp_[a][static_cast<size_t>(st.node[k])] += Fk[ci][v][static_cast<size_t>(a)] * st.w[k];
+            }
+        }
+        // positions the vertices would reach (all capsules see the same trial field)
+        std::vector<std::vector<V3>> trial(nc);
+        for (size_t ci = 0; ci < nc; ++ci) {
+            const auto& x = capsules_[ci].positions();
+            trial[ci] = x;
+            const Index nv = static_cast<Index>(x.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (Index v = 0; v < nv; ++v) {
+                Stencil s;
+                stencil(x[static_cast<size_t>(v)], s);
+                for (int k = 0; k < s.count; ++k) {
+                    const size_t n = static_cast<size_t>(s.node[k]);
+                    if (!(rho[n] > 0.0)) continue;   // solid: no velocity there
+                    for (int a = 0; a < 3; ++a)
+                        trial[ci][static_cast<size_t>(v)][static_cast<size_t>(a)] += s.w[k] * (velF(a)[n] + tmp_[a][n] / (2.0 * rho[n]));
+                }
+            }
+        }
+        // leave tmp_ zero again, node by node (a device fluid only lists these)
+        for (size_t ci = 0; ci < nc; ++ci)
+            for (const auto& x : capsules_[ci].positions()) {
+                stencil(x, st);
+                for (int k = 0; k < st.count; ++k)
+                    for (int a = 0; a < 3; ++a) tmp_[a][static_cast<size_t>(st.node[k])] = 0.0;
+            }
+        tmp_zero_ = true;
+        for (size_t ci = 0; ci < nc; ++ci) {
+            std::vector<V3> Ft;
+            capsules_[ci].positions().swap(trial[ci]);
+            capsules_[ci].forces(Ft);
+            capsules_[ci].positions().swap(trial[ci]);
+            for (size_t v = 0; v < Ft.size(); ++v)
+                for (int a = 0; a < 3; ++a) {
+                    const size_t b = static_cast<size_t>(a);
+                    Fk[ci][v][b] += theta * (F[ci][v][b] + Ft[v][b] - Fx[ci][v][b] - Fk[ci][v][b]);
+                }
+        }
+    }
+    F.swap(Fk);
+}
+
+namespace {
+/// A vertex that moves more than one spacing per step (or to NaN) is past
+/// anything the lattice can resolve; going on would exhaust memory.
+void checkVertexSpeed(const std::vector<V3>& u) {
+    for (const auto& v : u)
+        for (int a = 0; a < 3; ++a)
+            if (!(std::abs(v[static_cast<size_t>(a)]) <= 1.0))
+                throw std::runtime_error(
+                    "capsule run diverged: a membrane vertex would move more than one lattice spacing in a step. "
+                    "For stiff membranes (large Gs or Skalak C) set membrane_iterations = 4 "
+                    "(Python: sim.ibm(membrane_iterations=4)) or use a smaller time step.");
+}
+}  // namespace
+
+template <class L>
 void SphereSuspension<L>::moveCapsules() {
     if (dib_) {   // the corrected velocity at the vertices, interpolated on the device
         size_t V = 0;
@@ -1212,6 +1298,7 @@ void SphereSuspension<L>::moveCapsules() {
             std::vector<V3> u(x.size());
             for (size_t v = 0; v < x.size(); ++v, ++i)
                 u[v] = {dout_[3 * i], dout_[3 * i + 1], dout_[3 * i + 2]};
+            checkVertexSpeed(u);
             for (size_t v = 0; v < x.size(); ++v)
                 for (int a = 0; a < 3; ++a) x[v][static_cast<size_t>(a)] += u[v][static_cast<size_t>(a)];
             cap_vel_[static_cast<size_t>(&c - capsules_.data())] = std::move(u);
@@ -1226,6 +1313,7 @@ void SphereSuspension<L>::moveCapsules() {
 #pragma omp parallel for schedule(static)
 #endif
         for (Index v = 0; v < nv; ++v) u[static_cast<size_t>(v)] = interpolateVelocity(x[static_cast<size_t>(v)]);
+        checkVertexSpeed(u);
         for (size_t v = 0; v < x.size(); ++v)
             for (int a = 0; a < 3; ++a) x[v][static_cast<size_t>(a)] += u[v][static_cast<size_t>(a)];
         cap_vel_[static_cast<size_t>(&c - capsules_.data())] = std::move(u);

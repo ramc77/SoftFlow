@@ -19,8 +19,10 @@
 
 #include "nd/spheres.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <stdexcept>
 
 using namespace softflow;
 using namespace softflow::nd;
@@ -141,4 +143,52 @@ TEST_CASE("A Skalak capsule (C = 10) deforms less than a neo-Hookean one, by the
     CHECK(std::abs(qinf / expect - 1.0) < 0.03);
     CHECK(std::abs(extrapolate(a.D / theory, b.D / theory) - 1.0) < 0.05);
     CHECK(std::abs(b.dV) < 1e-3);
+}
+
+namespace {
+
+// A stiff Skalak capsule (C = 300), stretched by 2% and released in fluid at rest.
+struct StiffResult { Real volume, area, vmax; };
+
+StiffResult stiffCapsule(int iterations, Real C, int steps) {
+    LBFluidParams p;
+    p.nx = p.ny = p.nz = 32;
+    p.tau = 1.0;
+    p.collision = LBCollision::TRT;
+    p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::PERIODIC, LBFace::PERIODIC, LBFace::PERIODIC, LBFace::PERIODIC};
+    LBFluid<D3Q19Lattice> f(p);
+    f.initialize();
+    SphereParams sp;
+    sp.membrane_iterations = iterations;
+    SphereSuspension<D3Q19Lattice> sus(f, sp);
+    MembraneParams3D mp;
+    mp.law = MembraneLaw3D::SKALAK;
+    mp.Gs = 0.03;
+    mp.C = C;
+    const Real c = 15.5;
+    sus.addCapsule(TriMesh::icosphere(3, 6.0, {c, c, c}), mp);
+    const Real V0 = sus.capsule(0).volume(), A0 = sus.capsule(0).area();
+    for (auto& x : sus.capsule(0).positions())
+        for (auto& v : x) v = c + 1.02 * (v - c);
+    sus.run(steps);
+    Real vmax = 0.0;
+    for (Real u : f.velocity(0)) vmax = std::max(vmax, std::abs(u));
+    return {sus.capsule(0).volume() / V0, sus.capsule(0).area() / A0, vmax};
+}
+
+}  // namespace
+
+TEST_CASE("A stiff membrane diverges explicitly with an error, and is stable semi-implicitly") {
+    CHECK_THROWS_AS(stiffCapsule(0, 300.0, 300), std::runtime_error);
+    const StiffResult r = stiffCapsule(4, 300.0, 300);
+    std::printf("stiff capsule, semi-implicit: V/V0 %.5f, A/A0 %.5f, max |ux| %.2e\n", r.volume, r.area, r.vmax);
+    CHECK(r.vmax < 0.01);
+    CHECK(std::abs(r.area - 1.0) < 0.005);
+}
+
+TEST_CASE("Where the explicit force is stable, the semi-implicit one gives the same shape") {
+    const StiffResult a = stiffCapsule(0, 10.0, 300), b = stiffCapsule(4, 10.0, 300);
+    std::printf("C = 10: A/A0 %.6f explicit, %.6f semi-implicit\n", a.area, b.area);
+    CHECK(std::abs(a.area - b.area) < 1e-3);
+    CHECK(std::abs(a.volume - b.volume) < 1e-3);
 }

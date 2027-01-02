@@ -113,6 +113,12 @@ struct SphereParams {
     Real retraction = -1.0;           // < 0: 0.52 + 2.4 / R^2 (hydrodynamic-radius correction)
     Real marker_spacing = 1.0;        // about one marker per marker_spacing^2 of surface
     std::array<Real, 3> gravity{0.0, 0.0, 0.0};   // acts on spheres as (rho_p - rho_f) V_p g
+    /// Capsules: semi-implicit membrane force. 0 (default): explicit, F = F(x).
+    /// k > 0: k relaxed fixed-point passes towards F = F(x + u[F]), u[F] the
+    /// vertex velocity that F itself produces this step. It raises the stiffness
+    /// (Gs, Skalak C) that stays stable; 4 is a good start. Two-way coupling only.
+    int membrane_iterations = 0;
+    Real membrane_relaxation = 0.5;   // share of each pass's correction taken, in (0, 1]
 };
 
 /// Marker retraction for a sphere of radius R (the default correction).
@@ -218,6 +224,8 @@ private:
     void forcing();
     void moveSpheres();
     void spreadCapsuleForces();
+    void implicitMembraneForces(std::vector<std::vector<V3>>& F);   // SphereParams::membrane_iterations
+    bool semiImplicit() const { return p_.membrane_iterations > 0 && !capsules_.empty(); }
     void moveCapsules();
     void innerMomentum(const RigidSphere& sp, std::array<Real, 3>& I, std::array<Real, 3>& J) const;
     void innerBox(const RigidSphere& sp, Index lo[3], Index hi[3]) const;   // nodes innerMomentum() reads

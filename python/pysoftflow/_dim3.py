@@ -515,7 +515,10 @@ def build(sim):
         import softflow_core as sc
         sp = sc.SphereParams()
         if sim._ibm_config:
-            sp.iterations = sim._ibm_config["iterations"]
+            if "iterations" in sim._ibm_config:
+                sp.iterations = sim._ibm_config["iterations"]
+            sp.membrane_iterations = sim._ibm_config.get("membrane_iterations", 0)
+            sp.membrane_relaxation = sim._ibm_config.get("membrane_relaxation", 0.5)
         sp.gravity = list(sim._gravity3)
         if mpi:   # every rank keeps all particles; the fluid is split (docs/3d/mpi.md)
             view.driver = getattr(sc, "MPISuspension_" + fl.lattice)(core, sp)

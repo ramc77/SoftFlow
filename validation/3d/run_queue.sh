@@ -9,6 +9,7 @@ printf '%s\n' "t3_segre.py 0" "t3_segre.py 1" "t2_rbc.py fischer 0" "t2_rbc.py f
     OMP_NUM_THREADS=1 WORKERS=1 xargs -P 4 -I{} sh -c 'python {} > "results/logs/$(echo {} | tr " " _).log" 2>&1'
 OMP_NUM_THREADS=4 python t3_tube.py 20 25000 > results/logs/tube_20.log 2>&1
 OMP_NUM_THREADS=1 python t3_tube.py 12 5500 lam1 > results/logs/tube_12.log 2>&1
+OMP_NUM_THREADS=1 python t3_tube.py 12 25000 semi > results/logs/tube_12_semi.log 2>&1
 for c in empty lam1 nocontact H15; do OMP_NUM_THREADS=1 python t3_tube.py 20 6000 $c; done
 OMP_NUM_THREADS=4 python t3_tube.py 20 16000 Rc9 > results/logs/tube_Rc9.log 2>&1
 echo queue done

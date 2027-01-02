@@ -1,5 +1,19 @@
 # Changelog
 
+## 3D capsules: stiff membranes (unreleased)
+
+**No result changes** with the default settings.
+
+### Added
+- `SphereParams::membrane_iterations` and `membrane_relaxation`
+  (`sim.ibm(membrane_iterations=4)`): a semi-implicit membrane force that
+  stays stable for stiffer membranes. See docs/3d/stage3.md.
+
+### Fixed
+- A diverging capsule run now stops with an error. Before, vertex positions
+  grew without bound and the search for nodes inside the capsules exhausted
+  the memory.
+
 ## v3.0 stage 6 (unreleased): particles on the GPU
 
 **No result changes**: `"openmp"` and `"serial"` runs are unchanged bit for
