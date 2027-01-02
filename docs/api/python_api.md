@@ -1464,14 +1464,13 @@ be added directly, without naming a type.
 | Obstacles | `add_circle_obstacle`, `add_rect_obstacle`, `add_polygon_obstacle`, `add_obstacle` |
 | Particles, 2D | `add_single_capsule(center, radius, ...)`, `add_capsules(count, region, radius_range, ...)` |
 | Particles, 3D | `add_capsule(center, radius, model=, G_s=, C_skalak=, k_bend=, k_area=, k_perimeter=, shape=, aspect_ratio=, mesh=, num_nodes=)`, `add_sphere(center, radius, density=, velocity=, fixed=)`, `set_gravity(gx, gy, gz, apply_to)` |
-| Physics | `set_contact(friction, ...)`, `enable_adhesion`, `enable_lubrication`, `enable_scalar_transport`, `enable_viscosity_contrast`, `set_ibm_iterations`, `enable_quasi2d(gap, ...)` (2D), `enable_ml_surrogate` (2D) |
+| Physics | `set_contact(friction, ...)`, `enable_adhesion`, `enable_lubrication`, `enable_scalar_transport`, `enable_viscosity_contrast`, `set_ibm_iterations(iterations, membrane_iterations, membrane_relaxation)`, `enable_quasi2d(gap, ...)` (2D), `enable_ml_surrogate` (2D) |
 | Monitoring and files | `enable_metrics`, `enable_clog_monitor`, `groups()`, `set_output(directory, format, interval)`, `enable_checkpoint`, `save_checkpoint(path)`, `load_checkpoint(path)`, `set_seed` |
 | Run and read | `initialize`, `step`, `run(num_steps, progress=True)`, `particle_positions`, `particle_velocities` (3D), `particle_forces` (3D), `capsule_deformation` (3D), `capsule_volumes` (3D), `fluid_velocity` (a tuple of components), `fluid_density`, `get_concentration`, `get_segregation_results` |
 
-Two differences from `SoftFlowSimulation`: 3D `Simulation` boundaries start as
-x inlet/outlet with y and z periodic; and it has no method for the
-semi-implicit membrane force (`ibm(membrane_iterations=...)`), so use
-`SoftFlowSimulation` for stiff 3D membranes.
+One difference from `SoftFlowSimulation`: 3D `Simulation` boundaries start as
+x inlet/outlet with y and z periodic. For stiff 3D membranes call
+`set_ibm_iterations(membrane_iterations=4)` (see [`ibm`](#ibm)).
 
 ```python
 from pysoftflow import Simulation

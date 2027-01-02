@@ -6,7 +6,8 @@
 
 ### Added
 - `SphereParams::membrane_iterations` and `membrane_relaxation`
-  (`sim.ibm(membrane_iterations=4)`): a semi-implicit membrane force that
+  (`sim.ibm(membrane_iterations=4)`, or on the `Simulation` class
+  `set_ibm_iterations(membrane_iterations=4)`): a semi-implicit membrane force that
   stays stable for stiffer membranes. See docs/3d/stage3.md.
 
 ### Fixed
