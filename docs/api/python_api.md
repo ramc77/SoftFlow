@@ -11,6 +11,23 @@ sim = SoftFlowSimulation()
 sim.run(50000)
 ```
 
+## The three modes
+
+| Mode | How to choose it | What it solves | Particles |
+|---|---|---|---|
+| 2D | `domain(nx, ny)` | D2Q9 plane flow | membrane rings (a cross-section, infinitely long) |
+| Quasi-2D | `domain(nx, ny)` + `quasi2d(gap=H)` | gap-averaged flow between two plates | 3D columns with lubricating films, on 2D rings |
+| 3D | `domain(nx, ny, nz, dim=3)` | D3Q19 or D3Q27 | triangulated capsules and red cells, rigid spheres and ellipsoids |
+
+The same commands act in every mode, chosen once in `domain()` (as in
+LAMMPS's `dimension`). Below, **3D:** marks what differs in 3D. A command
+with no 3D version raises `NotAvailableIn3D`: `quasi2d()`, the ML surrogate,
+rigid shapes other than spheres and ellipsoids, and the accessors of 2D
+engine objects (`core`, `field`, `capsules`, `lbm_solver`, `params`). Commands
+that set up a particle or gravity must come **after** `domain(..., dim=3)`.
+3D is unreleased (on `main`). See [theory](../theory/README.md) and
+[tutorials](../tutorials/README.md).
+
 Every configuration method returns `self`, so calls can chain. The
 canonical setup order is:
 
@@ -47,7 +64,10 @@ canonical setup order is:
 |  | [`pressure_gradient`](#pressure_gradient) | Driving pressure gradient |
 |  | [`moving_wall`](#moving_wall) | Couette-flow boundaries |
 | Coupling | [`coupling`](#coupling) | Fluid-particle coupling |
-|  | [`ibm`](#ibm) | Multi-direct-forcing IBM iterations |
+|  | [`ibm`](#ibm) | IBM iterations (rigid) and semi-implicit membrane force (3D) |
+| Mode | [`quasi2d`](#quasi2d) / [`tilted_gravity`](#tilted_gravity) | Flow between plates |
+| Results | [getters](#results) | Fields, particles, capsule shape |
+| Other class | [`Simulation`](#the-simulation-class) | Imperative interface |
 | Particles | [`particle_type`](#particle_type) | Define a capsule species |
 |  | [`region`](#region) | Named rectangular region |
 |  | [`generate`](#generate) | Seed N particles into a region |
@@ -82,7 +102,8 @@ canonical setup order is:
 ### `domain`
 
 ```python
-sim.domain(nx: int, ny: int) -> SoftFlowSimulation
+sim.domain(nx: int, ny: int, nz: int | None = None, dim: int | None = None, *,
+           dimension: int | None = None, lattice: str | None = None) -> SoftFlowSimulation
 ```
 
 Set the lattice grid size in lattice units. Must be the **first**
@@ -92,10 +113,17 @@ call after creating the simulation.
 |---|---|---|
 | `nx` | int | Number of columns (x extent). |
 | `ny` | int | Number of rows (y extent). |
+| `nz` | int | 3D depth. `dim` defaults to 3 when given. |
+| `dim`, `dimension` | int | 2 (default) or 3. |
+| `lattice` | str | 3D: `"D3Q19"` (default) or `"D3Q27"`. |
+
+A wall is a layer of solid nodes in every mode, so `n` nodes across a walled
+axis hold `n - 2` fluid nodes.
 
 ```python
 sim.domain(nx=400, ny=80)        # narrow channel
 sim.domain(nx=200, ny=200)       # square box
+sim.domain(120, 42, 42, dim=3)   # 3D duct
 ```
 
 ---
@@ -104,7 +132,7 @@ sim.domain(nx=200, ny=200)       # square box
 
 ```python
 sim.backend(name: str = "openmp", fallback: str | None = None,
-            threads: int | None = None) -> SoftFlowSimulation
+            threads: int | None = None, mpi: bool = False) -> SoftFlowSimulation
 ```
 
 Where the simulation runs. `"openmp"` (default, all cores) and `"serial"`
@@ -112,7 +140,11 @@ Where the simulation runs. `"openmp"` (default, all cores) and `"serial"`
 `-DSOFTFLOW_ENABLE_KOKKOS=ON`, 3D runs also take `"gpu"` (the fluid on one
 NVIDIA or AMD GPU, in a Kokkos build for CUDA or HIP) and `"kokkos"` (the
 GPU's kernels on the CPU, for checks). Particles, Shan-Chen, the free surface
-and 2D runs stay on the CPU. `fallback` names a CPU backend to use, with a
+and 2D runs stay on the CPU (rigid particles and capsules are coupled on the
+device; their mechanics run on the CPU). `mpi=True` (3D, build with
+`-DSOFTFLOW_ENABLE_MPI=ON`, start with `mpirun`) splits the fluid over
+processes with the same results as one; not yet with scalars, Shan-Chen, the
+free surface, data files or a GPU backend (docs/3d/mpi.md). `fallback` names a CPU backend to use, with a
 warning, where the chosen one cannot run. `pysoftflow.available_backends()`
 lists what this build has. See docs/3d/backends.md.
 
@@ -125,7 +157,8 @@ sim.backend("gpu", fallback="openmp")
 ### `boundary`
 
 ```python
-sim.boundary(x: str = "inlet_outlet", y: str = "wall") -> SoftFlowSimulation
+sim.boundary(x: str = "inlet_outlet", y: str = "wall", capsules: str = "follow", *,
+             z: str | None = None) -> SoftFlowSimulation
 ```
 
 Set boundary conditions on each axis.
@@ -133,7 +166,9 @@ Set boundary conditions on each axis.
 | Parameter | Allowed values | Default | Description |
 |---|---|---|---|
 | `x` | `"periodic"`, `"inlet_outlet"`, `"closed"` | `"inlet_outlet"` | x-direction BC |
-| `y` | `"wall"`, `"periodic"`, `"open"` | `"wall"` | y-direction BC |
+| `y` | `"wall"`, `"periodic"`, `"open"` (2D) | `"wall"` | y-direction BC |
+| `z` | `"wall"`, `"periodic"` | `"wall"` | 3D only |
+| `capsules` | `"follow"`, `"periodic"` | `"follow"` | 2D: `"periodic"` recirculates capsules in x while the fluid is inlet/outlet |
 
 `"closed"` makes all four sides solid walls. `"open"` removes the
 y-walls (useful for free surface / dam break).
@@ -159,6 +194,13 @@ no-slip wall (interpolated bounce-back for circles).
 | `"circle"` | `center=(cx, cy)`, `radius=r` | `sim.obstacle("circle", center=(100, 40), radius=8)` |
 | `"rect"` | `p1=(x0, y0)`, `p2=(x1, y1)` | `sim.obstacle("rect", p1=(80, 30), p2=(120, 50))` |
 | `"polygon"` | `vertices=[(x0,y0), ...]` (≥3) | `sim.obstacle("polygon", vertices=[(0,0),(10,0),(5,8)])` |
+| `"sphere"` (3D) | `center=(x, y, z)`, `radius=r` | `sim.obstacle("sphere", center=(40, 20, 20), radius=6)` |
+| `"box"` (3D) | `p1=(x0, y0, z0)`, `p2=(x1, y1, z1)` | |
+| `"cylinder"` (3D) | `center=(a, b)`, `radius=r`, `axis="z"` | |
+
+**3D:** circles, rectangles and polygons are extruded through z. For any
+other geometry use `solid_mask(mask)` with a boolean (nz, ny, nx) array.
+3D walls are half-way bounce-back (staircase on curved surfaces).
 
 Call multiple times to build a pillar array, stenosis, etc.
 
@@ -203,10 +245,13 @@ sim.fluid(
     viscosity: float | None = None,
     inlet_velocity: float | None = None,
     outlet_density: float | None = None,
+    inlet_density: float | None = None,
     pressure: float | None = None,
     use_mrt: bool = False,
-    collision: str = "bgk",
+    collision: str | None = None,
     max_lattice_force: float | None = None,
+    mrt_lambda: float | None = None,
+    trt_lambda: float | None = None,
 ) -> SoftFlowSimulation
 ```
 
@@ -221,7 +266,9 @@ Configure the LBM fluid solver. **Either** `tau` **or** `viscosity`
 | `viscosity` | float | derived from `tau` | Kinematic ν (lattice). |
 | `inlet_velocity` | float | None | Inlet u for `inlet_outlet` BC. |
 | `outlet_density` | float | None | Outlet ρ for `inlet_outlet` BC. |
-| `collision` | str | `"bgk"` | `"bgk"`, `"mrt"`, or `"regularized"`. |
+| `inlet_density` | float | None | Density (pressure) inlet instead of a velocity inlet. |
+| `collision` | str | 2D `"bgk"`, 3D `"trt"` | 2D: `"bgk"`, `"mrt"`, `"regularized"`. 3D: also `"trt"`. |
+| `mrt_lambda`, `trt_lambda` | float | 3/16 | Magic parameter of the odd modes (wall position independent of tau). |
 | `max_lattice_force` | float | 0 (off) | Optional per-cell force cap. A cap that is reached changes the physics. |
 
 ```python
@@ -243,7 +290,7 @@ sim.fluid(viscosity=1e-3, inlet_velocity=0.02)
 sim.fluid_fill(mode: str = "all", name: str | None = None) -> SoftFlowSimulation
 ```
 
-Restrict where the initial fluid is placed. Default fills the whole
+(3D: the same, with z.) Restrict where the initial fluid is placed. Default fills the whole
 domain. `"region"` turns on the free surface (`enable_free_surface()`) with
 liquid in the named region and gas outside it, for dam-break and
 partial-fill setups, in 2D and 3D. A node is in the region when
@@ -266,7 +313,8 @@ sim.fluid_phases(
 ```
 
 Configure single-phase (default) or **Shan-Chen two-phase** fluid.
-Two-phase enables droplet/bubble dynamics with a sharp interface.
+Two-phase enables droplet/bubble dynamics with a diffuse interface a few
+nodes wide. **3D:** start a droplet with `initial_density()`.
 
 ```python
 sim.fluid_phases(n=2, G=-5.5, eos="carnahan_starling")
@@ -279,7 +327,7 @@ sim.fluid_phases(n=2, G=-5.5, eos="carnahan_starling")
 ### `gravity`
 
 ```python
-sim.gravity(gx: float = 0.0, gy: float = 0.0, apply_to: str = "all") -> SoftFlowSimulation
+sim.gravity(gx: float = 0.0, gy: float = 0.0, apply_to: str = "all", *, gz: float = 0.0)
 ```
 
 Gravitational acceleration in lattice units. With non-unit capsule
@@ -291,6 +339,9 @@ density, applies buoyancy `F = (ρ_cap − ρ_fluid) · A · g`.
 | `"capsules"` | Buoyancy on capsules only. |
 | `"all"` | Both (default). |
 
+`"particles"` is the same as `"capsules"`. **3D:** buoyancy is
+(ρ_p − ρ_fluid) V_p g; `gz` is the third component.
+
 ```python
 sim.gravity(gy=-1e-4, apply_to="all")    # dam break
 sim.gravity(gy=-5e-6, apply_to="capsules") # sedimentation
@@ -301,7 +352,7 @@ sim.gravity(gy=-5e-6, apply_to="capsules") # sedimentation
 ### `body_force`
 
 ```python
-sim.body_force(fx: float = 0.0, fy: float = 0.0) -> SoftFlowSimulation
+sim.body_force(fx: float = 0.0, fy: float = 0.0, fz: float = 0.0) -> SoftFlowSimulation
 ```
 
 Constant uniform body force on the fluid (NOT density-weighted —
@@ -320,7 +371,7 @@ viscosity `ν`: `fx = 8·ν·U / H²`.
 ### `pressure_gradient`
 
 ```python
-sim.pressure_gradient(dp_dx: float = 0.0, dp_dy: float = 0.0) -> SoftFlowSimulation
+sim.pressure_gradient(dp_dx: float = 0.0, dp_dy: float = 0.0, dp_dz: float = 0.0) -> SoftFlowSimulation
 ```
 
 Specify a pressure gradient; internally converted to an equivalent
@@ -340,6 +391,34 @@ body force for plane Couette shear.
 ```python
 sim.moving_wall(top_velocity=0.01, bottom_velocity=-0.01)
 ```
+
+### `wall_velocity`
+
+```python
+sim.wall_velocity(face: str, velocity) -> SoftFlowSimulation
+```
+
+Velocity of one wall, tangential to it. 2D: `face` `"y-"` or `"y+"`,
+`velocity=(u, 0)`. 3D: `"x-"`, `"x+"`, `"y-"`, `"y+"`, `"z-"`, `"z+"`, with
+three components.
+
+### `rheology`
+
+```python
+sim.rheology(model="newtonian", *, K=0.1, n=0.5, nu_0=0.1667, nu_inf=0.0033,
+             lam=3.313, tau_min=0.505, tau_max=2.0) -> SoftFlowSimulation
+```
+
+`"power_law"`: ν = K γ̇^(n−1). `"carreau"`: ν = ν∞ + (ν0 − ν∞)(1 + (λγ̇)²)^((n−1)/2).
+`tau_min` and `tau_max` bound the local relaxation time. All modes.
+
+### `inlet_profile`, `initial_density`, `solid_mask` (3D only)
+
+| Call | Argument |
+|---|---|
+| `inlet_profile(u)` | Inlet velocity per node: (nz, ny) for u_x or (3, nz, ny) |
+| `initial_density(rho)` | Array (nz, ny, nx) or a function `rho(x, y, z)` |
+| `solid_mask(mask)` | Boolean (nz, ny, nx); added to the obstacles |
 
 ---
 
@@ -368,15 +447,23 @@ The same in 2D and 3D.
 ### `ibm`
 
 ```python
-sim.ibm(iterations: int = 2) -> SoftFlowSimulation
+sim.ibm(iterations: int | None = None, membrane_iterations: int = 0,
+        membrane_relaxation: float = 0.5) -> SoftFlowSimulation
 ```
 
-Number of constraint-forcing passes for **rigid** capsules (Luo et al.
-2007). It has no effect on deformable capsules.
+| Parameter | Meaning |
+|---|---|
+| `iterations` | Constraint-forcing passes for **rigid** particles (Luo et al. 2007). A bare `ibm()` means 2. In a 3D run without `ibm()` the engine uses 3. 2D: keep 1 if you have deformable capsules (more passes act as a drag on them). |
+| `membrane_iterations` | **3D only.** 0 (default): explicit membrane force. k > 0: k passes of the semi-implicit force, for stiff membranes (large `G_s` or Skalak `C_skalak`) that make a run diverge. 4 is a good start; about 44% more time in a dense case. |
+| `membrane_relaxation` | Share of each pass's correction taken, in (0, 1]. |
 
 ```python
-sim.ibm(iterations=2)
+sim.ibm(iterations=2)                 # rigid particles
+sim.ibm(membrane_iterations=4)        # 3D, stiff membranes
 ```
+
+A 3D capsule run stops with `RuntimeError` when a vertex would move more than
+one lattice spacing in a step. See [the theory](../theory/3d.md#membrane-coupling).
 
 ---
 
@@ -391,11 +478,12 @@ sim.particle_type(
     k_stretch: float = 0.1,
     G_s: float | None = None,
     C_skalak: float = 10.0,
+    C_yeoh: float = 1/30,
     k_bend: float = 0.005,
     k_area: float = 0.5,
     k_perimeter: float = 0.1,
     gamma_visc: float = 0.01,
-    eta_membrane: float = 0.05,
+    eta_membrane: float | None = None,
     use_helfrich: bool = False,
     kappa_0: float = 0.0,
     viscosity_ratio: float = 1.0,
@@ -407,6 +495,17 @@ sim.particle_type(
     aspect_ratio: float = 1.0,
     indent_depth: float = 0.4,
     is_rigid: bool = False,
+    outline=None,
+    thickness: float | None = None,      # quasi-2D, see below
+    film: float | None = None,
+    film_bottom: float | None = None,
+    film_top: float | None = None,
+    film_model: str = "fixed",
+    surface_tension: float = 0.0,
+    film_min: float = 0.02,
+    faces: bool = True,
+    plate_friction: float = 0.0,
+    mesh: str | None = None,             # 3D
 ) -> SoftFlowSimulation
 ```
 
@@ -454,6 +553,27 @@ sim.particle_type("dense_bead",
     density=1.5)
 ```
 
+#### 3D particle types
+
+| Input | 3D meaning |
+|---|---|
+| `model` | `"neo_hookean"`, `"skalak"`, `"yeoh"` (`C_yeoh`), `"wlc"` (spring network calibrated from `G_s`), `"hookean"` (`k_stretch` is the shear modulus) |
+| `k_bend`, `k_area`, `k_perimeter` | Bending modulus; penalties on enclosed volume and surface area. **Default 0 in 3D** |
+| `shape` | `"sphere"`, `"ellipsoid"` with `aspect_ratio` a or (a, b), `"rbc"` (biconcave; `radius` is the cell radius), or `mesh="file.obj"` |
+| `eta_membrane` | Membrane surface shear viscosity; default 0 |
+| `viscosity_ratio` | Inner / outer viscosity; needs `viscosity_contrast()` |
+| `density` | Capsule: any > 0. Rigid: >= 0.3 |
+| `is_rigid=True` | A rigid sphere or ellipsoid, two-way coupled (2D rigid rings are passive tracers) |
+
+`gamma_visc`, `use_helfrich`, `kappa_0`, `indent_depth` and `outline` are 2D
+only.
+
+#### Quasi-2D particle types
+
+`thickness` b turns on the 3D column model; then the moduli and `density` are
+3D values. `film` (both) or `film_bottom` / `film_top` give the films
+(h1 + b + h2 = gap). See [quasi2d.md](../quasi2d.md).
+
 ---
 
 ## Regions & particle generation
@@ -462,7 +582,8 @@ sim.particle_type("dense_bead",
 
 ```python
 sim.region(name: str, x: tuple[float, float] = None,
-           y: tuple[float, float] = None) -> SoftFlowSimulation
+           y: tuple[float, float] = None,
+           z: tuple[float, float] = None) -> SoftFlowSimulation
 ```
 
 Define a named rectangular region. Used as a target for `generate()`
@@ -489,6 +610,9 @@ sim.generate(
     velocity: tuple[float, float] = (0.0, 0.0),
     seed: int = 12345,
     min_gap: float = 1.0,
+    packing: str = "hex",
+    jitter: float = 0.0,
+    volume_fraction: float | None = None,
 ) -> SoftFlowSimulation
 ```
 
@@ -501,11 +625,16 @@ Generate `count` particles of the named type into a region.
 | `region` | Named region from `region()`. |
 | `radius` | Float for fixed; `(rmin, rmax)` for polydisperse. |
 | `num_nodes` | Membrane nodes per capsule (auto if `None` — gives `ds≈0.75·dx`). |
-| `method` | `"random"` (RSA), `"hexagonal"` (close-packed), or `"lattice"` (grid). |
+| `method` | `"fill"` (close packing; best for dense fills, `packing="hex"` or `"square"`, optional `jitter`), `"random"` (RSA), `"hexagonal"`, or `"lattice"`. |
 | `spacing` | Required for `"lattice"`; default for `"hexagonal"`. |
 | `velocity` | Initial velocity per particle. |
 | `seed` | RNG seed (reproducible). |
 | `min_gap` | Minimum surface-to-surface gap in lattice units. |
+| `volume_fraction` | 3D: give `count=None` and this (e.g. a haematocrit) to set the count. |
+
+**3D:** enclosing spheres keep `min_gap` apart; red cells and ellipsoids get
+random orientations; `"fill"` uses an FCC or cubic lattice. A warning reports
+how many were placed if fewer than asked.
 
 ```python
 # Random monodisperse
@@ -533,7 +662,8 @@ region, or switch to `"hexagonal"`.
 ```python
 sim.particle(type_name: str, center: tuple[float, float],
              radius: float = 5.0, num_nodes: int | None = None,
-             velocity: tuple[float, float] = (0.0, 0.0)) -> SoftFlowSimulation
+             velocity: tuple[float, float] = (0.0, 0.0), *,
+             fixed: bool = False, orientation=None) -> SoftFlowSimulation
 ```
 
 Place a single capsule at an exact position. Useful for tests and
@@ -542,6 +672,11 @@ single-capsule benchmarks (tank-treading, parachute shape).
 ```python
 sim.particle("rbc", center=(100, 40), radius=5.0)
 ```
+
+**3D:** `center` and `velocity` take three components. `fixed=True` holds a
+rigid sphere and measures the force on it. `orientation` is the first body
+axis or a 3x3 rotation matrix (ellipsoids). `num_nodes` picks the icosphere
+with the nearest vertex count (12, 42, 162, 642, 2562, ...).
 
 ---
 
@@ -562,6 +697,12 @@ Define LAMMPS-style pairwise repulsion.
 | `"particle-obstacle"` | Capsule ↔ obstacle |
 
 For `style="morse"`, supply `epsilon`, `sigma`, `r_cut`, `power`.
+`style="dem"` adds `damping_normal` and `friction_coeff` (see the friction
+keywords under [v1.2 additions](#v12-additions)).
+
+**3D:** `epsilon` is a pressure (force per membrane area), not a force per
+node; defaults epsilon 1e-3, sigma 1, r_cut 1.5, power 4. One contact law
+applies to all pairs.
 
 ```python
 sim.interaction("particle-particle", style="morse",
@@ -573,8 +714,9 @@ sim.interaction("particle-particle", style="morse",
 ### `lubrication`
 
 ```python
-sim.lubrication(enabled: bool = True, h_threshold: float = 1.5,
-                h_min: float = 0.1) -> SoftFlowSimulation
+sim.lubrication(enabled: bool = True, h_threshold: float | None = None,
+                h_min: float = 0.1, obstacle_lubrication: bool = True,
+                xi_max: float | None = None) -> SoftFlowSimulation
 ```
 
 Sub-grid lubrication correction for close (h < `h_threshold`)
@@ -584,6 +726,9 @@ coarse to resolve the squeeze film.
 ```python
 sim.lubrication(enabled=True, h_threshold=1.5, h_min=0.1)
 ```
+
+`h_threshold` defaults to 1.5 in 2D and 1.0 in 3D. `xi_max` (3D, default 20)
+caps the capsule friction coefficient.
 
 ---
 
@@ -659,7 +804,7 @@ sim.scalar_transport(
 ) -> SoftFlowSimulation
 ```
 
-Enable the advection-diffusion solver. Concentration is advected by
+Enable the advection-diffusion solver (3D: D3Q7; per-species lists allowed). Concentration is advected by
 the LBM velocity field and diffuses with `D = diffusivity`.
 
 ```python
@@ -668,7 +813,8 @@ sim.scalar_transport(enabled=True, diffusivity=0.05,
                      inlet_concentration=1.0)
 ```
 
-Stability: `D ≤ 1/6` (or the equivalent CFL).
+Stability: `D ≤ 1/6` (or the equivalent CFL). In 3D the scalar uses the
+fluid's boundaries, and source rates are per unit area (2D: per node).
 
 ---
 
@@ -733,12 +879,13 @@ doi:10.1007/s10955-005-8879-8), in 2D and 3D: gas, interface and liquid
 nodes. Interface nodes exchange mass through the populations crossing each
 link and turn liquid when full or gas when empty, `threshold` past
 (kappa). The gas is at rest at `rho_atm`. `liquid_mass()` (conserved to
-round-off) and `fill_fraction()` give the state.
+round-off) and `fill_fraction()` give the state. Checkpoints keep the free
+surface in 3D only.
 
 ### `set_empty_region`
 
 ```python
-sim.set_empty_region(x: tuple, y: tuple) -> SoftFlowSimulation
+sim.set_empty_region(x: tuple, y: tuple, z: tuple | None = None) -> SoftFlowSimulation
 ```
 
 Mark a rectangular region as initially empty (air). Call after
@@ -772,6 +919,27 @@ result = sim.dimensionless_numbers() -> dict
 
 Prints Re, Ma, Ca (per particle type), and physical-unit equivalents
 if `units()` was set. Returns the same values as a dict.
+
+---
+
+## Results
+
+| Call | Returns | Modes |
+|---|---|---|
+| `fluid_velocity()` | (2, ny, nx); 3D (3, nz, ny, nx) | all |
+| `fluid_density()` | (ny, nx); 3D (nz, ny, nx) | all |
+| `particle_positions()` | (N, 2); 3D (N, 3) | all |
+| `particle_velocities()`, `particle_forces()` | (N, 3); a free capsule's force is 0 | 3D |
+| `particle_angular_velocities()`, `particle_orientations()` | (N, 3) | 3D |
+| `capsule_deformation(plane="xy")` | [D, inclination] per capsule | 3D |
+| `capsule_volumes()` | volume / rest volume | 3D |
+| `capsule_vertices(i)`, `capsule_faces(i)` | mesh of capsule i | 3D |
+| `fluid_pressure()`, `shear_rate()` | (nz, ny, nx) | 3D |
+| `total_mass()`, `mass_flux(x)` | scalar | 3D |
+| `write_vtk(path)` | writes a `.vti` now | 3D |
+| `get_scalar_exchange()` | released, absorbed, reservoir, adsorbed per particle | 3D |
+| `liquid_mass()`, `fill_fraction()` | free surface | all |
+| `info()` | text summary | all |
 
 ---
 
@@ -885,7 +1053,7 @@ sim.data_output(trajectory=True, node_positions=False,
 Files written (in the VTK output dir unless `directory` is set):
 `trajectory.csv`, `timeseries.csv`, `bond_timeseries.csv`,
 `concentration_timeseries.csv`, `nodes_########.csv`,
-`field_########.csv`.
+`field_########.csv`. **3D:** the same files with x, y, z columns.
 
 ---
 
@@ -1237,6 +1405,8 @@ sim.groups()           # dict of dimensionless groups
 
 ### quasi2d
 
+2D only. One call switches on the gap-averaged (Hele-Shaw) flow.
+
 ```python
 sim.quasi2d(gap, *, enabled=True, friction_coeff=12.0, gap_inertia=True,
             gravity_normal=0.0, footprint_update_interval=1,
@@ -1278,3 +1448,39 @@ Lubrication theory used by the model: `column(H, b, h1, h2)`,
 `ring_moduli(...)`, `bond_params(...)`, and the point-dipole theory of
 confined-particle crystals `dipole_velocity`, `crystal_velocities`,
 `crystal_frequencies`.
+
+---
+
+## The `Simulation` class
+
+An imperative interface to the same engine: `Simulation(nx, ny, dx=1.0, *,
+nz=None, dim=None, lattice=None, quasi2d=None, backend="openmp",
+fallback=None, threads=None)`. Leave out `nz` and `dim` for 2D. Capsules can
+be added directly, without naming a type.
+
+| Group | Methods |
+|---|---|
+| Fluid and boundaries | `set_fluid(viscosity, density, inlet_velocity, outlet_density, tau, collision)`, `set_periodic_x(body_force_x, body_force_y)`, `set_periodic_y()`, `set_body_force(fx, fy, fz)`, `set_moving_wall(top, bottom)`, `set_rheology(model, ...)`, `enable_surface_tension(G)`, `add_wall(which)` |
+| Obstacles | `add_circle_obstacle`, `add_rect_obstacle`, `add_polygon_obstacle`, `add_obstacle` |
+| Particles, 2D | `add_single_capsule(center, radius, ...)`, `add_capsules(count, region, radius_range, ...)` |
+| Particles, 3D | `add_capsule(center, radius, model=, G_s=, C_skalak=, k_bend=, k_area=, k_perimeter=, shape=, aspect_ratio=, mesh=, num_nodes=)`, `add_sphere(center, radius, density=, velocity=, fixed=)`, `set_gravity(gx, gy, gz, apply_to)` |
+| Physics | `set_contact(friction, ...)`, `enable_adhesion`, `enable_lubrication`, `enable_scalar_transport`, `enable_viscosity_contrast`, `set_ibm_iterations`, `enable_quasi2d(gap, ...)` (2D), `enable_ml_surrogate` (2D) |
+| Monitoring and files | `enable_metrics`, `enable_clog_monitor`, `groups()`, `set_output(directory, format, interval)`, `enable_checkpoint`, `save_checkpoint(path)`, `load_checkpoint(path)`, `set_seed` |
+| Run and read | `initialize`, `step`, `run(num_steps, progress=True)`, `particle_positions`, `particle_velocities` (3D), `particle_forces` (3D), `capsule_deformation` (3D), `capsule_volumes` (3D), `fluid_velocity` (a tuple of components), `fluid_density`, `get_concentration`, `get_segregation_results` |
+
+Two differences from `SoftFlowSimulation`: 3D `Simulation` boundaries start as
+x inlet/outlet with y and z periodic; and it has no method for the
+semi-implicit membrane force (`ibm(membrane_iterations=...)`), so use
+`SoftFlowSimulation` for stiff 3D membranes.
+
+```python
+from pysoftflow import Simulation
+
+sim = Simulation(nx=48, ny=26, nz=26, dim=3)
+sim.set_fluid(tau=0.8, collision="trt")
+sim.add_wall("all")
+sim.set_periodic_x(body_force_x=2e-6)
+sim.add_capsule((12, 12.5, 12.5), 4, G_s=0.02)
+sim.run(2000, progress=False)
+print(sim.capsule_deformation("xy"))
+```

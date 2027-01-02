@@ -39,10 +39,15 @@ with
     v_n   = (v_a - v_b) . n                         (>0 separating, <0 approaching)
     F_n   = max(0,  F_rep - gamma_n * v_n)          (normal: spring + dashpot)
     v_t   = (v_a - v_b) - v_n * n                   (tangential relative velocity)
-    F_t   = -mu * F_n * v_t / |v_t|     (|v_t| > 0)  (Coulomb friction)
 
-Since v1.1 `F_rep` vanishes continuously at `r_cut`, and `r` is bounded below
-by `sigma / 4`, so the force stays finite at contact.
+and the tangential force follows `friction_model`:
+
+- **Cundall-Strack (default, since v1.2).** Each contact keeps a tangential
+  spring `xi`, rotated into the current tangent plane and advanced by
+  `v_t dt`:  `F_t = -k_t xi - gamma_t v_t`. If `|F_t| > mu_s F_n` the contact
+  slides with `|F_t| = mu F_n` and the spring is reset to match. This gives
+  static friction (stick).
+- **Kinetic** (the v1.1 law). `F_t = -mu F_n v_t / |v_t|`.
 
 By Newton's third law `F` acts as `-F` on `b`; the implementation satisfies
 `pairForce(a,b) = -pairForce(b,a)`, so the two-sided, one-sided, and
@@ -58,7 +63,10 @@ surfaces (`v_b = 0`) with `n` the surface normal.
 | `r_cut`   | `r_cut`   | interaction cutoff (LU) |
 | `power`   | `power`   | repulsion exponent |
 | `gamma_n` | `damping_normal` | normal dashpot coefficient (**0 = off**) |
-| `mu`      | `friction_coeff` | Coulomb friction coefficient (**0 = off**) |
+| `mu`      | `friction_coeff` | Coulomb (sliding) friction coefficient (**0 = off**) |
+| `mu_s`    | `static_friction_coeff` | stick limit (default `mu`) |
+| `k_t`     | `tangential_stiffness` | default 2/7 of the normal stiffness |
+| `gamma_t` | `tangential_damping` | default 0 |
 
 With `damping_normal = friction_coeff = 0` the contact is purely conservative.
 
@@ -71,10 +79,9 @@ With `damping_normal = friction_coeff = 0` the contact is purely conservative.
   the pair together at the end of a collision). The net effect over an
   approach/separation cycle is energy loss, i.e. a **coefficient of restitution
   below unity**. (Cundall & Strack 1979; Brilliantov et al. 1996.)
-- **Tangential friction (`mu > 0`).** A kinetic Coulomb force opposes sliding,
-  with magnitude capped at `mu * |F_n|`. This is what lets dense suspensions
-  build **load-bearing, friction-stabilised arches** at a constriction — the
-  mechanism behind clogging and granular jamming.
+- **Tangential friction (`mu > 0`).** Opposes sliding, capped at `mu F_n`
+  (static: `mu_s F_n`). It lets dense suspensions build load-bearing,
+  friction-stabilised arches at a constriction, the mechanism behind clogging.
 
 ## Validity / caveats
 
@@ -82,10 +89,10 @@ With `damping_normal = friction_coeff = 0` the contact is purely conservative.
   Hertzian overlap model. For nearly-rigid grains where the deformation is not
   resolved, a coarse-grained Hertz-Mindlin DEM particle would be the correct
   model instead (not implemented here).
-- The tangential law is kinetic Coulomb friction without a stored tangential
-  (Mindlin) spring, so it does not model true static friction / stick; it
-  captures sliding resistance, which is the dominant effect for flowing
-  suspensions.
+- The node-to-node force depends on the membrane resolution; see
+  [known limitations](../known_limitations.md).
+- In 3D, contact is a pressure per membrane area instead
+  ([3d.md](3d.md#contact-lubrication-adhesion)).
 
 ## Tests
 

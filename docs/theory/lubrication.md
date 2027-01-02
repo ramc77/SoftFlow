@@ -1,5 +1,8 @@
 # Lubrication — 2-D squeeze-film correction
 
+This page is the 2D law. The 3D sphere law is in
+[3d.md](3d.md#contact-lubrication-adhesion).
+
 ## Why lubrication?
 
 The IBM cannot resolve the diverging hydrodynamic stress in the thin

@@ -33,9 +33,12 @@ p_on = k_on Δt.
 ```
 
 (`adhesion.cpp:49`.) Type-pair gating uses `adhesion_matrix[i][j]`;
-when the matrix is empty, the current behaviour is **all types can
-bond with all types** — a Phase-1 follow-up tightens this to "no
-adhesion when matrix is empty".
+when the matrix is empty, **no capsule-capsule bonds form** (a warning says
+so); wall and obstacle adhesion have their own switches. Since v1.2 bonds
+live on receptor sites (`receptor_spacing`, `max_bonds_per_receptor`,
+`max_bonds_per_ligand`), so bond numbers do not depend on the mesh, and the
+probabilities per step are `1 - exp(-k dt)`. Bonds pull only by default
+(`tension_only`).
 
 ## Stochastic dissociation — Bell (1978) and catch-slip
 

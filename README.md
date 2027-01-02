@@ -41,10 +41,11 @@ transport of a drug. Runs are 2D, or **quasi-2D**: one call switches to the
 gap-averaged flow between two plates of a Hele-Shaw cell or a flat chip, with
 particles as 3D bodies in the gap.
 
-A **3D mode** is being built beside 2D on the same commands, chosen once with
-`domain(..., dim=3)` as in LAMMPS's `dimension`. The 3D fluid (D3Q19/D3Q27)
-is on `main` now; 3D membranes and particles follow in later stages, and
-every 2D and quasi-2D result stays bit for bit the same, checked in CI.
+A **3D mode** (unreleased, on `main`) runs on the same commands, chosen once
+with `domain(..., dim=3)` as in LAMMPS's `dimension`: a D3Q19/D3Q27 fluid,
+deformable capsules and red cells, rigid spheres and ellipsoids, contact,
+adhesion and scalars, with optional GPU (Kokkos) and MPI builds. Every 2D and
+quasi-2D result stays bit for bit the same, checked in CI.
 
 SoftFlow is an actively developed research code released under the MIT
 licence. It builds on macOS (Intel and Apple Silicon) and Linux.
@@ -102,7 +103,7 @@ The full test list, with tolerances, is in [`docs/verification.md`](docs/verific
 - [**Quasi-2D mode**](docs/quasi2d.md): Brinkman-Hele-Shaw plate friction with one switch; particles as lubricated 3D columns with films, leakage and 3D moduli.
 - [**Scalar transport**](docs/theory/adr.md): advection-diffusion, Fick leaching and Langmuir adsorption, used by the [drug-delivery](docs/drug_delivery.md) module; a coarse [tumour-growth proxy](docs/tumor_growth.md).
 - [**Analysis**](docs/analysis/README.md): segregation, mixing entropy, RDF, Hoshen-Kopelman clusters, lane order, CSV time series for machine learning.
-- [**3D fluid (new, stage 1)**](docs/3d/stage1.md): D3Q19/D3Q27 lattice Boltzmann with BGK, TRT and regularised collisions, the same rheology and boundaries, on the same Python commands as 2D.
+- [**3D mode (new)**](docs/theory/3d.md): D3Q19/D3Q27 fluid, triangulated capsules and red cells, rigid spheres and ellipsoids, on the same Python commands as 2D.
 - [**Verification and reproducibility**](docs/verification.md): analytic and published benchmarks in `ctest`; one master seed, bit-exact restarts and the same result for any thread count; a `run_manifest.json` with every run.
 
 ## What sets SoftFlow apart
@@ -181,10 +182,10 @@ The diagram is drawn by [`docs/images/make_diagrams.py`](docs/images/make_diagra
 
 Documentation lives beside the code:
 
-- **Start here:** [tutorials](docs/tutorials/README.md), from [install](docs/tutorials/00_install.md) and [your first channel](docs/tutorials/01_first_channel.md) to [sticky, frictional particles](docs/tutorials/02_adhesion_and_friction.md), [a clogging experiment](docs/tutorials/03_clogging.md), [parameter sweeps](docs/tutorials/04_sweeps.md) and [quasi-2D mode](docs/tutorials/05_quasi2d.md).
+- **Start here:** [tutorials](docs/tutorials/README.md), from [install](docs/tutorials/00_install.md) and [your first channel](docs/tutorials/01_first_channel.md) to [sticky, frictional particles](docs/tutorials/02_adhesion_and_friction.md), [a clogging experiment](docs/tutorials/03_clogging.md), [parameter sweeps](docs/tutorials/04_sweeps.md) and [quasi-2D mode](docs/tutorials/05_quasi2d.md), [3D flow and particles](docs/tutorials/06_3d_flow_and_particles.md) and [3D capsules](docs/tutorials/07_3d_capsules.md).
 - **Reference:** [Python API](docs/api/python_api.md), [install guide](INSTALL.md), [examples](examples/README.md).
-- **Theory:** [LBM](docs/theory/lbm.md), [IBM](docs/theory/ibm.md), [membranes](docs/theory/membrane.md), [contact](docs/theory/contact.md), [lubrication](docs/theory/lubrication.md), [adhesion](docs/theory/adhesion.md), [advection-diffusion-reaction](docs/theory/adr.md), [particle insertion](docs/theory/insertion.md).
-- **Modules:** [clogging](docs/clogging.md), [quasi-2D](docs/quasi2d.md), 3D ([stage 0](docs/3d/stage0.md), [stage 1](docs/3d/stage1.md)), [drug delivery](docs/drug_delivery.md), [tumour-growth proxy](docs/tumor_growth.md), [analysis](docs/analysis/README.md).
+- **Theory:** [overview](docs/theory/README.md), [3D](docs/theory/3d.md), [LBM](docs/theory/lbm.md), [IBM](docs/theory/ibm.md), [membranes](docs/theory/membrane.md), [contact](docs/theory/contact.md), [lubrication](docs/theory/lubrication.md), [adhesion](docs/theory/adhesion.md), [advection-diffusion-reaction](docs/theory/adr.md), [particle insertion](docs/theory/insertion.md).
+- **Modules:** [clogging](docs/clogging.md), [quasi-2D](docs/quasi2d.md), 3D ([design and verification notes](docs/3d/)), [drug delivery](docs/drug_delivery.md), [tumour-growth proxy](docs/tumor_growth.md), [analysis](docs/analysis/README.md).
 - **Quality:** [verification and reproducibility](docs/verification.md), [known limitations](docs/known_limitations.md), [changelog](CHANGELOG.md), [release history](docs/release_history.md).
 
 ### Examples
@@ -204,11 +205,12 @@ Most take a `--smoke` flag for a 5 to 30 s check before the full run.
 
 ## Limitations
 
-- **3D is partial.** The 3D fluid is on `main`; 3D membranes, particles,
-  contacts and scalars are not there yet and raise `NotAvailableIn3D`.
-  Plain 2D capsules are rings (cylinders).
-- **No GPU yet.** The data layout is GPU-friendly, but the GPU kernels are
-  not written; runs use OpenMP on the CPU.
+- **3D is new.** Quasi-2D and the ML surrogate have no 3D form. Dense red-cell
+  tube flow disagrees with experiment and is not grid converged
+  ([validation](validation/3d/REPORT.md)). Plain 2D capsules are rings
+  (cylinders).
+- **GPU is partly tested.** The Kokkos kernels match the CPU code on the CPU;
+  they have not been run on a GPU.
 - **Rheology** is Newtonian, power-law or Carreau; other non-Newtonian models
   are out of scope.
 - **Chemistry** handles one species or a few, not full reaction networks.
