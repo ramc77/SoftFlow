@@ -160,6 +160,19 @@ these resolutions. Runs cover about 5 tube diameters of travel, averages are ove
 one tube, and the lower flow rate means the actual Ca is well below nominal.
 D = 30 um and above were not run.
 
+**Follow-up: do cells act larger than they are?** An immersed boundary acts
+outside the marker surface (about 0.7 nodes for spherical capsules), which for
+red cells at R_c 6 would mean 66 % more apparent volume. Two tests; the
+explanation is **not confirmed**:
+
+- One cell on the axis of a D = 12 um tube (`t3_diag.py`, lambda 1): excess
+  resistance over the empty tube 0.293, 0.299, 0.197 at R_c 6, 9, 12. An
+  apparent-size error would make it fall steadily. It does not, and the cell's
+  final shape and position were not checked.
+- D = 20 um, R_c 6, H_T 0.18 (apparent H_T about 0.29): relative viscosity
+  2.16 and H_T/H_D 0.855. The Pries fits at H_T 0.30 give 1.51 and 0.72, so a
+  larger apparent cell does not by itself explain the disagreement.
+
 ## 6. Problems found
 
 1. **Divergence and memory exhaustion (fixed).** `python t3_tube.py 12 1000`
