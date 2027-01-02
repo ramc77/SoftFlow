@@ -1,0 +1,32 @@
+# Fischer 2007 (Biophys. J.) tank-treading frequency, second hand: circles of Fig. 20
+# of arXiv:2209.02328, suspending viscosity 28.9 mPa s. Overlapping circles may be lost.
+# Extraction uncertainty about 1 1/s in shear rate and 0.03 1/s in frequency.
+shear_rate_1_s,frequency_1_s
+7.5,0.286
+15.7,0.631
+61.8,1.766
+61.8,1.866
+61.8,2.003
+61.8,2.181
+61.8,2.362
+122.3,3.769
+122.3,3.949
+122.3,4.128
+122.3,4.344
+122.3,4.802
+126.3,3.287
+126.3,3.461
+126.4,4.093
+126.4,4.351
+249.9,5.694
+249.9,6.295
+249.9,6.898
+249.9,7.142
+249.9,7.351
+249.9,7.567
+259.6,6.605
+259.6,6.849
+259.6,7.093
+259.6,7.344
+259.6,7.809
+259.8,7.68

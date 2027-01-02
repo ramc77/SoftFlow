@@ -541,7 +541,10 @@ void bind_lbfluid(py::module_& m) {
         .def_readwrite("iterations", &SphereParams::iterations)
         .def_readwrite("retraction", &SphereParams::retraction)
         .def_readwrite("marker_spacing", &SphereParams::marker_spacing)
-        .def_readwrite("gravity", &SphereParams::gravity);
+        .def_readwrite("gravity", &SphereParams::gravity)
+        .def_readwrite("membrane_iterations", &SphereParams::membrane_iterations)
+        .def_readwrite("membrane_relaxation", &SphereParams::membrane_relaxation)
+        .def_readwrite("capsule_retraction", &SphereParams::capsule_retraction);
     py::class_<RigidSphere>(m, "RigidSphere")
         .def(py::init<>())
         .def_readwrite("center", &RigidSphere::center)
@@ -574,6 +577,7 @@ void bind_lbfluid(py::module_& m) {
         });
     m.def("peskin4", &peskin4, py::arg("r"));
     m.def("default_retraction", &defaultRetraction, py::arg("radius"));
+    m.def("default_capsule_retraction", &defaultCapsuleRetraction, py::arg("radius"));
     bindFluid<D2Q9Lattice>(m, "LBFluid_D2Q9");
     bindFluid<D3Q19Lattice>(m, "LBFluid_D3Q19");
     bindFluid<D3Q27Lattice>(m, "LBFluid_D3Q27");

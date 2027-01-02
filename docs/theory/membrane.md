@@ -1,5 +1,8 @@
 # Membrane mechanics — spring network with selectable constitutive law
 
+This page is the 2D ring of the 2D and quasi-2D modes. 3D triangulated
+membranes are described in [3d.md](3d.md#membranes).
+
 ## Discretization
 
 A capsule is a closed loop of `N` Lagrangian nodes
@@ -119,9 +122,8 @@ soft wall repulsion (already available via `RepulsionForce`).
 
 ## V&V cases
 
-`tests/verification/test_capsule_shear.cpp` (Skotheim–Secomb tank-
-treading frequency vs Capillary number) is listed in
-[`tests/verification/TODO.md`](../../tests/verification/TODO.md).
+`tests/verification/test_membrane_constitutive.cpp` (the laws),
+`test_capsule_shear_2d.cpp` and `test_capsule_shear_convergence.cpp`.
 
 ## References
 

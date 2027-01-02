@@ -1,5 +1,7 @@
 # Advection–diffusion–reaction (ADR) for passive scalars
 
+This page is the 2D solver; 3D uses D3Q7 ([3d.md](3d.md#scalar-transport)).
+
 ## Solver
 
 A second D2Q9 distribution `g_q` is evolved alongside the fluid `f_q`

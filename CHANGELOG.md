@@ -1,11 +1,37 @@
 # Changelog
 
-## v3.0 stage 6 (unreleased): particles on the GPU
+## v3.0.0
+
+The 3D mode. 2D and quasi-2D results are as in v2.0.3. The notes below are in
+reverse order of development.
+
+### 3D capsules: stiff membranes
+
+**No result changes** with the default settings.
+
+#### Added
+- `SphereParams::membrane_iterations` and `membrane_relaxation`
+  (`sim.ibm(membrane_iterations=4)`, or on the `Simulation` class
+  `set_ibm_iterations(membrane_iterations=4)`): a semi-implicit membrane force that
+  stays stable for stiffer membranes. See docs/3d/stage3.md.
+- `SphereParams::capsule_retraction` (`sim.ibm(capsule_retraction="auto")`),
+  experimental: fluid markers inside the membrane, so that a capsule's drag is
+  that of its own size. In a dense red-cell tube at 6 nodes per cell radius the
+  relative viscosity falls from about 5.6 to 2.2 (experimental fit 1.34). It does
+  not improve the deformation in shear. Checkpoints of such runs also store the
+  markers.
+
+#### Fixed
+- A diverging capsule run now stops with an error. Before, vertex positions
+  grew without bound and the search for nodes inside the capsules exhausted
+  the memory.
+
+### v3.0 stage 6: particles on the GPU
 
 **No result changes**: `"openmp"` and `"serial"` runs are unchanged bit for
 bit; `"kokkos"` still gives the same bits as `"openmp"`.
 
-### Added
+#### Added
 - With `backend("gpu")` or `"kokkos"`, the immersed-boundary coupling of
   rigid spheres and ellipsoids, capsules and red cells runs as Kokkos
   kernels: marker stencils, velocity interpolation and force spreading, with
@@ -20,9 +46,9 @@ bit; `"kokkos"` still gives the same bits as `"openmp"`.
   `tests/python/test_v30_backends.py`. The CUDA 12.0 build compiles; not
   run on a GPU. See docs/3d/backends.md.
 
-## v3.0 review fixes (unreleased)
+### v3.0 review fixes
 
-### Changed
+#### Changed
 - **The 3D fluid now uses TRT by default** (two relaxation times, Lambda =
   3/16; Ginzburg, Verhaeghe and d'Humieres 2008). With BGK the half-way
   bounce-back wall moves with tau, so walls and particle surfaces sat at a
@@ -35,7 +61,7 @@ bit; `"kokkos"` still gives the same bits as `"openmp"`.
   tau = 0.53 but not at 0.51 or 0.52, where BGK and regularised BGK still
   ran; there use `collision="regularized"`, or a larger tau.
 
-### Fixed
+#### Fixed
 - **MPI checkpoints no longer gather the whole domain onto every process.**
   Saving ran `MPI_Allgatherv` over the populations, so every process built a
   buffer of Q x nx x ny x nz doubles, and restarting built a whole-domain
@@ -66,13 +92,13 @@ bit; `"kokkos"` still gives the same bits as `"openmp"`.
 - Exact-zero and same-bits test checks allow round-off in -ffast-math
   builds (the default local build); the strict build still checks bits.
 
-## v3.0 stage 6 (unreleased): MPI, one 3D domain over many processes
+### v3.0 stage 6: MPI, one 3D domain over many processes
 
 **No result changes**: MPI is a build option, off by default; without it, and
 without `mpi=True`, every 2D, quasi-2D and 3D result is the same as before.
 With it, a 3D run on any number of processes gives the same bits as on one.
 
-### Added
+#### Added
 - **`-DSOFTFLOW_ENABLE_MPI=ON`** and **`backend("openmp", mpi=True)`**, run
   with `mpirun -n N python run.py`: the 3D fluid is cut into z slabs with
   ghost layers (every collision, walls, solids, open planes, non-Newtonian
@@ -90,19 +116,19 @@ With it, a 3D run on any number of processes gives the same bits as on one.
   GPU backends, 2D; data files, clogging and metrics output. See
   docs/3d/mpi.md.
 
-### Fixed
+#### Fixed
 - 3D checkpoints wrote the unused padding bytes of three structures (rigid
   particles, friction springs, adhesion bonds), so two identical runs could
   give files that differ in those bytes. They are now zero. The file layout
   and the results are unchanged; older files still load.
 
-## v3.0 stage 5 (unreleased): Kokkos backend, the 3D fluid on a GPU
+### v3.0 stage 5: Kokkos backend, the 3D fluid on a GPU
 
 **No result changes**: the Kokkos backend is a build option, off by default;
 without it, and with `backend("openmp")` or `"serial"`, every 2D, quasi-2D
 and 3D result is the same as before.
 
-### Added
+#### Added
 - **`-DSOFTFLOW_ENABLE_KOKKOS=ON`** builds the 3D fluid step on Kokkos
   (Kokkos 4.7.04 is downloaded when none is installed): collision, streaming,
   walls, solids, open planes, non-Newtonian viscosity, viscosity and force
@@ -121,7 +147,7 @@ and 3D result is the same as before.
   `tests/python/test_v30_backends.py`), and a CUDA 12.0 build compiles and
   links. Not yet run on a GPU. See docs/3d/backends.md.
 
-## v3.0 (unreleased): free surface keeps its mass; fluid_fill(), coupling() and fluid(type="none") act
+### v3.0: free surface keeps its mass; fluid_fill(), coupling() and fluid(type="none") act
 
 **2D result changes, only for runs that use these features** (approved by
 Dr. Ram): a free surface (`enable_free_surface()`, `set_empty_region()`),
@@ -129,7 +155,7 @@ Dr. Ram): a free surface (`enable_free_surface()`, `set_empty_region()`),
 `coupling("none")` or `fluid(type="none")`. Every other 2D and quasi-2D run
 is unchanged bit for bit (none of the 11 fingerprint cases uses them).
 
-### Changed
+#### Changed
 - **Free surface, 2D and 3D**: the wet-dry rule, which gained about 24% of
   the liquid in a dam break, is replaced by the mass-conserving free surface
   of Koerner et al. (J. Stat. Phys. 2005, doi:10.1007/s10955-005-8879-8):
@@ -152,7 +178,7 @@ is unchanged bit for bit (none of the 11 fingerprint cases uses them).
 - The 2D run no longer stops as "unstable" when the fluid is at rest with
   `fluid(type="none")` or without two-way coupling.
 
-## v3.0 performance (unreleased): one-pass 3D fluid kernel
+### v3.0 performance: one-pass 3D fluid kernel
 
 **No result changes**: the same bits in the strict build (2D, quasi-2D and
 3D), the same to rounding with `-ffast-math`.
@@ -166,12 +192,12 @@ is unchanged bit for bit (none of the 11 fingerprint cases uses them).
 
 See docs/3d/performance.md.
 
-## v3.0 stage 5 (unreleased): 3D scalars, fluid options, data files, checkpoints, monitoring, two phases, rigid ellipsoids
+### v3.0 stage 5: 3D scalars, fluid options, data files, checkpoints, monitoring, two phases, rigid ellipsoids
 
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
 strict build); stage 1 to 4 3D results unchanged too.
 
-### Added
+#### Added
 - **3D scalar transport**: `scalar_transport()`, `scalar_source()` and
   `get_concentration()` in 3D (D3Q7, several species, sources and sinks on
   capsules and rigid spheres: constant rates, leaching from a finite
@@ -202,7 +228,7 @@ strict build); stage 1 to 4 3D results unchanged too.
   `enable_checkpoint`, `save_checkpoint`/`load_checkpoint`,
   `enable_surface_tension`, `set_gravity(apply_to=...)` in 3D.
 
-### Notes
+#### Notes
 - In 2D, `fluid_fill()` and `coupling()` store their settings for the setup
   summary only; they do not change a run (the same in 3D).
 - The free-surface wet-dry rule is not mass-conserving, in 2D as in 3D: a
@@ -214,12 +240,12 @@ strict build); stage 1 to 4 3D results unchanged too.
 
 See docs/3d/stage5.md.
 
-## v3.0 stage 4 (unreleased): 3D red cells, contact, viscosity contrast, spring networks, lubrication, adhesion
+### v3.0 stage 4: 3D red cells, contact, viscosity contrast, spring networks, lubrication, adhesion
 
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
 strict build); stage 1 to 3 3D results unchanged too.
 
-### Added
+#### Added
 - **3D red cells**: `particle_type(..., shape="rbc")` (biconcave rest shape of
   Evans & Skalak, area 133.8 um^2 and volume 93.8 um^3 at radius 3.91 um),
   `model="yeoh"` (Mills et al. 2004, `C_yeoh`), Skalak with large
@@ -273,12 +299,12 @@ strict build); stage 1 to 3 3D results unchanged too.
   wall faces against solid nodes, inside nodes, inclination against
   viscosity ratio); docs/3d/stage4.md; examples/3d/red_cell_shear.py.
 
-## v3.0 stage 3 (unreleased): 3D deformable capsules
+### v3.0 stage 3: 3D deformable capsules
 
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
 strict build); stage 1 and 2 3D results unchanged too.
 
-### Added
+#### Added
 - **Deformable capsules in 3D on the shared commands**: `particle_type(name,
   model="neo_hookean" | "skalak", G_s=, C_skalak=, k_bend=, k_area=,
   k_perimeter=, shape="sphere" | "ellipsoid", aspect_ratio=, mesh="file.obj")`
@@ -296,16 +322,16 @@ strict build); stage 1 and 2 3D results unchanged too.
   jump, small-Ca shear against D = 25 Ca / 12 with radius extrapolation,
   Skalak C = 10 ratio); docs/3d/stage3.md.
 
-### Corrected
+#### Corrected
 - The 3D plan's small-Ca target "D = 25 Ca / 4" holds for Ca built with
   E_s = 3 G_s; with SoftFlow's Ca = mu gamma R / G_s it is D = 25 Ca / 12.
 
-## v3.0 stage 2 (unreleased): 3D immersed boundary and rigid spheres
+### v3.0 stage 2: 3D immersed boundary and rigid spheres
 
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
 strict build); stage 1 3D fluid results unchanged too.
 
-### Added
+#### Added
 - **Rigid spheres in 3D on the shared commands**: `particle_type(name,
   is_rigid=True, density=...)`, `particle(name, center=(x, y, z), radius,
   velocity, fixed=False)`, `gravity(gx, gy, gz=..., apply_to="particles")`,
@@ -326,14 +352,14 @@ strict build); stage 1 3D fluid results unchanged too.
   midway between two walls at 1.002 of Faxen's correction (periodic copies
   removed); thread-count independence. `docs/3d/stage2.md`.
 
-## v3.0 stage 1 (unreleased): 3D fluid on the same commands as 2D
+### v3.0 stage 1: 3D fluid on the same commands as 2D
 
 A 3D lattice Boltzmann fluid, chosen once with `domain(..., dim=3)` or
 `Simulation(..., nz=..., dim=3)`, as in LAMMPS's `dimension` command.
 **No 2D or quasi-2D result changes** (bit for bit against 53e2341 in the
 strict build).
 
-### Added
+#### Added
 - **One front end for 2D and 3D**: `boundary` (with `z=`), `fluid`
   (`collision="trt"` in 3D), `body_force` and `pressure_gradient` (with
   `fz`, `dp_dz`), `moving_wall`, `obstacle` (sphere, box, cylinder; 2D shapes
@@ -365,13 +391,13 @@ strict build).
   2D-only commands in 3D, both front ends).
 - `docs/3d/stage1.md`, `examples/3d/duct_flow.py`.
 
-## v3.0 groundwork (unreleased, stage 0 of the 3D plan)
+### v3.0 groundwork (stage 0 of the 3D plan)
 
 Preparation for a 3D mode beside 2D and quasi-2D. **No result changes:**
 2D and quasi-2D runs give the same bits as 53e2341 (v2.0.2 plus the v2.0.3
 fixes) in a strict floating-point build, checked in CI.
 
-### Added
+#### Added
 - **2D result fingerprints** (`tools/golden/fingerprint.py`): 11 small cases
   covering BGK, MRT and regularised collisions, inlet/outlet and periodic
   channels, a pillar, power-law viscosity with viscosity contrast, the four
@@ -402,7 +428,7 @@ fixes) in a strict floating-point build, checked in CI.
   gives the same bits as `"openmp"`. Defaults are the v2.x behaviour.
   Tests: `tests/python/test_v30_groundwork.py`.
 
-## v2.0.3 (unreleased)
+## v2.0.3
 
 Fixes from the December 29 review. **Results change for non-Newtonian runs
 with viscosity contrast and for WLC membranes with automatic parameters.**

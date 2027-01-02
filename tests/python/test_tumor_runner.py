@@ -123,9 +123,11 @@ def test_runner_attaches_and_runs_without_crashing():
         assert final_n > n0
 
 
-def test_high_stress_blocks_all_divisions():
-    """``stress_max = 0`` blocks under any flow (γ̇ > 0 everywhere
-    there's a body force)."""
+def test_high_stress_blocks_all_divisions(monkeypatch):
+    """Shear above ``stress_max`` blocks division. The shear is set here: the
+    flow starts uniform, so the real γ̇ is exactly zero in the bulk for the
+    first steps and ``stress_max = 0`` rightly permits division there."""
+    monkeypatch.setattr(TumorGrowthRun, "_estimate_shear", staticmethod(lambda sim, ix, iy: 1e-3))
     sim, mp = _build_sim()
     n0 = sim.capsules().numCapsules()
 

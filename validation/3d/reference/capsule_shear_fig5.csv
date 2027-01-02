@@ -1,0 +1,123 @@
+# Marker centres of Fig. 5 of arXiv:2211.15814 (neo-Hookean capsule, viscosity ratio 1),
+# which re-plots the named authors' results. Second-hand digitisation.
+# Ca there is mu*gamma*a/Es; this file does not convert it. t = gamma*t.
+source,gamma_t,D
+Doddi & Bagchi 2008,-0.0,0.0
+Doddi & Bagchi 2008,0.1165,0.049
+Doddi & Bagchi 2008,0.1254,0.0534
+Doddi & Bagchi 2008,0.224,0.1096
+Doddi & Bagchi 2008,0.224,0.1125
+Doddi & Bagchi 2008,0.2509,0.1125
+Doddi & Bagchi 2008,0.2957,0.1096
+Doddi & Bagchi 2008,0.448,0.1918
+Doddi & Bagchi 2008,0.4659,0.2077
+Doddi & Bagchi 2008,0.4839,0.1788
+Doddi & Bagchi 2008,0.6541,0.1457
+Doddi & Bagchi 2008,0.7079,0.3
+Doddi & Bagchi 2008,0.7168,0.2178
+Doddi & Bagchi 2008,0.7258,0.2711
+Doddi & Bagchi 2008,1.2634,0.349
+Doddi & Bagchi 2008,1.2993,0.4269
+Doddi & Bagchi 2008,1.3083,0.2582
+Doddi & Bagchi 2008,1.7025,0.0822
+Doddi & Bagchi 2008,1.7025,0.1601
+Doddi & Bagchi 2008,2.2133,0.2711
+Doddi & Bagchi 2008,2.2402,0.3865
+Doddi & Bagchi 2008,2.3835,0.4933
+Doddi & Bagchi 2008,3.0018,0.4962
+Doddi & Bagchi 2008,3.0556,0.0822
+Doddi & Bagchi 2008,3.0556,0.1601
+Doddi & Bagchi 2008,3.3871,0.3909
+Doddi & Bagchi 2008,3.3961,0.274
+Doddi & Bagchi 2008,3.8531,0.4976
+Doddi & Bagchi 2008,4.3369,0.274
+Doddi & Bagchi 2008,4.3818,0.0822
+Doddi & Bagchi 2008,4.3818,0.1587
+Doddi & Bagchi 2008,4.4087,0.3909
+Doddi & Bagchi 2008,4.5072,0.4962
+Pozrikidis 1995,-0.0,0.0022
+Pozrikidis 1995,-0.0,0.0065
+Pozrikidis 1995,0.0089,0.005
+Pozrikidis 1995,0.0806,0.0324
+Pozrikidis 1995,0.1344,0.0685
+Pozrikidis 1995,0.1523,0.0526
+Pozrikidis 1995,0.1523,0.0642
+Pozrikidis 1995,0.1971,0.0901
+Pozrikidis 1995,0.215,0.1002
+Pozrikidis 1995,0.233,0.0627
+Pozrikidis 1995,0.2688,0.1305
+Pozrikidis 1995,0.3046,0.1017
+Pozrikidis 1995,0.3136,0.07
+Pozrikidis 1995,0.3943,0.0743
+Pozrikidis 1995,0.3943,0.1695
+Pozrikidis 1995,0.4032,0.1522
+Pozrikidis 1995,0.4122,0.1897
+Pozrikidis 1995,0.457,0.1233
+Pozrikidis 1995,0.5556,0.2445
+Pozrikidis 1995,0.6093,0.1348
+Pozrikidis 1995,0.6093,0.2329
+Pozrikidis 1995,0.6183,0.1925
+Pozrikidis 1995,0.7079,0.2935
+Pozrikidis 1995,0.8244,0.282
+Pozrikidis 1995,0.8333,0.2199
+Pozrikidis 1995,0.8602,0.3353
+Pozrikidis 1995,1.0125,0.3714
+Pozrikidis 1995,1.0394,0.318
+Pozrikidis 1995,1.0484,0.2387
+Pozrikidis 1995,1.1648,0.4017
+Pozrikidis 1995,1.2545,0.344
+Pozrikidis 1995,1.2635,0.2502
+Pozrikidis 1995,1.3172,0.4262
+Pozrikidis 1995,1.4695,0.3613
+Pozrikidis 1995,1.4695,0.4464
+Pozrikidis 1995,1.4785,0.2589
+Pozrikidis 1995,1.6219,0.4623
+Pozrikidis 1995,1.6935,0.2603
+Pozrikidis 1995,1.6935,0.3743
+Pozrikidis 1995,1.7742,0.4767
+Pozrikidis 1995,1.9265,0.4868
+Ramanujan & Pozrikidis 1998,-0.0,-0.0
+Ramanujan & Pozrikidis 1998,0.0179,0.0
+Ramanujan & Pozrikidis 1998,0.0269,0.0101
+Ramanujan & Pozrikidis 1998,0.0627,0.0231
+Ramanujan & Pozrikidis 1998,0.0717,0.026
+Ramanujan & Pozrikidis 1998,0.0896,0.0346
+Ramanujan & Pozrikidis 1998,0.1971,0.0851
+Ramanujan & Pozrikidis 1998,0.1971,0.0865
+Ramanujan & Pozrikidis 1998,0.2061,0.0692
+Ramanujan & Pozrikidis 1998,0.215,0.0865
+Ramanujan & Pozrikidis 1998,0.2957,0.0937
+Ramanujan & Pozrikidis 1998,0.3494,0.1587
+Ramanujan & Pozrikidis 1998,0.3853,0.1601
+Ramanujan & Pozrikidis 1998,0.4659,0.1558
+Ramanujan & Pozrikidis 1998,0.4839,0.1183
+Ramanujan & Pozrikidis 1998,0.5645,0.2365
+Ramanujan & Pozrikidis 1998,0.6452,0.2365
+Ramanujan & Pozrikidis 1998,0.7168,0.1341
+Ramanujan & Pozrikidis 1998,0.7885,0.3087
+Ramanujan & Pozrikidis 1998,0.8692,0.2192
+Ramanujan & Pozrikidis 1998,0.914,0.2942
+Ramanujan & Pozrikidis 1998,0.9588,0.1428
+Ramanujan & Pozrikidis 1998,1.1469,0.3894
+Ramanujan & Pozrikidis 1998,1.1918,0.1471
+Ramanujan & Pozrikidis 1998,1.4158,0.15
+Ramanujan & Pozrikidis 1998,1.4426,0.251
+Ramanujan & Pozrikidis 1998,1.4426,0.3519
+Ramanujan & Pozrikidis 1998,1.6935,0.4586
+Ramanujan & Pozrikidis 1998,2.0161,0.2611
+Ramanujan & Pozrikidis 1998,2.0161,0.3764
+Ramanujan & Pozrikidis 1998,2.2491,0.4918
+Ramanujan & Pozrikidis 1998,2.5896,0.2625
+Ramanujan & Pozrikidis 1998,2.5896,0.3851
+Ramanujan & Pozrikidis 1998,2.8226,0.5048
+Ramanujan & Pozrikidis 1998,3.1631,0.2639
+Ramanujan & Pozrikidis 1998,3.1631,0.3865
+Ramanujan & Pozrikidis 1998,3.3961,0.5077
+Ramanujan & Pozrikidis 1998,3.7366,0.2625
+Ramanujan & Pozrikidis 1998,3.7366,0.3865
+Ramanujan & Pozrikidis 1998,3.9696,0.5062
+Ramanujan & Pozrikidis 1998,4.31,0.2611
+Ramanujan & Pozrikidis 1998,4.31,0.3865
+Ramanujan & Pozrikidis 1998,4.543,0.5048
+Ramanujan & Pozrikidis 1998,4.8835,0.3865
+Ramanujan & Pozrikidis 1998,4.9104,0.2611

@@ -1,0 +1,30 @@
+# Mills et al. 2004 optical tweezers data, second hand: marker centres and error bars of
+# Fig. 3 of arXiv:1903.06479 (vector graphics). Uncertainty of the extraction about
+# 0.1 um and 1 pN; half_bar is the plotted error bar half length.
+which,force_pN,diameter_um,half_bar_um
+rest,0.0,7.84,0.68
+rest,0.0,7.83,0.68
+axial,16.2,9.2,0.89
+transverse,16.2,6.16,0.65
+axial,19.6,9.54,0.89
+transverse,19.6,6.26,0.68
+axial,30.6,10.5,0.87
+transverse,30.6,5.76,0.56
+axial,37.9,11.11,1.12
+transverse,37.9,5.36,0.59
+axial,46.7,11.87,1.04
+transverse,46.7,5.07,0.82
+axial,67.5,12.87,0.98
+transverse,67.5,4.66,0.78
+axial,87.6,13.8,1.17
+transverse,87.6,4.66,0.61
+axial,108.9,14.35,1.47
+transverse,108.9,4.57,0.64
+axial,130.0,15.2,1.41
+transverse,130.0,4.5,0.61
+axial,151.0,15.66,1.24
+transverse,151.0,4.37,0.58
+axial,173.0,16.09,1.78
+transverse,173.0,4.54,0.45
+axial,193.4,16.32,1.76
+transverse,193.4,4.36,0.61

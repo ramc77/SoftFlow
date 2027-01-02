@@ -47,8 +47,28 @@ random insertion with `generate()`, red-cell shapes and the WLC law (stage 4).
 | Mesh | icosphere (midpoint subdivision of the icosahedron, projected), ellipsoid, OBJ import; faces turned outward by the sign of the volume |
 | Elasticity | linear triangles; per face the invariants of the metric, I1 = tr(G^-1 g) - 2, I2 = det g / det G - 1, and the strain energy A0 W(I1, I2): neo-Hookean W = (Gs/2)(I1 + 1/(I2+1) - 1), Skalak W = (Gs/4)(I1^2 + 2 I1 - 2 I2 + C I2^2) (Barthes-Biesel, Diaz & Dhenin 2002). Nodal forces are the exact gradient: dE/de_a = 2 sum_b S_ab e_b with S = A0 (W1 G^-1 + W2 (I2+1) g^-1) |
 | Bending | k_b sum over edges (1 - cos(theta - theta0)), with the dihedral-angle gradient of Bridson et al. 2003 |
-| Coupling | the membrane forces are spread with the 4-point kernel (force, not density), the velocity is corrected by f / (2 rho), and the vertices move with the interpolated velocity (explicit, one step). Capsules and rigid spheres share the force field, so they mix in one run |
+| Coupling | the membrane forces are spread with the 4-point kernel (force, not density), the velocity is corrected by f / (2 rho), and the vertices move with the interpolated velocity (explicit by default, one step; semi-implicit on request, see below). Capsules and rigid spheres share the force field, so they mix in one run |
 | Deformation | the second moment of the enclosed volume gives the ellipsoid of equal inertia, a_k = sqrt(5 m_k / V); D = (L - B)/(L + B) in a plane |
+
+## Stiff membranes
+
+The explicit force is only stable up to a stiffness. A stiff membrane (large
+G_s, or Skalak C, which multiplies the resistance to area change) makes the
+velocity and density oscillate and grow; crowded cells and a high viscosity
+ratio lower the limit. The run then stops with an error once a vertex would
+move more than one lattice spacing in a step.
+
+```python
+sim.ibm(membrane_iterations=4)          # C++: SphereParams::membrane_iterations
+```
+
+takes the elastic force at the position the vertex reaches with the velocity
+that force itself produces, by relaxed fixed-point passes
+(`membrane_relaxation`, default 0.5). It raises the limit; it does not remove
+it. It is off by default, so earlier results are unchanged. In a dense tube
+case (11 red cells, D = 12 um) four passes cost about 44% more time. With a
+device fluid the coupling then runs on host copies of the marker nodes, as
+one-way coupling does. A smaller time step is the alternative.
 
 ## Verification (`tests/v30/test_membrane3d.cpp`, `tests/v30/test_capsules.cpp`, `tests/python/test_v30_dimension.py`)
 

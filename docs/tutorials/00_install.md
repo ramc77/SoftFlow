@@ -22,6 +22,13 @@ cmake --build build -j
 For results that are bit-identical across machines, add
 `-DSOFTFLOW_STRICT_FP=ON` (slower: no fast-math, no `-march=native`).
 
+### Optional builds for 3D
+
+```bash
+pip install -C cmake.define.SOFTFLOW_ENABLE_KOKKOS=ON .   # "gpu" / "kokkos" backends (docs/3d/backends.md)
+pip install -C cmake.define.SOFTFLOW_ENABLE_MPI=ON .      # mpirun (docs/3d/mpi.md)
+```
+
 ## 2. Check
 
 ```bash

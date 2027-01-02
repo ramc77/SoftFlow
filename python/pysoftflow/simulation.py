@@ -699,12 +699,24 @@ class Simulation:
         self._params.metrics_interval = interval
         return self
 
-    def set_ibm_iterations(self, iterations: int = 2) -> "Simulation":
-        """Set multi-direct forcing IBM iterations."""
+    def set_ibm_iterations(self, iterations: Optional[int] = None, membrane_iterations: int = 0,
+                           membrane_relaxation: float = 0.5,
+                           capsule_retraction: Union[float, str] = 0.0) -> "Simulation":
+        """Set multi-direct forcing IBM iterations and, in 3D, the
+        semi-implicit membrane force (``membrane_iterations`` > 0, for stiff
+        membranes) and the experimental marker retraction of capsules
+        (``capsule_retraction="auto"``). See ``SoftFlowSimulation.ibm`` for the arguments. Each
+        call replaces the earlier settings."""
         if self.dim == 3:
-            self._s3.ibm(iterations)
+            self._s3.ibm(iterations, membrane_iterations=membrane_iterations,
+                         membrane_relaxation=membrane_relaxation,
+                         capsule_retraction=capsule_retraction)
             return self
-        self._params.ibm_iterations = iterations
+        if membrane_iterations:
+            raise ValueError("membrane_iterations is for 3D capsules only")
+        if capsule_retraction:
+            raise ValueError("capsule_retraction is for 3D capsules only")
+        self._params.ibm_iterations = 2 if iterations is None else iterations
         return self
 
     def set_moving_wall(

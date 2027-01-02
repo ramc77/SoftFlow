@@ -1,0 +1,13 @@
+R,kind,mesh_level,tau,offset_early,offset_late
+6.0,membrane,3,1.0,0.635,0.645
+6.0,retracted,3,1.0,-0.003,0.016
+6.0,rigid,3,1.0,0.02,0.02
+4.0,membrane,3,1.0,0.714,0.728
+4.0,retracted,3,1.0,0.024,0.069
+4.0,rigid,3,1.0,0.033,0.033
+3.0,membrane,3,1.0,0.789,0.803
+3.0,retracted,3,1.0,-0.032,0.056
+4.0,membrane,3,0.7,0.823,0.943
+4.0,membrane,3,1.5,0.69,0.693
+4.0,membrane,4,1.0,0.751,0.785
+4.0,retracted,4,1.0,0.164,0.301

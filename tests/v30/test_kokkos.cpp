@@ -181,19 +181,27 @@ TEST_CASE("Kokkos: switching back to the classic code keeps the state") {
 TEST_CASE("Kokkos: reading the fields during a run does not change it") {
     LBFluidParams p = box(10, 8, 6, LBCollision::BGK);
     p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::PERIODIC, LBFace::PERIODIC};
-    LBFluid<D3Q19Lattice> a(p), b(p);
+    // a: classic; b: device, read every step; c: device, read only at the end
+    LBFluid<D3Q19Lattice> a(p), b(p), c(p);
     b.setDevice(LBDeviceSpace::HOST);
+    c.setDevice(LBDeviceSpace::HOST);
     a.initialize({0.01, 0.0, 0.0});
     b.initialize({0.01, 0.0, 0.0});
+    c.initialize({0.01, 0.0, 0.0});
     Real seen = 0.0;
     for (int s = 0; s < 20; ++s) {
         a.step();
         b.step();
+        c.step();
         seen += b.velocity(0)[17] + b.totalMass() * 0.0;   // host copies refreshed on read
     }
     CHECK(std::isfinite(seen));
-    CHECK(b.velocity(0)[17] == a.velocity(0)[17]);
-    CHECK(b.totalMass() == a.totalMass());
+    CHECK(b.velocity(0) == c.velocity(0));   // reading changed nothing
+    CHECK(b.totalMass() == c.totalMass());
+    size_t diff;
+    const Real worst = compare(a.velocity(0), b.velocity(0), diff);
+    if (builtWithFastMath()) CHECK(worst < 1e-12);   // two kernels, equal to rounding
+    else CHECK(diff == 0);
     CHECK(b.deviceName() == kokkosSpaceName(2));
 }
 
@@ -202,7 +210,8 @@ namespace {
 // A sphere, an ellipsoid and a capsule in a duct with a solid post, periodic
 // in x, every body near a wall or the post; positions, velocities, vertices
 // and the fluid after `steps`.
-std::vector<Real> particleCase(LBDeviceSpace space, int coupling, int steps) {
+std::vector<Real> particleCase(LBDeviceSpace space, int coupling, int steps, int membraneIterations = 0,
+                               Real capsuleRetraction = 0.0) {
     LBFluidParams p = box(24, 16, 14, LBCollision::TRT);
     p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::WALL, LBFace::WALL};
     p.wall_velocity[3] = {0.01, 0.0, 0.0};
@@ -213,6 +222,8 @@ std::vector<Real> particleCase(LBDeviceSpace space, int coupling, int steps) {
     f.initialize({0.0, 0.0, 0.0});
     SphereParams sp;
     sp.gravity = {0.0, 0.0, -2e-6};
+    sp.membrane_iterations = membraneIterations;
+    sp.capsule_retraction = capsuleRetraction;
     SphereSuspension<D3Q19Lattice> s(f, sp);
     RigidSphere a;
     a.center = {5.0, 7.5, 4.2};
@@ -267,6 +278,15 @@ TEST_CASE("Kokkos: particles on the device give the classic particles and fluid"
     }
 }
 
+TEST_CASE("Kokkos: capsules with retracted markers give the classic run") {
+    for (int passes : {0, 4}) {
+        const auto a = particleCase(LBDeviceSpace::NONE, 0, 20, passes, -1.0);
+        const auto b = particleCase(LBDeviceSpace::HOST, 0, 20, passes, -1.0);
+        size_t diff;
+        CHECK(compare(a, b, diff) < 1e-10);
+    }
+}
+
 TEST_CASE("Kokkos: Shan-Chen and the free surface stay on the classic code") {
     LBFluidParams p = box(8, 8, 8, LBCollision::BGK);
     p.sc_G = -5.0;
@@ -284,4 +304,15 @@ int main(int argc, char** argv) {
     const int r = ctx.run();
     kokkosFinalize();   // before exit: Kokkos cannot be finalized from a static destructor
     return r;
+}
+
+TEST_CASE("Kokkos: the semi-implicit membrane force matches the classic one") {
+    const auto a = particleCase(LBDeviceSpace::NONE, 0, 30, 4);
+    const auto b = particleCase(LBDeviceSpace::HOST, 0, 30, 4);
+    size_t diff;
+    const Real worst = compare(a, b, diff);
+    std::printf("Kokkos %s = classic, semi-implicit membrane: %zu of %zu values differ (largest %.1e)\n",
+                kokkosSpaceName(2).c_str(), diff, a.size(), worst);
+    if (builtWithFastMath()) CHECK(worst < 1e-10);
+    else CHECK(diff == 0);
 }

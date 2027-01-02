@@ -1,5 +1,8 @@
 # Immersed boundary method — Peskin 4-pt direct forcing
 
+This page is the 2D engine. For 3D, including the semi-implicit membrane
+force, see [3d.md](3d.md#immersed-boundary).
+
 ## Coupling
 
 A capsule is represented by a closed loop of Lagrangian nodes
@@ -76,13 +79,13 @@ loops wrap the x coordinate through `params.nx`. Y is **not** wrapped
 
 ## V&V cases
 
-A capsule-in-shear regression (Skotheim–Secomb tank-treading,
-the project specification) is listed in `tests/verification/TODO.md` and is
-the principal IBM-coupling test for the next phase.
+`tests/verification/test_ibm_momentum_conservation.cpp`, and the capsule
+shear cases `test_capsule_shear_2d.cpp` and
+`test_capsule_shear_convergence.cpp`.
 
 ## References
 
 - C. S. Peskin, *Acta Numerica* **11**, 479 (2002).
 - M. Uhlmann, *J. Comput. Phys.* **209**, 448 (2005).
-- K. Luo, Z. Han, J. Wang, J.-Q. Tao, *Phys. Rev. E* **75**, 026706 (2007).
+- K. Luo, Z. Wang, J. Fan, K. Cen, *Phys. Rev. E* **76**, 066709 (2007).
 - T. Krüger, PhD thesis, RWTH Aachen (2012).

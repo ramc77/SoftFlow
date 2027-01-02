@@ -1,5 +1,8 @@
 # LBM core — D2Q9 with BGK / MRT / regularized collision
 
+This page is the 2D engine (`src/lbm/`). Quasi-2D adds plate friction
+([quasi2d.md](../quasi2d.md)); the 3D fluid is described in [3d.md](3d.md).
+
 ## Lattice and equilibrium
 
 SoftFlow uses the standard D2Q9 lattice with discrete velocities
@@ -99,8 +102,7 @@ self-reference (the bounce-back step then writes the correct value).
 
 When `params.fluid.use_interpolated_bb=true`, IBB is applied to all
 obstacle links; otherwise halfway BB is used (staircase, **O(Δx)**).
-The Phase-1 plan is to default IBB on whenever a curved obstacle is
-registered.
+It is off by default.
 
 ## Recovered macroscopic equations
 

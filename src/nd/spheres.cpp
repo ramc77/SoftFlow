@@ -26,6 +26,80 @@ Real peskin4(Real r) {
     return 0.0;
 }
 
+namespace {
+inline V3 faceNormal(const std::vector<V3>& y, const std::array<int, 3>& f) {   // 2 x area
+    const V3 &a = y[static_cast<size_t>(f[0])], &b = y[static_cast<size_t>(f[1])], &c = y[static_cast<size_t>(f[2])];
+    const V3 u{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+    return {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+}
+std::vector<V3> vertexNormalSums(const std::vector<V3>& y, const std::vector<std::array<int, 3>>& f) {
+    std::vector<V3> N(y.size(), V3{0, 0, 0});
+    for (const auto& t : f) {
+        const V3 n = faceNormal(y, t);
+        for (int i : t)
+            for (size_t a = 0; a < 3; ++a) N[static_cast<size_t>(i)][a] += n[a];
+    }
+    return N;
+}
+inline Real length(const V3& v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+}  // namespace
+
+void offsetSurface(const std::vector<V3>& y, const std::vector<std::array<int, 3>>& f,
+                   const std::vector<Real>& d, std::vector<V3>& x) {
+    const auto N = vertexNormalSums(y, f);
+    x.resize(y.size());
+    for (size_t i = 0; i < y.size(); ++i) {
+        const Real l = length(N[i]), s = l > 0.0 ? d[i] / l : 0.0;
+        for (size_t a = 0; a < 3; ++a) x[i][a] = y[i][a] + s * N[i][a];
+    }
+}
+
+void offsetForces(const std::vector<V3>& y, const std::vector<std::array<int, 3>>& f,
+                  const std::vector<Real>& d, std::vector<V3>& F) {
+    // F_i . d(d_i n_i) with n = N / |N|: G_i = d_i (1 - n n) F_i / |N_i| against
+    // dN_i, and N_i sums (b - a) x (c - a) over the faces around i.
+    const auto N = vertexNormalSums(y, f);
+    std::vector<V3> G(y.size());
+    for (size_t i = 0; i < y.size(); ++i) {
+        const Real l = length(N[i]);
+        if (!(l > 0.0)) { G[i] = {0, 0, 0}; continue; }
+        const Real fn = (F[i][0] * N[i][0] + F[i][1] * N[i][1] + F[i][2] * N[i][2]) / (l * l);
+        for (size_t a = 0; a < 3; ++a) G[i][a] = d[i] / l * (F[i][a] - fn * N[i][a]);
+    }
+    for (const auto& t : f) {
+        V3 g{0, 0, 0};
+        for (int i : t)
+            for (size_t a = 0; a < 3; ++a) g[a] += G[static_cast<size_t>(i)][a];
+        for (size_t k = 0; k < 3; ++k) {   // d(N . g) / d(vertex k) = (next - after next) x g
+            const V3 &p = y[static_cast<size_t>(t[(k + 1) % 3])], &q = y[static_cast<size_t>(t[(k + 2) % 3])];
+            const V3 e{p[0] - q[0], p[1] - q[1], p[2] - q[2]};
+            V3& o = F[static_cast<size_t>(t[k])];
+            o[0] += e[1] * g[2] - e[2] * g[1];
+            o[1] += e[2] * g[0] - e[0] * g[2];
+            o[2] += e[0] * g[1] - e[1] * g[0];
+        }
+    }
+}
+
+Real insetSurface(const std::vector<V3>& x, const std::vector<std::array<int, 3>>& f,
+                  const std::vector<Real>& d, std::vector<V3>& y) {
+    if (y.size() != x.size()) y = x;
+    std::vector<V3> z;
+    Real err = 0.0;
+    for (int it = 0; it < 2000; ++it) {   // relaxed fixed point y <- x - d n(y)
+        offsetSurface(y, f, d, z);
+        err = 0.0;
+        for (size_t i = 0; i < x.size(); ++i)
+            for (size_t a = 0; a < 3; ++a) {
+                const Real r = x[i][a] - z[i][a];
+                err = std::max(err, std::abs(r));
+                y[i][a] += 0.5 * r;
+            }
+        if (err < 1e-12) break;
+    }
+    return err;
+}
+
 std::vector<std::array<Real, 3>> fibonacciSphere(int n) {
     std::vector<std::array<Real, 3>> p(static_cast<size_t>(n));
     const Real golden = PI * (3.0 - std::sqrt(5.0));
@@ -42,6 +116,9 @@ template <class L>
 SphereSuspension<L>::SphereSuspension(LBFluid<L>& fluid, const SphereParams& p) : fluid_(fluid), p_(p) {
     if (p.iterations < 1) throw std::invalid_argument("SphereSuspension: iterations must be >= 1");
     if (!(p.marker_spacing > 0.0)) throw std::invalid_argument("SphereSuspension: marker_spacing must be > 0");
+    if (p.membrane_iterations < 0) throw std::invalid_argument("SphereSuspension: membrane_iterations must be >= 0");
+    if (!(p.membrane_relaxation > 0.0 && p.membrane_relaxation <= 1.0))
+        throw std::invalid_argument("SphereSuspension: membrane_relaxation must be in (0, 1]");
     if (!fluid_.hasForceField()) fluid_.useForceField(true);
     const auto& faces = fluid_.params().faces;
     for (int a = 0; a < 3; ++a) periodic_[a] = faces[2 * a] == LBFace::PERIODIC;
@@ -324,8 +401,8 @@ void SphereSuspension<L>::deviceBegin() {
         if (m != dstamp_) { m = dstamp_; dnodes_.push_back(n); }
     };
     Stencil st;
-    for (const auto& c : capsules_)
-        for (const auto& x : c.positions()) {
+    for (size_t ci = 0; ci < capsules_.size(); ++ci)
+        for (const auto& x : markers(ci)) {
             stencil(x, st);
             for (int k = 0; k < st.count; ++k) add(st.node[k]);
         }
@@ -411,8 +488,8 @@ void SphereSuspension<L>::deviceStep() {
     }
     dib_ = true;
     dX_.clear();
-    for (const auto& c : capsules_)
-        for (const auto& x : c.positions()) dX_.insert(dX_.end(), x.begin(), x.end());
+    for (size_t ci = 0; ci < capsules_.size(); ++ci)
+        for (const auto& x : markers(ci)) dX_.insert(dX_.end(), x.begin(), x.end());
     fluid_.ibMarkers(0, dX_, periodic_);
     dX_.clear();
     for (size_t s = 0; s < spheres_.size(); ++s) {
@@ -671,8 +748,11 @@ bool SphereSuspension<L>::beginStep() {
 template <class L>
 void SphereSuspension<L>::endStep() {
     ++steps_;
-    if (fluid_on_ && coupling_ == 0 && fluid_.onDevice()) { deviceStep(); return; }
-    if (fluid_on_ && coupling_ == 1 && fluid_.onDevice()) deviceBegin();
+    syncMarkers();
+    // A device fluid couples on the device, except where the classic code has to
+    // run on host copies of the marker nodes: one-way, and semi-implicit membranes.
+    if (fluid_on_ && coupling_ == 0 && fluid_.onDevice() && !semiImplicit()) { deviceStep(); return; }
+    if (fluid_on_ && coupling_ < 2 && fluid_.onDevice()) deviceBegin();
     struct Off { bool& m; ~Off() { m = false; } } off{dmode_};   // host copies are valid this step only
     if (fluid_on_ && coupling_ == 0) {
         // A new body's inner fluid momentum is taken before this step's forcing
@@ -843,11 +923,68 @@ void SphereSuspension<L>::dryStep() {
     advanceSpheres();
 }
 
+namespace {
+/// Distance through the body from each vertex, along its inward normal.
+std::vector<Real> wallThickness(const std::vector<V3>& x, const std::vector<std::array<int, 3>>& f) {
+    const auto N = vertexNormalSums(x, f);
+    std::vector<Real> t(x.size());
+    const Index nv = static_cast<Index>(x.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (Index iv = 0; iv < nv; ++iv) {
+        const size_t i = static_cast<size_t>(iv);
+        const Real l = length(N[i]);
+        Real best = 1e30;
+        for (const auto& tri : f) {
+            if (tri[0] == iv || tri[1] == iv || tri[2] == iv) continue;
+            const V3 n = faceNormal(x, tri);
+            const V3 u{-N[i][0] / l, -N[i][1] / l, -N[i][2] / l};
+            const Real un = u[0] * n[0] + u[1] * n[1] + u[2] * n[2];
+            if (!(un > 0.0)) continue;   // leaving through this face
+            const V3& a = x[static_cast<size_t>(tri[0])];
+            const Real s = ((a[0] - x[i][0]) * n[0] + (a[1] - x[i][1]) * n[1] + (a[2] - x[i][2]) * n[2]) / un;
+            if (!(s > 1e-9) || s >= best) continue;
+            const V3 q{x[i][0] + s * u[0], x[i][1] + s * u[1], x[i][2] + s * u[2]};
+            bool in = true;
+            for (size_t k = 0; k < 3 && in; ++k) {
+                const V3 &b = x[static_cast<size_t>(tri[k])], &c = x[static_cast<size_t>(tri[(k + 1) % 3])];
+                const V3 e{c[0] - b[0], c[1] - b[1], c[2] - b[2]}, w{q[0] - b[0], q[1] - b[1], q[2] - b[2]};
+                in = (e[1] * w[2] - e[2] * w[1]) * n[0] + (e[2] * w[0] - e[0] * w[2]) * n[1] +
+                     (e[0] * w[1] - e[1] * w[0]) * n[2] >= -1e-9 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            }
+            if (in) best = s;
+        }
+        t[i] = best;
+    }
+    return t;
+}
+}  // namespace
+
 template <class L>
 int SphereSuspension<L>::addCapsule(const TriMesh& mesh, const MembraneParams3D& p) {
     if (fluid_.grid().n[2] == 1) throw std::invalid_argument("addCapsule: capsules need a 3D lattice");
     capsules_.emplace_back(mesh, p);
     cap_vel_.emplace_back(mesh.x.size(), V3{0, 0, 0});
+    const auto& x = capsules_.back().positions();
+    const auto& f = capsules_.back().faces();
+    Real d = p_.capsule_retraction;
+    if (d < 0.0) d = defaultCapsuleRetraction(std::cbrt(0.75 / PI * capsules_.back().volume()));
+    std::vector<Real> di;
+    std::vector<V3> y;
+    if (d > 0.0) {
+        // Where the capsule is thin (a red cell's dimple) the two sides would
+        // meet: keep 20 % of the thickness between them.
+        di = wallThickness(x, f);
+        for (auto& t : di) t = std::min(d, 0.4 * t);
+        const Real err = insetSurface(x, f, di, y);
+        if (!(err < 1e-6))
+            throw std::invalid_argument("addCapsule: the mesh is too coarse or too sharp for capsule_retraction " +
+                                        std::to_string(d) + "; use a larger capsule or capsule_retraction = 0");
+    }
+    ib_d_.push_back(std::move(di));
+    ib_y_.push_back(std::move(y));
+    ib_x_.push_back(x);
     if (adh_) adh_->addMembrane(static_cast<int>(capsules_.size()) - 1, capsules_.back());
     return static_cast<int>(capsules_.size()) - 1;
 }
@@ -876,6 +1013,9 @@ void SphereSuspension<L>::spreadCapsuleForces() {
     if (capsules_.empty()) return;
     std::vector<std::vector<V3>> Fall;
     capsuleForces(Fall);
+    if (semiImplicit()) implicitMembraneForces(Fall);
+    for (size_t ci = 0; ci < capsules_.size(); ++ci)   // forces on the membrane to forces on its markers
+        if (inset(ci)) offsetForces(ib_y_[ci], capsules_[ci].faces(), ib_d_[ci], Fall[ci]);
     if (dib_) {   // F w at each vertex's stencil, summed on the device
         dval_.clear();
         for (const auto& F : Fall)
@@ -887,9 +1027,8 @@ void SphereSuspension<L>::spreadCapsuleForces() {
     clearTmp();
     Stencil st;
     for (size_t ci = 0; ci < capsules_.size(); ++ci) {
-        const auto& c = capsules_[ci];
         const auto& F = Fall[ci];
-        const auto& x = c.positions();
+        const auto& x = markers(ci);
         for (size_t v = 0; v < x.size(); ++v) {
             stencil(x[v], st);
             for (int k = 0; k < st.count; ++k)
@@ -1200,6 +1339,93 @@ void SphereSuspension<L>::sphereLubrication() {
 }
 
 template <class L>
+void SphereSuspension<L>::implicitMembraneForces(std::vector<std::vector<V3>>& F) {
+    // Backward-Euler-like coupling: the elastic force is taken at the position
+    // the vertex reaches with the velocity that the force itself produces,
+    // u + S F / (2 rho) (S: spreading and interpolation). Relaxed fixed-point
+    // passes; every other force (viscous, contact, ...) stays at its value at x.
+    const size_t nc = capsules_.size();
+    std::vector<std::vector<V3>> Fx(nc), Fk = F;
+    for (size_t i = 0; i < nc; ++i) capsules_[i].forces(Fx[i]);
+    const auto& rho = rhoF();
+    const Real theta = p_.membrane_relaxation;
+    Stencil st;
+    clearTmp();
+    for (int it = 0; it < p_.membrane_iterations; ++it) {
+        tmp_zero_ = false;
+        for (size_t ci = 0; ci < nc; ++ci) {
+            const auto& x = markers(ci);
+            std::vector<V3> Fy = Fk[ci];
+            if (inset(ci)) offsetForces(x, capsules_[ci].faces(), ib_d_[ci], Fy);
+            for (size_t v = 0; v < x.size(); ++v) {
+                stencil(x[v], st);
+                for (int k = 0; k < st.count; ++k)
+                    for (int a = 0; a < 3; ++a) tmp_[a][static_cast<size_t>(st.node[k])] += Fy[v][static_cast<size_t>(a)] * st.w[k];
+            }
+        }
+        // positions the vertices would reach (all capsules see the same trial field)
+        std::vector<std::vector<V3>> trial(nc);
+        for (size_t ci = 0; ci < nc; ++ci) {
+            const auto& x = markers(ci);
+            trial[ci] = x;
+            const Index nv = static_cast<Index>(x.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (Index v = 0; v < nv; ++v) {
+                Stencil s;
+                stencil(x[static_cast<size_t>(v)], s);
+                for (int k = 0; k < s.count; ++k) {
+                    const size_t n = static_cast<size_t>(s.node[k]);
+                    if (!(rho[n] > 0.0)) continue;   // solid: no velocity there
+                    for (int a = 0; a < 3; ++a)
+                        trial[ci][static_cast<size_t>(v)][static_cast<size_t>(a)] += s.w[k] * (velF(a)[n] + tmp_[a][n] / (2.0 * rho[n]));
+                }
+            }
+            if (inset(ci)) {   // the membrane those markers carry
+                std::vector<V3> X;
+                offsetSurface(trial[ci], capsules_[ci].faces(), ib_d_[ci], X);
+                trial[ci].swap(X);
+            }
+        }
+        // leave tmp_ zero again, node by node (a device fluid only lists these)
+        for (size_t ci = 0; ci < nc; ++ci)
+            for (const auto& x : markers(ci)) {
+                stencil(x, st);
+                for (int k = 0; k < st.count; ++k)
+                    for (int a = 0; a < 3; ++a) tmp_[a][static_cast<size_t>(st.node[k])] = 0.0;
+            }
+        tmp_zero_ = true;
+        for (size_t ci = 0; ci < nc; ++ci) {
+            std::vector<V3> Ft;
+            capsules_[ci].positions().swap(trial[ci]);
+            capsules_[ci].forces(Ft);
+            capsules_[ci].positions().swap(trial[ci]);
+            for (size_t v = 0; v < Ft.size(); ++v)
+                for (int a = 0; a < 3; ++a) {
+                    const size_t b = static_cast<size_t>(a);
+                    Fk[ci][v][b] += theta * (F[ci][v][b] + Ft[v][b] - Fx[ci][v][b] - Fk[ci][v][b]);
+                }
+        }
+    }
+    F.swap(Fk);
+}
+
+namespace {
+/// A vertex that moves more than one spacing per step (or to NaN) is past
+/// anything the lattice can resolve; going on would exhaust memory.
+void checkVertexSpeed(const std::vector<V3>& u) {
+    for (const auto& v : u)
+        for (int a = 0; a < 3; ++a)
+            if (!(std::abs(v[static_cast<size_t>(a)]) <= 1.0))
+                throw std::runtime_error(
+                    "capsule run diverged: a membrane vertex would move more than one lattice spacing in a step. "
+                    "For stiff membranes (large Gs or Skalak C) set membrane_iterations = 4 "
+                    "(Python: sim.ibm(membrane_iterations=4)) or use a smaller time step.");
+}
+}  // namespace
+
+template <class L>
 void SphereSuspension<L>::moveCapsules() {
     if (dib_) {   // the corrected velocity at the vertices, interpolated on the device
         size_t V = 0;
@@ -1207,28 +1433,54 @@ void SphereSuspension<L>::moveCapsules() {
         dout_.resize(3 * V);
         if (V) fluid_.ibInterpolate(0, false, dout_);
         size_t i = 0;
-        for (auto& c : capsules_) {
-            auto& x = c.positions();
-            std::vector<V3> u(x.size());
-            for (size_t v = 0; v < x.size(); ++v, ++i)
+        for (size_t ci = 0; ci < capsules_.size(); ++ci) {
+            std::vector<V3> u(capsules_[ci].positions().size());
+            for (size_t v = 0; v < u.size(); ++v, ++i)
                 u[v] = {dout_[3 * i], dout_[3 * i + 1], dout_[3 * i + 2]};
-            for (size_t v = 0; v < x.size(); ++v)
-                for (int a = 0; a < 3; ++a) x[v][static_cast<size_t>(a)] += u[v][static_cast<size_t>(a)];
-            cap_vel_[static_cast<size_t>(&c - capsules_.data())] = std::move(u);
+            advanceCapsule(ci, std::move(u));
         }
         return;
     }
-    for (auto& c : capsules_) {
-        auto& x = c.positions();
+    for (size_t ci = 0; ci < capsules_.size(); ++ci) {
+        const auto& x = markers(ci);
         const Index nv = static_cast<Index>(x.size());
         std::vector<V3> u(x.size());
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
         for (Index v = 0; v < nv; ++v) u[static_cast<size_t>(v)] = interpolateVelocity(x[static_cast<size_t>(v)]);
+        advanceCapsule(ci, std::move(u));
+    }
+}
+
+template <class L>
+void SphereSuspension<L>::advanceCapsule(size_t i, std::vector<V3>&& u) {
+    checkVertexSpeed(u);
+    auto& x = capsules_[i].positions();
+    auto& y = inset(i) ? ib_y_[i] : x;
+    for (size_t v = 0; v < y.size(); ++v)
+        for (size_t a = 0; a < 3; ++a) y[v][a] += u[v][a];
+    if (inset(i)) {
+        offsetSurface(y, capsules_[i].faces(), ib_d_[i], x);
+        for (size_t v = 0; v < x.size(); ++v)   // the membrane's own velocity
+            for (size_t a = 0; a < 3; ++a) u[v][a] = x[v][a] - ib_x_[i][v][a];
+        ib_x_[i] = x;
+    }
+    cap_vel_[i] = std::move(u);
+}
+
+template <class L>
+void SphereSuspension<L>::syncMarkers() {
+    for (size_t i = 0; i < capsules_.size(); ++i) {
+        if (!inset(i) || capsules_[i].positions() == ib_x_[i]) continue;
+        const auto& x = capsules_[i].positions();
+        // start from the old markers moved with their vertices
         for (size_t v = 0; v < x.size(); ++v)
-            for (int a = 0; a < 3; ++a) x[v][static_cast<size_t>(a)] += u[v][static_cast<size_t>(a)];
-        cap_vel_[static_cast<size_t>(&c - capsules_.data())] = std::move(u);
+            for (size_t a = 0; a < 3; ++a) ib_y_[i][v][a] += x[v][a] - ib_x_[i][v][a];
+        if (!(insetSurface(x, capsules_[i].faces(), ib_d_[i], ib_y_[i]) < 1e-6))
+            throw std::runtime_error("capsule " + std::to_string(i) +
+                                     ": no marker surface for the positions set; use capsule_retraction = 0");
+        ib_x_[i] = x;
     }
 }
 
@@ -1257,6 +1509,8 @@ void SphereSuspension<L>::save(CheckpointWriter& w) const {
     w.vec(spheres_);
     w.pod(static_cast<std::uint64_t>(capsules_.size()));
     for (const auto& c : capsules_) c.save(w);
+    for (size_t i = 0; i < capsules_.size(); ++i)
+        if (!ib_d_[i].empty()) { w.tag("markers"); w.vec(ib_y_[i]); w.vec(ib_x_[i]); }
     w.vec2(cap_vel_);
     w.vec(contact_force_);
     w.pod(static_cast<std::uint64_t>(shist_.size()));
@@ -1280,6 +1534,13 @@ void SphereSuspension<L>::load(CheckpointReader& r) {
     spheres_ = sp;
     r.expectSize(static_cast<std::int64_t>(r.pod<std::uint64_t>()), static_cast<std::int64_t>(capsules_.size()), "capsules");
     for (auto& c : capsules_) c.load(r);
+    for (size_t i = 0; i < capsules_.size(); ++i)
+        if (!ib_d_[i].empty()) {
+            const auto n = static_cast<std::int64_t>(ib_x_[i].size());
+            r.tag("markers");
+            r.vec(ib_y_[i], n, "capsule markers");
+            r.vec(ib_x_[i], n, "capsule vertices");
+        }
     r.vec2(cap_vel_);
     r.vec(contact_force_);
     shist_.resize(r.pod<std::uint64_t>());
