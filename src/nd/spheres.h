@@ -119,10 +119,39 @@ struct SphereParams {
     /// (Gs, Skalak C) that stays stable; 4 is a good start. Two-way coupling only.
     int membrane_iterations = 0;
     Real membrane_relaxation = 0.5;   // share of each pass's correction taken, in (0, 1]
+    /// Capsules: distance d of the fluid markers inside the membrane, so that the
+    /// capsule acts on the flow with the size of its mesh, as `retraction` does for
+    /// spheres. 0: markers on the membrane. < 0: defaultCapsuleRetraction().
+    /// Two-way coupling only.
+    Real capsule_retraction = 0.0;
 };
 
 /// Marker retraction for a sphere of radius R (the default correction).
 inline Real defaultRetraction(Real R) { return 0.52 + 2.4 / (R * R); }
+/// The same for a capsule of volume 4/3 pi R^3. Markers on a sphere of radius r
+/// whose shape the membrane holds act like a sphere of radius r + 0.6 + 1.9 / r^2
+/// (drag in a periodic box, r = 3 to 6); solved here for r + offset = R.
+inline Real defaultCapsuleRetraction(Real R) {
+    Real d = 0.6;
+    for (int i = 0; i < 50; ++i) {
+        const Real r = R - d > 1.5 ? R - d : 1.5;
+        d = 0.5 * (d + 0.6 + 1.9 / (r * r));
+    }
+    return d;
+}
+
+/// Markers y and membrane x = y + d n(y), n the area-weighted vertex normals of
+/// the marker surface itself (one d per vertex).
+void offsetSurface(const std::vector<V3>& y, const std::vector<std::array<int, 3>>& f,
+                   const std::vector<Real>& d, std::vector<V3>& x);
+/// Chain rule for the forces: with E(x(y)), F = -dE/dx becomes -dE/dy. Total
+/// force and total torque (about the markers) are those of an energy that does
+/// not change under rigid motion: zero for internal forces.
+void offsetForces(const std::vector<V3>& y, const std::vector<std::array<int, 3>>& f,
+                  const std::vector<Real>& d, std::vector<V3>& F);
+/// The markers y whose offset surface is x. Returns the largest error left.
+Real insetSurface(const std::vector<V3>& x, const std::vector<std::array<int, 3>>& f,
+                  const std::vector<Real>& d, std::vector<V3>& y);
 
 /// 1D Peskin 4-point kernel.
 Real peskin4(Real r);
@@ -151,6 +180,8 @@ public:
     int addCapsule(const TriMesh& mesh, const MembraneParams3D& p);
     Membrane3D& capsule(int i) { return capsules_[static_cast<size_t>(i)]; }
     const Membrane3D& capsule(int i) const { return capsules_[static_cast<size_t>(i)]; }
+    /// Fluid markers of capsule i (its vertices when capsule_retraction = 0).
+    const std::vector<V3>& capsuleMarkers(int i) const { return markers(static_cast<size_t>(i)); }
     int numCapsules() const { return static_cast<int>(capsules_.size()); }
     /// Lubrication between close bodies and walls (stage 4); off by default.
     void setLubrication(const LubricationParams3D& l) { lub_ = l; walls_.reset(); }
@@ -227,6 +258,13 @@ private:
     void implicitMembraneForces(std::vector<std::vector<V3>>& F);   // SphereParams::membrane_iterations
     bool semiImplicit() const { return p_.membrane_iterations > 0 && !capsules_.empty(); }
     void moveCapsules();
+    // Markers of capsule i: the membrane's vertices, or the surface inside it.
+    bool inset(size_t i) const { return coupling_ == 0 && i < ib_d_.size() && !ib_d_[i].empty(); }
+    const std::vector<V3>& markers(size_t i) const { return inset(i) ? ib_y_[i] : capsules_[i].positions(); }
+    void advanceCapsule(size_t i, std::vector<V3>&& u);   // markers by u, then the membrane
+    void syncMarkers();                                   // after positions() were changed from outside
+    std::vector<std::vector<Real>> ib_d_;                 // per capsule and vertex: inset (empty: none)
+    std::vector<std::vector<V3>> ib_y_, ib_x_;            // markers, and the membrane they belong to
     void innerMomentum(const RigidSphere& sp, std::array<Real, 3>& I, std::array<Real, 3>& J) const;
     void innerBox(const RigidSphere& sp, Index lo[3], Index hi[3]) const;   // nodes innerMomentum() reads
 

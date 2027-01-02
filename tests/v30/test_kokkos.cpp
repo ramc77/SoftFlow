@@ -210,7 +210,8 @@ namespace {
 // A sphere, an ellipsoid and a capsule in a duct with a solid post, periodic
 // in x, every body near a wall or the post; positions, velocities, vertices
 // and the fluid after `steps`.
-std::vector<Real> particleCase(LBDeviceSpace space, int coupling, int steps, int membraneIterations = 0) {
+std::vector<Real> particleCase(LBDeviceSpace space, int coupling, int steps, int membraneIterations = 0,
+                               Real capsuleRetraction = 0.0) {
     LBFluidParams p = box(24, 16, 14, LBCollision::TRT);
     p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::WALL, LBFace::WALL};
     p.wall_velocity[3] = {0.01, 0.0, 0.0};
@@ -222,6 +223,7 @@ std::vector<Real> particleCase(LBDeviceSpace space, int coupling, int steps, int
     SphereParams sp;
     sp.gravity = {0.0, 0.0, -2e-6};
     sp.membrane_iterations = membraneIterations;
+    sp.capsule_retraction = capsuleRetraction;
     SphereSuspension<D3Q19Lattice> s(f, sp);
     RigidSphere a;
     a.center = {5.0, 7.5, 4.2};
@@ -273,6 +275,15 @@ TEST_CASE("Kokkos: particles on the device give the classic particles and fluid"
             std::printf("Kokkos %s = classic, particles: largest difference %.1e\n", kokkosSpaceName(1).c_str(), wg);
             CHECK(wg < 1e-9);
         }
+    }
+}
+
+TEST_CASE("Kokkos: capsules with retracted markers give the classic run") {
+    for (int passes : {0, 4}) {
+        const auto a = particleCase(LBDeviceSpace::NONE, 0, 20, passes, -1.0);
+        const auto b = particleCase(LBDeviceSpace::HOST, 0, 20, passes, -1.0);
+        size_t diff;
+        CHECK(compare(a, b, diff) < 1e-10);
     }
 }
 
