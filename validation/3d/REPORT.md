@@ -164,14 +164,29 @@ D = 30 um and above were not run.
 outside the marker surface (about 0.7 nodes for spherical capsules).
 
 - One cell on the axis of a D = 12 um tube (`t3_diag.py`, lambda 1, the same
-  physical time at each resolution): excess resistance over the empty tube
-  **0.293, 0.270, 0.201, 0.155 at R_c 6, 9, 12, 15**. In all four the cell
-  stays on the axis with nearly the same shape and wall gap and the flow is
-  nearly steady (R_c 6 loses 3.5 % of its volume). So a coarse cell obstructs
-  the flow too much, by a factor of at least 1.9 at R_c 6 compared with
-  R_c 15. It is still falling, so no converged value can be given. The mesh
-  has 642 vertices at R_c 6 and 2562 above; vertex spacing is about 0.75 nodes
-  at R_c 6 and 12 but 0.94 at R_c 15, where leakage could lower the value.
+  physical time at each resolution). Excess resistance over the empty tube,
+  mean of the last 8 of 16 samples (last sample in brackets):
+
+  | R_c | mesh vertices (spacing, nodes) | excess resistance |
+  |---|---|---|
+  | 6  | 642 (0.75)    | 0.31 (0.29) |
+  | 9  | 2562 (0.56)   | 0.29 (0.27) |
+  | 12 | 2562 (0.75)   | 0.20 (0.20) |
+  | 12 | 10242 (0.38)  | 0.24 (0.20) |
+  | 15 | 2562 (0.94)   | 0.15 (0.15) |
+  | 15 | 10242 (0.47)  | 0.20 (0.19) |
+
+  The 2562-vertex mesh was too coarse at R_c 15, and refining the mesh also
+  changes R_c 12. With the finest mesh run at each R_c the means are 0.31,
+  0.29, 0.24, 0.20: a coarse cell obstructs the flow too much, about 1.5
+  times more at R_c 6 than at R_c 15. The value is still falling, so no
+  converged value can be given. The flow is not exactly steady: over the
+  second half the excess varies over 0.29-0.35 at R_c 6, and over 0.20-0.26
+  (R_c 12) and 0.19-0.21 (R_c 15) on the fine mesh, where the cell also moves
+  up to 0.08 R_c off axis and its axial length oscillates. The cause of that
+  motion has not been examined. R_c 6 and 9 were not rerun with 10242 vertices.
+  This replaces the earlier figures (0.29 to 0.155, ratio at least 1.9), which
+  overstated the resolution error.
 - D = 20 um, R_c 6, H_T 0.18 (apparent H_T about 0.29 if volume scales by
   1.66): relative viscosity 2.16 and H_T/H_D 0.855, against Pries fits of 1.51
   and 0.72 at H_T 0.30. That volume estimate does not account for all of the
@@ -197,7 +212,7 @@ outside the marker surface (about 0.7 nodes for spherical capsules).
 2. `jeffery_orbit.py` (existing script): its comment / formula `tan(phi) = r tan(...)`
    is the wrong convention for a particle starting along the flow. The half-turn
    time is unaffected.
-3. `pip install` reports version 2.0.2 while the README announces 2.0.3.
+3. `pip install` reports version 2.0.2 while the README announces 2.0.3. (Since fixed: the version is now 3.0.0.)
 
 ## 7. Speed
 
