@@ -181,19 +181,27 @@ TEST_CASE("Kokkos: switching back to the classic code keeps the state") {
 TEST_CASE("Kokkos: reading the fields during a run does not change it") {
     LBFluidParams p = box(10, 8, 6, LBCollision::BGK);
     p.faces = {LBFace::PERIODIC, LBFace::PERIODIC, LBFace::WALL, LBFace::WALL, LBFace::PERIODIC, LBFace::PERIODIC};
-    LBFluid<D3Q19Lattice> a(p), b(p);
+    // a: classic; b: device, read every step; c: device, read only at the end
+    LBFluid<D3Q19Lattice> a(p), b(p), c(p);
     b.setDevice(LBDeviceSpace::HOST);
+    c.setDevice(LBDeviceSpace::HOST);
     a.initialize({0.01, 0.0, 0.0});
     b.initialize({0.01, 0.0, 0.0});
+    c.initialize({0.01, 0.0, 0.0});
     Real seen = 0.0;
     for (int s = 0; s < 20; ++s) {
         a.step();
         b.step();
+        c.step();
         seen += b.velocity(0)[17] + b.totalMass() * 0.0;   // host copies refreshed on read
     }
     CHECK(std::isfinite(seen));
-    CHECK(b.velocity(0)[17] == a.velocity(0)[17]);
-    CHECK(b.totalMass() == a.totalMass());
+    CHECK(b.velocity(0) == c.velocity(0));   // reading changed nothing
+    CHECK(b.totalMass() == c.totalMass());
+    size_t diff;
+    const Real worst = compare(a.velocity(0), b.velocity(0), diff);
+    if (builtWithFastMath()) CHECK(worst < 1e-12);   // two kernels, equal to rounding
+    else CHECK(diff == 0);
     CHECK(b.deviceName() == kokkosSpaceName(2));
 }
 
