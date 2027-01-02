@@ -120,9 +120,11 @@ struct SphereParams {
     int membrane_iterations = 0;
     Real membrane_relaxation = 0.5;   // share of each pass's correction taken, in (0, 1]
     /// Capsules: distance d of the fluid markers inside the membrane, so that the
-    /// capsule acts on the flow with the size of its mesh, as `retraction` does for
+    /// drag on the capsule is that of its mesh size, as `retraction` does for
     /// spheres. 0: markers on the membrane. < 0: defaultCapsuleRetraction().
-    /// Two-way coupling only.
+    /// Two-way coupling only. Experimental: fitted to the drag on a sphere; it does
+    /// not reduce the finite-radius error of the deformation in shear, and for
+    /// long runs of a stiff capsule the true offset grows beyond it.
     Real capsule_retraction = 0.0;
 };
 
